@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="steer_agv">
   <xacro:arg name="prefix" default=""/>
-  <xacro:arg name="cam_mount_rpy" default="0 0 0"/>
+  <xacro:arg name="cam_mount_rpy" default="0 0 1.5707963267948966"/>
   <xacro:arg name="outrigger_mount_z" default="0.18"/>
   <xacro:property name="prefix" value="$(arg prefix)"/>
   <xacro:property name="wheel_radius" value="0.125"/>
@@ -113,11 +113,11 @@
     </link>
   </xacro:macro>
   <xacro:sensor name="imu" parent="body_link" x="0" y="0" z="0" yaw="0"/>
-  <!-- Mount in document axes (right, forward, up): 0.0, 0.45, 0.3 m. -->
+  <!-- base_link 기준으로 카메라 광학 중심은 차체 왼쪽 0.65 m, 위쪽 0.25 m에 있다. -->
   <joint name="${prefix}cam_joint" type="fixed">
     <parent link="${prefix}base_link"/>
     <child link="${prefix}cam_link"/>
-    <origin xyz="0.45 0 0.30" rpy="$(arg cam_mount_rpy)"/>
+    <origin xyz="0.0 0.65 0.25" rpy="$(arg cam_mount_rpy)"/>
   </joint>
   <link name="${prefix}cam_link"/>
   <joint name="${prefix}cam_optical_joint" type="fixed">

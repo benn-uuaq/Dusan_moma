@@ -33,6 +33,8 @@ class StatusPublisher:
         self.previous_ready = None
         self.generation = None
         self.last_path = 0.0
+        self.marker_frame = None
+        self.demo_lap_result = None
 
     def publish_motion(self, sample, estimate, stamp, now):
         """새 PLC 휠 샘플에 대응하는 odom, TF, joint state와 경로를 발행한다."""
@@ -71,6 +73,11 @@ class StatusPublisher:
         tf.transform.translation.x, tf.transform.translation.y = x, y
         tf.transform.rotation = pose.orientation
         self.tf.sendTransform(tf)
+        if self.marker_frame and self.marker_frame != "odom":
+            # 정렬 때 odom에 마커 지면 좌표를 대입했으므로 두 기준의 변환은 항등이다.
+            origin = TransformStamped(header=msg.header, child_frame_id=self.marker_frame)
+            origin.transform.rotation.w = 1.0
+            self.tf.sendTransform(origin)
         if now-self.last_path >= 0.1:
             point = PoseStamped(header=msg.header, pose=pose)
             if not self.points or self.points[-1].pose != pose:
@@ -86,12 +93,13 @@ class StatusPublisher:
         msg.position.x, msg.position.y, msg.position.yaw = estimate.pose
         msg.state = "ERROR" if fault else "INITIALIZE"
         msg.error_code = fault
+        msg.lift_state = jobs.lift_state
         if fault:
             msg.error_msg = f"{fault} {ERROR_NAMES.get(fault, 'PLC_FAULT')}"
         if jobs.job:
             msg.job_id, msg.set_dist, msg.mv_dist = jobs.job.job_id, jobs.job.set_dist, jobs.progress
         if jobs.lift:
-            msg.job_id = jobs.lift[0]
+            msg.job_id = jobs.lift.job_id
         if sample and sample.fast and sample.slow and fault != 701:
             f, s = sample.fast, sample.slow
             if not fault:
@@ -105,6 +113,14 @@ class StatusPublisher:
                 msg.lift_h = f.lift_height_m
             if all(isfinite(w.speed_mps) for w in f.wheels):
                 msg.speed = estimate.twist[0]
+        if jobs.align:
+            msg.job_id, msg.lap_state = jobs.align.job_id, jobs.align.state
+            msg.lap_path_m, msg.lap_error = jobs.align.path, jobs.align.error
+            msg.lap_origin_ok = jobs.align.state == "DONE"
+        if self.demo_lap_result is not None:
+            msg.job_id, msg.lap_path_m = self.demo_lap_result
+            msg.lap_state = "DONE"
+            msg.lap_origin_ok = True
         self.status.publish(msg)
         if jobs.circle_center is not None:
             # 작업마다 위치가 달라지므로 일반 /tf에 상태 주기(10 Hz)로 발행한다.

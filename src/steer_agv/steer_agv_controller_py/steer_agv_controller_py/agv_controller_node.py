@@ -1,8 +1,11 @@
 """ROS 서비스, PLC 피드백, 작업 제어를 연결하는 AGV 주 제어 노드."""
 
-from math import isfinite
+from math import atan2, isfinite
+from pathlib import Path
 from time import monotonic
 
+from geometry_msgs.msg import PointStamped, PoseStamped
+from message_filters import Subscriber, TimeSynchronizer
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.node import Node
@@ -10,6 +13,8 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.task import Future
 from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, RobotControl, SetJob, SetMvLift
 
+from .agv_math import MIN_DRIVE_SPEED_MPS
+from .alignment import Alignment, MarkerObservation
 from .job_manager import JobManager
 from .debug_feed import DebugFeed, DriveFaultLog
 from .odometry_estimator import OdometryEstimator
@@ -24,8 +29,8 @@ class AgvControllerNode(Node):
     def __init__(self):
         super().__init__("QUAD_STEER_AGV_CONTROLLER")
         defaults = dict(
-            debug_ui=False, rcs_log_topics="", job_feedback_topic="/vehicle/last_job_request",
-            debug_log_dir="/home/rnd08/ros2_ws/src/new_codex_projects/steer_agv/debug",
+            debug_ui=False, demo_lap_align=False, rcs_log_topics="", job_feedback_topic="/vehicle/last_job_request",
+            debug_log_dir=str(Path.home() / ".ros" / "steer_agv" / "debug"),
             plc_enabled=False, plc_writes_enabled=False, plc_host="192.168.11.10", plc_port=8501,
             plc_fast_period=0.01, plc_slow_period=0.1, plc_response_timeout=0.2,
             plc_retry_period=1.0, plc_feedback_timeout=0.5, plc_life_timeout=3.0,
@@ -33,6 +38,8 @@ class AgvControllerNode(Node):
             turn_sign=1, acceleration=0.1, deceleration=0.1, jerk_ratio=1.0, obstacle_slow_speed=0.05,
             drive_progress_timeout=5.0,
             distance_tolerance=0.005, stop_speed_tolerance=0.005, arrival_hold_time=0.2,
+            align_x_tolerance=0.005, align_max_speed=0.05, align_marker_timeout=1.0, align_timeout=30.0,
+            marker_pose_topic="/vehicle/marker_pose", marker_frame="marker_ground", optical_frame="cam_optical_frame",
             max_lift_height=1.5, max_lift_speed=0.2, lift_tolerance=0.003, qr_topic="/sensor/qr",
         )
         # 운전 중 바꿔도 상태 일관성을 해치지 않는 값만 동적 파라미터로 허용한다.
@@ -46,6 +53,9 @@ class AgvControllerNode(Node):
         for key, default in defaults.items():
             if isinstance(default, float) and (not isfinite(cfg[key]) or cfg[key] <= 0):
                 raise ValueError(f"{key} must be positive and finite")
+        for key in ("align_max_speed", "obstacle_slow_speed"):
+            if cfg[key] < MIN_DRIVE_SPEED_MPS:
+                raise ValueError(f"{key} must be at least {MIN_DRIVE_SPEED_MPS} m/s")
         if cfg["turn_sign"] not in (-1, 1) or cfg["plc_writes_enabled"] and not cfg["plc_enabled"]:
             raise ValueError("invalid turn_sign or PLC write configuration")
         # "self.safety" : plc life의 값이 최신화를 감시하는 역할을 한다.
@@ -60,8 +70,17 @@ class AgvControllerNode(Node):
         if self.pending_topics:
             self.create_timer(1.0, self.discover_debug_topics)
         self.add_on_set_parameters_callback(self.validate_parameters)#파라미터 변경요청 검사 함수 지정
+        self.observation = None
+        self.marker_received_at = 0.0
+        self.marker_sync = TimeSynchronizer([
+            Subscriber(self, PointStamped, cfg["qr_topic"]),
+            Subscriber(self, PoseStamped, cfg["marker_pose_topic"]),
+        ], 8)
+        self.marker_sync.registerCallback(self.marker_observed)
         self.odom = OdometryEstimator()
         self.feedback = StatusPublisher(self)
+        if cfg["demo_lap_align"]:
+            self.get_logger().warning("DEMO: LAP/ALIGN requests report simulated QR completion")
         self.boot = self.last_tick = monotonic()
         self.previous = None
         self.pending_reset = None
@@ -97,6 +116,8 @@ class AgvControllerNode(Node):
             if param.name in self.tunable and (not isinstance(param.value, float)
                                                or not isfinite(param.value) or param.value <= 0):
                 return SetParametersResult(successful=False, reason=f"{param.name} must be positive and finite")
+            if param.name == "obstacle_slow_speed" and param.value < MIN_DRIVE_SPEED_MPS:
+                return SetParametersResult(successful=False, reason=f"minimum drive speed is {MIN_DRIVE_SPEED_MPS} m/s")
         return SetParametersResult(successful=True)
 
     def discover_debug_topics(self):
@@ -125,8 +146,8 @@ class AgvControllerNode(Node):
             # 요청 처리 직전·직후 제어 상태를 갱신해 오래된 PLC 값 사용을 줄인다.
             self.control_tick()
             try:
-                handler(request, self.previous, monotonic())
-                response.success, response.message = True, "accepted"
+                message = handler(request, self.previous, monotonic())
+                response.success, response.message = True, message or "accepted"
             except ValueError as exc:
                 response.success, response.message = False, str(exc)
             self.control_tick()
@@ -140,6 +161,33 @@ class AgvControllerNode(Node):
             return response
         return callback
 
+    def marker_observed(self, point, pose):
+        """같은 프레임의 광학 X와 마커 기준 AGV 자세만 정렬에 사용한다."""
+        stamp = point.header.stamp.sec + point.header.stamp.nanosec * 1e-9
+        if self.observation and self.observation.stamp >= stamp:
+            return
+        p, q = pose.pose.position, pose.pose.orientation
+        if (point.header.frame_id != self.config["optical_frame"] or pose.header.frame_id != self.config["marker_frame"]
+                or not all(map(isfinite, (point.point.x, point.point.z, p.x, p.y, q.z, q.w)))
+                or point.point.z <= 0 or abs(q.z*q.z + q.w*q.w - 1) > 0.001):
+            self.observation = None
+            return
+        yaw = atan2(2*q.z*q.w, 1-2*q.z*q.z)
+        self.observation = MarkerObservation(stamp, point.point.x, (p.x, p.y, yaw))
+        self.marker_received_at = monotonic()
+
+    def fresh_marker(self):
+        obs = self.observation
+        timeout = self.config["align_marker_timeout"]
+        if (obs and monotonic() - self.marker_received_at <= timeout
+                and 0 <= self.get_clock().now().nanoseconds * 1e-9 - obs.stamp <= timeout):
+            return obs
+        return None
+
+    def require_idle_align(self):
+        if self.jobs.align and self.jobs.align.active:
+            raise ValueError("ALIGN is active")
+
     def permit(self, sample, now):
         """PLC 쓰기와 차량 동작이 현재 허용되는지 공통 검사한다."""
         if not self.config["plc_writes_enabled"]:
@@ -151,23 +199,59 @@ class AgvControllerNode(Node):
     def set_job(self, r, s, now):
         """검증된 자동 주행 작업을 등록한다."""
         self.permit(s, now)
+        self.require_idle_align()
         self.jobs.register(r, s)
+        self.jobs.align = None
+        self.feedback.demo_lap_result = None
 
     def manual(self, r, s, now):
         """수동 조작 명령을 제한 시간과 함께 등록한다."""
         self.permit(s, now)
+        self.require_idle_align()
         self.jobs.set_manual(r, s, now)
+        self.jobs.align = None
+        if r.cmd_mv_lift:
+            self.feedback.demo_lap_result = None
 
     def lift(self, r, s, now):
         """리프트 높이·속도 작업을 등록한다."""
         self.permit(s, now)
+        self.require_idle_align()
         self.jobs.set_lift(r.job_id, r.set_height, r.set_speed, s)
+        self.jobs.align = None
+        self.feedback.demo_lap_result = None
 
     def calibrate(self, r, s, now):
-        """아직 피드백 계약이 없는 QR 보정 요청을 명시적으로 거부한다."""
-        if (r.mode or "LAP") not in ("LAP", "ALIGN"):
+        """곡판 ALIGN은 마커 피드백으로 운전하고 데모는 모의 완료만 보고한다."""
+        mode = r.mode or "LAP"
+        if mode not in ("LAP", "ALIGN"):
             raise ValueError("unknown calibration mode")
-        raise ValueError("QR origin and alignment completion feedback unavailable")
+        if mode == "ALIGN" and not MIN_DRIVE_SPEED_MPS <= r.speed <= 0.98:
+            raise ValueError(f"minimum ALIGN speed is {MIN_DRIVE_SPEED_MPS} m/s, maximum is 0.98 m/s")
+        if not self.config["demo_lap_align"]:
+            if mode == "LAP":
+                raise ValueError("LAP origin return feedback unavailable")
+            self.permit(s, now)
+            self.require_idle_align()
+            jobs = self.jobs
+            if (s.fast.mode != 2 or s.fast.state not in (0, 32) or s.fast.outrig or jobs.lift or jobs.manual
+                    or jobs.job and not jobs.completed or jobs.command == 1
+                    or any(abs(w.speed_mps) > self.config["stop_speed_tolerance"] for w in s.fast.wheels)):
+                raise ValueError("ALIGN requires idle automatic STOP or FINISH, stationary wheels and released outriggers")
+            if (not r.job_id.strip() or r.job_id in jobs.used_ids
+                    or not isfinite(r.standoff) or r.standoff < 0):
+                raise ValueError("invalid ALIGN job ID or standoff")
+            if self.fresh_marker() is None:
+                raise ValueError("ALIGN requires a fresh filtered marker observation")
+            align = Alignment(r, now, from_finish=(s.fast.state == 32 or jobs.command == 32))
+            jobs.stop(discard=True)
+            jobs.align = align
+            jobs.used_ids.add(r.job_id)
+            self.feedback.demo_lap_result = None
+            return "ALIGN accepted"
+        distance = r.expected_dist if mode == "LAP" and isfinite(r.expected_dist) and r.expected_dist > 0 else 0.0
+        self.feedback.demo_lap_result = (r.job_id, distance)
+        return f"DEMO: {mode} completed without QR"
 
     async def control_service(self, request, response):
         """STOP/RUN/PAUSE/RESET 요청을 처리하며 RESET은 PLC 수신 OK까지 기다린다."""
@@ -197,6 +281,22 @@ class AgvControllerNode(Node):
             raise ValueError("invalid robot_control request")
         if (r.reset or r.job_cancel) and r.state in ("RUNNING", "FINISH"):
             raise ValueError(f"{r.state} conflicts with reset or cancel")
+        align = self.jobs.align
+        active_align = align is not None and align.active
+        if active_align:
+            if r.job_cancel or r.state == "STOP":
+                align.fail("ALIGN cancelled" if r.job_cancel else "ALIGN stopped")
+            elif r.reset or r.state == "FINISH":
+                raise ValueError("ALIGN is active")
+            elif r.state == "PAUSE":
+                align.pause()
+                return
+            elif r.state == "RUNNING":
+                self.permit(s, now)
+                if align.state != "PAUSED" or s.fast.state != 4 or self.fresh_marker() is None:
+                    raise ValueError("ALIGN resume requires PLC PAUSE and fresh marker feedback")
+                align.resume(now)
+                return
         if r.state == "FINISH":
             self.permit(s, now)
             if s.fast.state == 32 and self.jobs.command == 0:
@@ -206,13 +306,15 @@ class AgvControllerNode(Node):
                     any(abs(w.speed_mps) > self.config["stop_speed_tolerance"] for w in s.fast.wheels)):
                 raise ValueError("FINISH requires stationary automatic mode and idle lift")
             self.jobs.stop(command=32)
+            self.feedback.demo_lap_result = None
             self.jobs.completed = True
             return
-        if not r.job_cancel and (self.jobs.command == 32 or s and s.fast and s.fast.state == 32):
+        if not active_align and not r.job_cancel and (self.jobs.command == 32 or s and s.fast and s.fast.state == 32):
             if r.state in ("STOP", "PAUSE"):
                 raise ValueError("FINISH waits for a new job or job_cancel")
         if r.job_cancel or r.state == "STOP":
             self.jobs.stop(discard=bool(r.job_cancel))
+            self.feedback.demo_lap_result = None
         elif r.state == "PAUSE":
             self.jobs.pause()
         if r.reset:
@@ -228,20 +330,27 @@ class AgvControllerNode(Node):
             self.permit(s, now)
             first_run = not self.jobs.started
             self.jobs.run(s, self.odom.pose[2], now)
+            self.feedback.demo_lap_result = None
             if first_run:
                 # 새 JOB의 첫 RUN 자세로만 중심을 고정한다. 같은 JOB 재개 시에는 유지한다.
                 self.jobs.anchor_circle_center(self.odom.pose)
 
     def reset_pose(self, r, s, now):
         """차량이 완전히 정지했고 미완료 작업이 없을 때만 odom을 재설정한다."""
+        self.require_idle_align()
         if (self.safety.current_fault(s, now) or s.fast.state not in (0, 2)
                 or self.jobs.job and not self.jobs.completed or self.jobs.manual or self.jobs.lift
                 or max(abs(w.speed_mps) for w in s.fast.wheels) > self.config["stop_speed_tolerance"]):
             raise ValueError("odometry reset requires a stationary vehicle without a pending drive")
         if not all(map(isfinite, (r.x, r.y, r.yaw))):
             raise ValueError("nonfinite pose")
+        self.set_odometry((r.x, r.y, r.yaw), None)
+
+    def set_odometry(self, pose, marker_frame):
+        """위치, 엔코더 적분 기준, 이전 경로를 한 번에 재설정한다."""
         self.jobs.circle_center = None
-        self.odom.pose = (r.x, r.y, r.yaw)
+        self.feedback.marker_frame = marker_frame
+        self.odom.pose = pose
         self.odom.previous = None
         self.feedback.points.clear()
 
@@ -349,6 +458,7 @@ class AgvControllerNode(Node):
             if initialized:
                 # PLC INITIALIZE 진입 시 기존 작업과 엔코더 기준을 모두 무효화한다.
                 self.jobs.stop(discard=True)
+                self.feedback.demo_lap_result = None
                 self.odom.previous = None
             if old and old.fast and (old.generation != s.generation or old.fast.mode != s.fast.mode
                     or s.interlock_epoch-old.interlock_epoch > 1):
@@ -358,6 +468,10 @@ class AgvControllerNode(Node):
                 self.jobs.halt_lift = False
             if old and old.fast and old.fast.state == 1 and s.fast.state != 1 and self.jobs.command == 1:
                 self.jobs.stop()
+            align = self.jobs.align
+            if (align and align.active and align.drive_requested and old and old.fast
+                    and old.fast.state == 1 and s.fast.state != 1):
+                align.fail("PLC left RUNNING during ALIGN")
             if dt >= self.config["command_timeout"]:
                 self.jobs.stop()
             fresh = self.odom.stamp != s.fast_at or self.odom.generation != s.generation
@@ -368,6 +482,8 @@ class AgvControllerNode(Node):
                             and not s.fast.invalid_wheel_dms):
                         sample_dt = s.fast_at - self.odom.stamp
                     moved = self.odom.update(s)
+                    if align and align.active:
+                        align.path += abs(moved)
                     if self.jobs.started and not self.jobs.completed:
                         self.jobs.progress += moved
                     self.feedback.publish_motion(s, self.odom, self.get_clock().now().to_msg(), now)
@@ -375,7 +491,12 @@ class AgvControllerNode(Node):
                     self.safety.latched = 102
             if not (fault or self.safety.latched or s.fast.estop or s.slow.obstacle_stop or s.fast.state == 16):
                 try:
-                    words = self.jobs.outputs(s, self.odom, now, max(1e-6, min(0.05, dt)))
+                    if align and align.active:
+                        words.update(align.outputs(s, self.fresh_marker(), now, self.config))
+                        if align.state == "DONE":
+                            self.set_odometry(align.reset_pose, self.config["marker_frame"])
+                    else:
+                        words = self.jobs.outputs(s, self.odom, now, max(1e-6, min(0.05, dt)))
                 except ValueError as exc:
                     self.safety.latched = 103
                     self.record_drive_fault("controller", str(exc), s, now)
@@ -391,7 +512,11 @@ class AgvControllerNode(Node):
                 self.safety.latched = 203
                 words = stopped_words()
         if self._plc and s:
-            self._plc.submit(s, words)
+            # outputs()가 DM033의 완료 전이 또는 인터록 해제를 확인하면 lift는 종료된다.
+            lift_request = self.jobs.lift.write_id if self.jobs.lift is not None else None
+            align = self.jobs.align
+            guide = align.guide_request if align and align.state == "RUNNING" else None
+            self._plc.submit(s, words, lift_request=lift_request, guide_request=guide)
         if self._plc and (driving or self.profile_job is not None):
             self.record_drive_profile(s, words, now, driving, moved, sample_dt, fault or self.safety.latched)
 

@@ -15,6 +15,11 @@
          - 이 PC 에 agv_controller 가 이미 돌거나, 다른 노드(다른 PC 의 AGV 노드 · vehicle_sim)가
            vehicle/robot_status 를 이미 내고 있을 때 — /vehicle/* 를 둘이 열면 명령이 엇갈린다
   기록   ~/.ros/log/smr_agv_controller.log (띄울 때마다 새로). 바로 죽으면 마지막 줄을 알린다.
+  마커   곡판 ALIGN 은 마커 노드의 관측이 있어야 받는다(AGV 2026-11-30 판). 그래서 컨트롤러와 함께
+         robot_state_publisher(URDF robot_3.xacro — 카메라 장착 TF, cam_mount_rpy)와
+         steer_agv_marker/marker_localizer(웹캠 · 보정 파일 · 마커 ID)도 띄운다 — 런치(controller.launch.py
+         marker_camera:=true)가 띄우는 것과 같다. 둘이 못 떠도 컨트롤러는 그대로 돈다(ALIGN 만 안 된다).
+         기록은 ~/.ros/log/smr_agv_marker.log · smr_agv_rsp.log.
 
 외부 PC 에서 시험할 때: 이 노드는 RCS 와 같은 ROS_DOMAIN_ID 로 네트워크에 열린다(ROS_LOCALHOST_ONLY 가 1 이
 아니면). 다른 PC 에서 같은 도메인으로 `ros2 topic echo /vehicle/robot_status` · AGV 담당 조작 패널
@@ -40,6 +45,19 @@ LOG_PATH = Path.home() / ".ros" / "log" / "smr_agv_controller.log"
 #: (/home/rnd08/…)라 이 PC 에서는 「로그 저장 실패 … Permission denied」가 쏟아진다 — 띄울 때 바꿔 준다.
 DEBUG_LOG_DIR = Path.home() / ".ros" / "log" / "steer_agv_debug"
 
+#: 마커 노드 · 카메라 TF (2026-11-30).
+MARKER_PACKAGE, MARKER_EXECUTABLE = "steer_agv_marker", "marker_localizer"
+DESCRIPTION = "steer_agv_description"
+MARKER_LOG = Path.home() / ".ros" / "log" / "smr_agv_marker.log"
+RSP_LOG = Path.home() / ".ros" / "log" / "smr_agv_rsp.log"
+RSP_PARAMS = Path.home() / ".ros" / "smr_agv_rsp_params.yaml"
+#: 카메라 장착 각도(rad, 차체 왼쪽을 본다) — controller.launch.py 기본값.
+CAM_MOUNT_RPY = "0 0 1.5707963267948966"
+#: 마커 카메라 장치 기본값 — marker_localizer 기본(USB 웹캠).
+MARKER_DEVICE = "/dev/video2"
+#: 보정 파일을 비워 두면 찾는 자리 — AGV 담당이 ChArUco 로 잰 1152×864 웹캠 보정값(설치본에 안 들어간다).
+MARKER_CALIBRATION = Path("src") / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
+
 
 class AgvNodeSupervisor(QObject):
     """AGV 제어 노드 프로세스를 켜고 끈다."""
@@ -64,6 +82,13 @@ class AgvNodeSupervisor(QObject):
         self.max_lift_m: float | None = None
         #: 다른 노드가 이미 차량 상태를 내는가(앱이 넣는다 — vehicle/robot_status 발행자 수 · 수신).
         self.external_present: Callable[[], bool] = lambda: False
+        #: 마커 노드(곡판 ALIGN) — 카메라 장치 · 보정 파일(비우면 워크스페이스에서 찾음) · 마커 ID.
+        self.marker_enabled = True
+        self.marker_device = MARKER_DEVICE
+        self.marker_calibration = ""
+        self.marker_id = 0
+        self._helpers: dict[str, tuple[subprocess.Popen, object, Path]] = {}
+        self._helper_dead: set[str] = set()
         self._state = "꺼짐"
         self._watch = QTimer(self)
         self._watch.setInterval(self.WATCH_MS)
@@ -123,6 +148,89 @@ class AgvNodeSupervisor(QObject):
             # 실수로 넘겨야 한다 — 노드가 1.5(float)로 선언해 "5" 처럼 정수로 주면 타입이 달라 뜨지 않는다.
             args += ["-p", f"max_lift_height:={float(self.max_lift_m):.3f}"]
         return args
+
+    # ------------------------------------------------------------------ 마커 · 카메라 TF
+    def marker_calibration_path(self) -> Path | None:
+        """마커 노드의 카메라 보정 파일. 칸이 비면 워크스페이스 src/steer_agv/…/camera_1152x864.yaml."""
+        if self.marker_calibration.strip():
+            path = Path(self.marker_calibration.strip()).expanduser()
+            return path if path.is_file() else None
+        for prefix in os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep):
+            prefix_path = Path(prefix)
+            if prefix_path.name != MARKER_PACKAGE:
+                continue
+            candidate = prefix_path.parent.parent / MARKER_CALIBRATION      # <ws>/install/<pkg> → <ws>
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def rsp_command(self) -> list[str] | None:
+        """카메라 TF 를 내는 robot_state_publisher — URDF 는 xacro 로 만들어 파라미터 파일에 넣는다."""
+        exe = self._find("lib/robot_state_publisher/robot_state_publisher")
+        urdf = self._find(f"share/{DESCRIPTION}/urdf/robot_3.xacro")
+        if exe is None or urdf is None:
+            return None
+        try:
+            import xacro
+            import yaml
+
+            xml = xacro.process_file(str(urdf), mappings={"cam_mount_rpy": CAM_MOUNT_RPY}).toxml()
+            RSP_PARAMS.parent.mkdir(parents=True, exist_ok=True)
+            RSP_PARAMS.write_text(yaml.safe_dump(
+                {"robot_state_publisher": {"ros__parameters": {"robot_description": xml}}},
+                allow_unicode=True), encoding="utf-8")
+        except Exception:  # noqa: BLE001 — xacro · yaml 이 없거나 URDF 가 깨졌다
+            return None
+        return [str(exe), "--ros-args", "--params-file", str(RSP_PARAMS)]
+
+    def marker_command(self) -> list[str] | None:
+        exe = self._find(f"lib/{MARKER_PACKAGE}/{MARKER_EXECUTABLE}")
+        calibration = self.marker_calibration_path()
+        if exe is None or calibration is None:
+            return None
+        return [str(exe), "--ros-args", "-p", f"device:={self.marker_device or MARKER_DEVICE}",
+                "-p", f"calibration_file:={calibration}", "-p", f"marker_id:={int(self.marker_id)}"]
+
+    def _start_helpers(self) -> list[str]:
+        """카메라 TF · 마커 노드를 띄운다. 못 띄운 것의 까닭 목록."""
+        problems: list[str] = []
+        self._helper_dead.clear()
+        if not self.marker_enabled:
+            return problems
+        for name, command, log_path in (("카메라 TF", self.rsp_command(), RSP_LOG),
+                                        ("마커 노드", self.marker_command(), MARKER_LOG)):
+            if command is None:
+                if name == "마커 노드" and self.marker_calibration_path() is None:
+                    problems.append("마커 노드 — 카메라 보정 파일을 찾지 못했습니다(연결 설정 「마커 보정 파일」)")
+                else:
+                    problems.append(f"{name} — 실행 파일 · URDF 를 찾지 못했습니다")
+                continue
+            try:
+                log = open(log_path, "w", encoding="utf-8")        # noqa: SIM115 — 자식이 쓰는 동안 연다
+                process = subprocess.Popen(
+                    command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    start_new_session=True, preexec_fn=_die_with_parent, env=os.environ.copy())
+            except OSError as exc:
+                problems.append(f"{name} — {exc}")
+                continue
+            self._helpers[name] = (process, log, log_path)
+        return problems
+
+    def _stop_helpers(self, timeout: float = 5.0) -> None:
+        helpers, self._helpers = self._helpers, {}
+        for process, log, _path in helpers.values():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            log.close()
+
+    @property
+    def marker_running(self) -> bool:
+        helper = self._helpers.get("마커 노드")
+        return helper is not None and helper[0].poll() is None
 
     @staticmethod
     def local_pids(exclude: int | None = None) -> list[int]:
@@ -203,15 +311,21 @@ class AgvNodeSupervisor(QObject):
             self.activity.emit(f"AGV 제어 노드 실행 실패: {exc}")
             return False
         writes = "읽기 · 쓰기" if self.writes else "읽기만"
-        self._set_state(f"RCS 가 실행 중 — PLC {self.endpoint()} ({writes})")
+        problems = self._start_helpers()
+        marker = (f" · 마커 카메라 {self.marker_device}" if self.marker_running
+                  else " · 마커 노드 꺼짐(ALIGN 불가)" if self.marker_enabled else "")
+        self._set_state(f"RCS 가 실행 중 — PLC {self.endpoint()} ({writes}){marker}")
         self.activity.emit(f"AGV 제어 노드를 시작했습니다 — PLC {self.endpoint()} ({writes}), "
-                           f"ROS 도메인 {os.environ.get('ROS_DOMAIN_ID', '0') or '0'}.")
+                           f"ROS 도메인 {os.environ.get('ROS_DOMAIN_ID', '0') or '0'}{marker}.")
+        for problem in problems:
+            self.activity.emit(f"곡판 ALIGN 준비 못 함: {problem} — 컨트롤러는 그대로 돕니다.")
         self._watch.start()
         return True
 
     def stop(self, timeout: float = 5.0) -> None:
-        """우리가 띄운 노드만 거둔다."""
+        """우리가 띄운 노드만 거둔다(카메라 TF · 마커 노드 포함)."""
         self._watch.stop()
+        self._stop_helpers(timeout)
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -234,7 +348,13 @@ class AgvNodeSupervisor(QObject):
         return self.start()
 
     def _check(self) -> None:
-        """우리 노드가 죽었으면 알린다(기록 끝줄과 함께)."""
+        """우리 노드가 죽었으면 알린다(기록 끝줄과 함께). 카메라 TF · 마커 노드가 죽으면 한 번 알린다."""
+        for name, (helper, _log, path) in list(self._helpers.items()):
+            if helper.poll() is not None and name not in self._helper_dead:
+                self._helper_dead.add(name)
+                tail = self.log_tail(path=path)
+                self.activity.emit(f"{name}가 멈췄습니다(종료 코드 {helper.returncode}) — 곡판 ALIGN 이 안 됩니다. "
+                                   f"{tail or path}")
         process = self._process
         if process is None or process.poll() is None:
             return
@@ -245,13 +365,14 @@ class AgvNodeSupervisor(QObject):
             self._log.close()
             self._log = None
         tail = self.log_tail()
+        self._stop_helpers()                  # 컨트롤러 없이 마커 노드만 남지 않게
         self._set_state(f"멈춤 (종료 코드 {code})")
         self.activity.emit(f"AGV 제어 노드가 멈췄습니다(종료 코드 {code}) — {tail or LOG_PATH}")
 
     @staticmethod
-    def log_tail(lines: int = 2) -> str:
+    def log_tail(lines: int = 2, path: Path | None = None) -> str:
         try:
-            text = LOG_PATH.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            text = (path or LOG_PATH).read_text(encoding="utf-8", errors="replace").strip().splitlines()
         except OSError:
             return ""
         return " / ".join(line.strip() for line in text[-lines:] if line.strip())

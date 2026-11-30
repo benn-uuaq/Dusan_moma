@@ -640,3 +640,17 @@ def test_align_timeout_cancels_the_align_on_the_vehicle(qtbot):
     window._measured_lap_timeout()
     assert controls == [("STOP", True)]
     window.close()
+
+
+def test_align_waits_for_a_fresh_marker(qtbot):
+    """마커가 아직 안 잡혀 거절되면(AGV 2026-11-30 판) 잠시 뒤 다시 보낸다."""
+    window = _window(qtbot)
+    window.ALIGN_RETRY_MS = 10
+    sent = []
+    window.vehicle.measure_lap = lambda job_id, *a, **k: sent.append(job_id) or True
+    lap = {"limit_s": 120}
+    window._calibration_lap = lap
+    window._start_measured_lap(lap)
+    window._on_measure_lap_result("measure_lap", False, "ALIGN requires a fresh filtered marker observation")
+    qtbot.waitUntil(lambda: len(sent) == 2, timeout=2000)
+    window.close()

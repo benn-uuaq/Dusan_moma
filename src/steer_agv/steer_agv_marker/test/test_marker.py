@@ -9,13 +9,14 @@ from steer_agv_marker.geometry import CORNERS, DICTIONARY, Detector, transform, 
 
 K = np.array([[850., 0, 400], [0, 850., 300], [0, 0, 1]])
 DIST = np.zeros(5)
-BASE_OPTICAL = transform([[0,0,1], [-1,0,0], [0,-1,0]], [.45, 0, .30])
+# 광학 +X는 차체 전방, 광학 +Z는 차체 왼쪽이다.
+BASE_OPTICAL = transform([[1,0,0], [0,0,1], [0,-1,0]], [0, .65, .25])
 
 
-def synthetic(yaw, marker_id=0):
+def synthetic(yaw, marker_id=0, base_y=.04):
     # Ground truth independently places the robot 1.5 m in front of a vertical print.
-    world_base = transform([[cos(yaw), -sin(yaw), 0], [sin(yaw), cos(yaw), 0], [0,0,1]], [1.5, .04, 0])
-    world_tag = transform([[0,0,1], [1,0,0], [0,1,0]], [0,0,.3])
+    world_base = transform([[cos(yaw), -sin(yaw), 0], [sin(yaw), cos(yaw), 0], [0,0,1]], [1.5, base_y, .125])
+    world_tag = transform([[0,0,1], [1,0,0], [0,1,0]], [0,0,.375])
     optical_tag = np.linalg.inv(world_base @ BASE_OPTICAL) @ world_tag
     pixels = cv2.projectPoints(CORNERS, cv2.Rodrigues(optical_tag[:3,:3])[0], optical_tag[:3,3], K, DIST)[0]
     draw = getattr(cv2.aruco, "generateImageMarker", None) or cv2.aruco.drawMarker
@@ -26,7 +27,7 @@ def synthetic(yaw, marker_id=0):
     return cv2.resize(large, (800,600), interpolation=cv2.INTER_AREA)
 
 
-@pytest.mark.parametrize("yaw", [pi, pi-0.18])
+@pytest.mark.parametrize("yaw", [pi/2, pi/2-0.18])
 def test_image_to_base_pose(yaw):
     detector = Detector(0, K, DIST, world_from_tag(0,0,0))
     pose = detector.measure(synthetic(yaw), np.linalg.inv(BASE_OPTICAL))
@@ -35,6 +36,15 @@ def test_image_to_base_pose(yaw):
     assert abs(wrap(pose[2]-yaw)) < .08
     assert detector.measure(synthetic(yaw, 2), np.linalg.inv(BASE_OPTICAL)) is None
     assert detector.measure(np.full((600,800),255,np.uint8), np.linalg.inv(BASE_OPTICAL)) is None
+
+
+@pytest.mark.parametrize("base_y", [-.04, 0., .04])
+def test_left_camera_alignment_error(base_y):
+    # 차체가 중앙보다 4 cm 뒤/앞이면 마커는 광학 X에서 +4/-4 cm로 보여야 한다.
+    detector = Detector(0, K, DIST, world_from_tag(0, 0, 0))
+    optical_pose, _ = detector.estimate(synthetic(pi/2, base_y=base_y), np.linalg.inv(BASE_OPTICAL))
+    assert optical_pose is not None
+    assert optical_pose[1].ravel()[0] == pytest.approx(-base_y, abs=.005)
 
 
 def test_ten_accepted_frames_outlier_dropout_and_wrapped_yaw():
@@ -61,9 +71,10 @@ def test_serial_camera_to_ros_topic(tmp_path, monkeypatch):
     from time import monotonic
     import yaml
     import rclpy
-    from geometry_msgs.msg import PoseStamped, TransformStamped
+    from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
+    from sensor_msgs.msg import Image
     from tf2_ros import StaticTransformBroadcaster
     from steer_agv_marker.node import MarkerLocalizer
 
@@ -83,13 +94,19 @@ def test_serial_camera_to_ros_topic(tmp_path, monkeypatch):
     executor.add_node(peer)
     messages = []
     peer.create_subscription(PoseStamped, "/vehicle/marker_pose", messages.append, 1)
+    points = []
+    peer.create_subscription(PointStamped, "/sensor/qr", points.append, 1)
+    images = []
+    peer.create_subscription(Image, "/vehicle/marker_camera/image_raw", images.append, 1)
+    overlays = []
+    peer.create_subscription(Image, "/vehicle/marker_camera/image_axes", overlays.append, 1)
     broadcaster = StaticTransformBroadcaster(peer)
     tf = TransformStamped()
     tf.header.frame_id, tf.child_frame_id = "base_link", "cam_optical_frame"
-    tf.transform.translation.x, tf.transform.translation.z = .45, .30
+    tf.transform.translation.y, tf.transform.translation.z = .65, .25
     q = tf.transform.rotation
-    q.x, q.y, q.z, q.w = -.5, .5, -.5, .5
-    broadcaster.sendTransform(tf)
+    # 왼쪽 카메라의 광학 X가 차체 전방, 광학 Z가 차체 왼쪽이다.
+    q.x, q.y, q.z, q.w = -np.sqrt(.5), 0., 0., np.sqrt(.5)
 
     def wait(condition, timeout=4):
         deadline = monotonic()+timeout
@@ -103,16 +120,51 @@ def test_serial_camera_to_ros_topic(tmp_path, monkeypatch):
             data = data[os.write(master, data):]
 
     try:
+        wait(lambda: node.image_pub.get_subscription_count() > 0 and node.axes_pub.get_subscription_count() > 0)
+        # 실제 카메라처럼 첫 프레임이 수신될 때까지 영상을 공급한다.
+        blank = np.full((600, 800), 255, dtype=np.uint8)
+        for _ in range(50):
+            send(blank)
+            executor.spin_once(timeout_sec=.05)
+            if images:
+                break
+        assert images
+        preview = images[0]
+        assert (preview.width, preview.height, preview.step, preview.encoding) == (800, 600, 800, "mono8")
+        assert preview.header.frame_id == "cam_optical_frame"
+        assert bytes(preview.data) == b"\xff" * (800 * 600)
+        assert not messages
+        # TF 없이도 실제 영상 중앙의 마커에 세 축이 그려져야 한다. 좌상단 글자는 제외한다.
+        def axis_colors(msg):
+            bgr = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)[180:]
+            return [np.any(np.all(bgr == color, axis=2)) for color in np.eye(3, dtype=np.uint8)*255]
+
+        send(synthetic(pi/2-.18))
+        wait(lambda: overlays and all(axis_colors(overlays[-1])))
+        overlay = overlays[-1]
+        assert overlay.encoding == "bgr8"
+        wait(lambda: any(raw.header == overlay.header for raw in images))
+        send(blank)
+        wait(lambda: overlays[-1].header != overlay.header and not any(axis_colors(overlays[-1])))
+        assert not messages
+        broadcaster.sendTransform(tf)
         wait(lambda: node.tf.can_transform("cam_optical_frame", "base_link", rclpy.time.Time())
              and node.pose_pub.get_subscription_count() > 0)
-        frame = synthetic(pi)
+        frame = synthetic(pi/2)
         for i in range(1,11):
             send(frame)
             wait(lambda: max(len(node.filter.seed), len(node.filter.samples)) == i)
             if i < 10:
                 assert not messages
         wait(lambda: len(messages) == 1)
+        wait(lambda: any(image.header.stamp == messages[0].header.stamp for image in images))
         assert messages[0].header.frame_id == "marker_ground"
+        wait(lambda: len(points) == 1)
+        assert points[0].header.stamp == messages[0].header.stamp
+        assert points[0].header.frame_id == "cam_optical_frame"
+        assert points[0].point.x == pytest.approx(-.04, abs=.005)
+        assert points[0].point.z == pytest.approx(.85, abs=.05)
+        # 같은 합성 영상을 왼쪽으로 보는 TF로 역산한 차체 중심 좌표.
         assert messages[0].pose.position.x == pytest.approx(1.5, abs=.09)
         send(np.full_like(frame, 255))
         wait(lambda: not node.filter.samples)

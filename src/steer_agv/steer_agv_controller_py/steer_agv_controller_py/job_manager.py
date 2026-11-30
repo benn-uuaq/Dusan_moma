@@ -1,5 +1,6 @@
 """자동 주행, 수동 조작, 리프트 작업의 상태와 PLC 출력을 관리한다."""
 
+from dataclasses import dataclass
 from math import isfinite
 
 from . import agv_math
@@ -7,11 +8,36 @@ from .motion_controller import MotionController
 from .plc_client import PlcCodec, stopped_words
 
 
+MANUAL_DRIVE_DMS = {"cmd_mv_fwd": 120, "cmd_mv_rear": 121, "cmd_trn_left": 122, "cmd_trn_right": 123}
+
+
+def manual_switch(value):
+    """문자열 'false'도 해제로 해석하며 모르는 값은 주행 명령으로 쓰지 않는다."""
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1"):
+            return True
+        if text in ("false", "0"):
+            return False
+    elif isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValueError("manual drive switch requires true, false, 1 or 0")
+
+
+@dataclass
+class LiftJob:
+    job_id: str
+    mode: int
+    words: dict
+    write_id: int | None  # 목표가 허용 오차 밖일 때만 PLC에 새 기동을 요청한다.
+
+
 class JobManager:
     """서로 충돌할 수 있는 작업을 중재하는 단일 상태 소유자."""
     def __init__(self, config):
         self.config = config
         self.motion = MotionController(config)
+        self.align = None
         self.job = None
         self.circle_center = None
         self.command = None
@@ -22,6 +48,9 @@ class JobManager:
         self.manual = {}
         self.manual_until = 0.0
         self.lift = None
+        self.lift_state = "STOP"
+        self.lift_wait_for_idle = False
+        self.lift_request_id = 0
         self.halt_lift = False
         self.hold_height = None
         self.used_ids = set()
@@ -29,12 +58,12 @@ class JobManager:
 
     def stop(self, command=0, discard=False):
         """동작 출력을 중지하고 필요하면 등록된 주행 작업까지 폐기한다."""
+        if self.align and self.align.active:
+            self.align.fail("ALIGN interrupted by STOP or PLC interlock")
         self.pausing = False
         self.command = command
         self.manual.clear()
-        if self.lift:
-            self.halt_lift = True
-        self.lift = None
+        self.abort_lift(paused=command == 4)
         self.motion.speed = self.motion.accel = 0.0
         self.motion.settled = None
         if discard or command == 32:
@@ -66,6 +95,8 @@ class JobManager:
             raise ValueError("busy, missing or duplicate job_id")
         if not (0 <= request.set_speed <= 0.98 and request.radius > 0 and request.standoff >= 0):
             raise ValueError("invalid speed, radius or standoff")
+        if request.set_speed < agv_math.MIN_DRIVE_SPEED_MPS and (request.set_dist != 0 or request.set_speed != 0):
+            raise ValueError(f"minimum drive speed is {agv_math.MIN_DRIVE_SPEED_MPS} m/s")
         PlcCodec.encode_scaled(request.set_dist, 1000, True)
         for value in (request.radius, request.standoff):
             PlcCodec.encode_scaled(value, 1000)
@@ -92,11 +123,13 @@ class JobManager:
         self.progress_at = now
 
     def set_lift(self, job_id, height, speed, sample):
-        """아웃트리거가 고정된 정지 상태에서만 리프트 목표를 설정한다."""
+        """리프트는 DM025 고정 피드백을 요구하고 자동 모드에서는 HOLD도 확인한다."""
         f = sample.fast
-        if f.state != 2:
+        if f.mode == 2 and f.state != 2:
             raise ValueError("lift requires PLC HOLD (DM002=2)")
-        if not job_id or not f.outrig or self.command in (1, 32) or f.mode not in (0, 1, 2):
+        if not f.outrig:
+            raise ValueError("lift requires secured outriggers (DM025)")
+        if not job_id or self.command in (1, 32) or f.mode not in (0, 1, 2):
             raise ValueError("lift requires stopped and secured vehicle")
         if any(self.manual.values()):
             raise ValueError("manual switches are active")
@@ -109,7 +142,27 @@ class JobManager:
             words[112] = PlcCodec.encode_scaled(speed, 1000)
         self.halt_lift = False
         self.hold_height = None
-        self.lift = (job_id, f.mode, height, words)
+        # 이미 목표 높이에서 정지한 경우 목표 워드만 갱신하고 재기동하지 않는다.
+        error_mm = abs(f.lift_height_m * 1000 - height * 1000)
+        write_id = None
+        if error_mm > self.config["lift_tolerance"] * 1000:
+            self.lift_request_id += 1
+            write_id = self.lift_request_id
+        if self.lift is None:
+            # 새 작업 전에 이미 올라온 DM033은 직전 동작의 피드백일 수 있다.
+            self.lift_wait_for_idle = f.lift_busy
+            if write_id is not None:
+                self.lift_state = "STOP"
+        self.lift = LiftJob(job_id, f.mode, words, write_id)
+
+    def abort_lift(self, paused=False):
+        """리프트 중단 시 높이를 유지하고 일시정지와 일반 정지를 구분한다."""
+        if self.lift is not None:
+            self.halt_lift = True
+            self.lift = None
+            self.lift_state = "PAUSE" if paused else "STOP"
+        elif not paused:
+            self.lift_state = "STOP"
 
     def apply_lift_stop(self, words, sample):
         """리프트 중단 시 현재 높이를 목표값으로 고정해 낙하·추가 이동을 막는다."""
@@ -122,24 +175,27 @@ class JobManager:
     def set_manual(self, r, sample, now):
         """수동 선택 스위치를 검증하고 제한 시간 동안만 유효하게 저장한다."""
         f = sample.fast
-        if f.mode not in (0, 1) or f.state not in (0, 2):
+        if f.mode not in (0, 1) or (not r.cmd_mv_lift and f.state not in (0, 2)):
             raise ValueError("manual mode required")
         if r.cmd_init:
             raise ValueError("DM105 initialize trigger protocol is undefined")
         if r.cmd_outrg_set not in (0, 1, 2) or r.cmd_mv_lift not in (0, 1):
             raise ValueError("invalid manual selector")
-        travel = any((r.cmd_mv_fwd, r.cmd_mv_rear, r.cmd_trn_left, r.cmd_trn_right))
-        if (r.cmd_mv_fwd and r.cmd_mv_rear) or (r.cmd_trn_left and r.cmd_trn_right):
+        drive = {addr: int(manual_switch(getattr(r, field))) for field, addr in MANUAL_DRIVE_DMS.items()}
+        if (drive[120] and drive[121]) or (drive[122] and drive[123]):
             raise ValueError("opposing manual commands")
-        if travel and (f.mode != 1 or f.outrig or r.cmd_outrg_set or r.cmd_mv_lift or self.lift):
+        if any(drive.values()) and (f.mode != 1 or f.outrig or r.cmd_outrg_set or r.cmd_mv_lift or self.lift):
             raise ValueError("drive requires DRIVE Manual mode and released outriggers")
-        if r.cmd_outrg_set and (r.cmd_mv_lift or self.lift or max(abs(w.speed_mps) for w in f.wheels) > self.config["stop_speed_tolerance"]):
-            raise ValueError("outrigger requires stationary vehicle and lift")
+        if r.cmd_outrg_set:
+            if r.cmd_mv_lift or max(abs(w.speed_mps) for w in f.wheels) > self.config["stop_speed_tolerance"]:
+                raise ValueError("outrigger requires stationary wheels and no simultaneous lift request")
+            # 수동 디버깅: DM025가 이미 고정이면 리프트 완료 대기 중에도 고정을 다시 보낼 수 있다.
+            repeat_clamp = r.cmd_outrg_set == 2 and f.outrig
+            if self.lift and not repeat_clamp:
+                raise ValueError("outrigger blocked: lift target is still active")
         if r.cmd_mv_lift:
             self.set_lift("manual", r.lift_height, 0, sample)
-        self.manual = dict(zip((120, 121, 122, 123, 126, 127), map(int, (
-            r.cmd_mv_fwd, r.cmd_mv_rear, r.cmd_trn_left, r.cmd_trn_right,
-            r.cmd_outrg_set == 2, r.cmd_outrg_set == 1))))
+        self.manual = {**drive, 126: int(r.cmd_outrg_set == 2), 127: int(r.cmd_outrg_set == 1)}
         self.manual_until = now + self.config["manual_timeout"]
 
     def outputs(self, sample, odom, now, dt):
@@ -175,12 +231,24 @@ class JobManager:
         else:
             self.manual.clear()
         if self.lift:
-            _, mode, target, lift_words = self.lift
-            if not sample.fast.outrig or sample.fast.mode != mode or sample.fast.state != 2:
-                self.halt_lift = True
-                self.lift = None
+            mode = self.lift.mode
+            if not sample.fast.outrig or sample.fast.mode != mode:
+                self.abort_lift()
+            elif mode == 2 and sample.fast.state != 2:
+                self.abort_lift(paused=sample.fast.state == 4)
             else:
-                words.update(lift_words)
-                if abs(sample.fast.lift_height_m - target) <= self.config["lift_tolerance"]:
+                words.update(self.lift.words)
+                if self.lift.write_id is None and self.lift_state != "RUNNING" and (
+                        not sample.fast.lift_busy or self.lift_wait_for_idle):
                     self.lift = None
+                    if self.lift_state != "FINISH":
+                        self.lift_state = "STOP"
+                elif self.lift_wait_for_idle:
+                    self.lift_wait_for_idle = sample.fast.lift_busy
+                elif sample.fast.lift_busy:
+                    self.lift_state = "RUNNING"
+                elif self.lift_state == "RUNNING":
+                    # 이 작업에서 DM033이 한 번 올라왔다가 내려와야 완료다.
+                    self.lift = None
+                    self.lift_state = "FINISH"
         return words

@@ -42,7 +42,7 @@ class MainScreen(QWidget):
     settings_requested = pyqtSignal()
     # 로봇을 홈 자세로 보낸다. 언제든 누를 수 있다(작업 중이면 확인 후).
     home_requested = pyqtSignal()
-    # 로봇 팔을 받침대 위(거치 위치)로 보낸다 — 홈에서만(2026-11-26).
+    # 로봇 팔을 받침대 위(파킹 위치)로 보낸다 — 홈에서만(2026-11-26).
     rest_requested = pyqtSignal()
     alarm_reset_requested = pyqtSignal()
     target_dimensions_changed = pyqtSignal(float, float)
@@ -167,7 +167,7 @@ class MainScreen(QWidget):
         # "사이클 요약"은 상단 타일(현재 구간·현재 행·원주 진행률·현재 단계)과
         # 내용이 겹쳐 뺐다. 남은 자리는 아래 알림 상자가 받는다.
         rail_layout.addSpacing(12)
-        # 홈 이동 · 거치는 자주 쓰므로 메인 화면에 둔다. 설정/로그는 그 아래 줄(2026-11-26 — 검사 시작 ·
+        # 홈 이동 · 파킹은 자주 쓰므로 메인 화면에 둔다. 설정/로그는 그 아래 줄(2026-11-26 — 검사 시작 ·
         # 계측 시작을 조금 줄여 한 줄을 냈다).
         bottom = QHBoxLayout()
         self.home_button = QPushButton("로봇 홈")
@@ -175,9 +175,9 @@ class MainScreen(QWidget):
         self.home_button.setToolTip("벽에서 물러난 뒤 홈 높이로 올라가 홈 자세로 갑니다. "
                                     "팔이 받침대 위면 받침대에서 들어 홈으로 되돌립니다.")
         self.home_button.clicked.connect(self.home_requested)
-        self.rest_button = QPushButton("로봇 거치")
+        self.rest_button = QPushButton("로봇 파킹")
         self.rest_button.setObjectName("HomeButton")
-        self.rest_button.setToolTip("홈에서 팔을 받침대 위(거치 위치)로 올립니다 — 차량 주행 전 자세.")
+        self.rest_button.setToolTip("홈에서 팔을 받침대 위(파킹 위치)로 올립니다 — 차량 주행 전 자세.")
         self.rest_button.clicked.connect(self.rest_requested)
         bottom.addWidget(self.home_button)
         bottom.addWidget(self.rest_button)

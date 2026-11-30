@@ -181,13 +181,16 @@ if (uk_s > 0):
   write_port_register(276, 0)
 end
 if (uk_s == 4):
-  movel(get_forward_kin(Park_reach_joint), a = uk_al, v = uk_vt)
-end
-if (uk_s >= 3):
+  #movel(get_forward_kin(Park_reach_joint), a = uk_al, v = uk_vt)
   movel(get_forward_kin(Park_lift_joint), a = uk_al, v = uk_vl)
 end
+if (uk_s >= 3):
+  #movel(get_forward_kin(Park_lift_joint), a = uk_al, v = uk_vl)
+  movej(Park_reach_joint, a = uk_aj, v = uk_vj)
+end
 if (uk_s >= 2):
-  movel(get_forward_kin(Park_turn_joint), a = uk_al, v = uk_vl)
+  #movel(get_forward_kin(Park_turn_joint), a = uk_al, v = uk_vl)
+  sleep(0.05)
 end
 if (uk_s >= 1):
   movej(Home_joint, a = uk_aj, v = uk_vj)

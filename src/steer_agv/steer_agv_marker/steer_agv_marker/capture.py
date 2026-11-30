@@ -52,6 +52,9 @@ class Camera:
             try:
                 if not cam.isOpened():
                     raise OSError(f"cannot open {self.device}")
+                if self.size == (1152, 864):
+                    # Alcorlink 웹캠은 이 해상도에서 MJPEG로 20 fps를 지원한다.
+                    cam.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                 cam.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
                 cam.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
                 cam.set(cv2.CAP_PROP_FPS, 20)

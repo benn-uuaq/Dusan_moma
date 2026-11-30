@@ -170,13 +170,17 @@ if (pk_s < 4):
   write_port_register(276, 0)
 end
 if (pk_s == 0):
-  movej(Park_turn_joint, a = pk_aj, v = pk_vj)
+#  movej(Park_turn_joint, a = pk_aj, v = pk_vj)
+  sleep(0.05)
 end
 if (pk_s <= 1):
-  movel(get_forward_kin(Park_lift_joint), a = pk_al, v = pk_vl)
+  #movel(get_forward_kin(Park_lift_joint), a = pk_al, v = pk_vl)
+  movej(Park_reach_joint, a = pk_aj, v = pk_vj)
 end
 if (pk_s <= 2):
-  movel(get_forward_kin(Park_reach_joint), a = pk_al, v = pk_vl)
+  #movel(get_forward_kin(Park_reach_joint), a = pk_al, v = pk_vl)
+  #movel(get_forward_kin(Park_lift_joint), a = pk_al, v = pk_vl)
+  movej(Park_lift_joint, a = pk_aj, v = pk_vj)
 end
 if (pk_s <= 3):
   movel(get_forward_kin(Park_rest_joint), a = pk_al, v = pk_vt)

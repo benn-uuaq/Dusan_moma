@@ -1,0 +1,26 @@
+image_width: 1152
+image_height: 864
+camera_name: alcorlink_usb
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [862.52869,   0.     , 584.85092,
+           0.     , 862.85194, 406.14531,
+           0.     ,   0.     ,   1.     ]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.296427, 0.081500, 0.001449, -0.000778, 0.000225]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1., 0., 0.,
+         0., 1., 0.,
+         0., 0., 1.]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [730.2923 ,   0.     , 586.11873,   0.     ,
+           0.     , 791.66541, 402.09564,   0.     ,
+           0.     ,   0.     ,   1.     ,   0.     ]

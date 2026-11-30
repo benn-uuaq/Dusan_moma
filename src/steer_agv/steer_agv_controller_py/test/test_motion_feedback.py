@@ -19,6 +19,22 @@ def snapshot(stamp=1.0):
     return PlcSnapshot(1, True, fast, slow, stamp, stamp, stamp)
 
 
+def test_manual_text_switches_are_validated_before_driving():
+    manager = JobManager({"manual_timeout": 0.4})
+    sample = snapshot()
+    sample = replace(sample, fast=replace(sample.fast, mode=1))
+    request = SimpleNamespace(cmd_mv_fwd="true", cmd_mv_rear="false", cmd_trn_left="false",
+                              cmd_trn_right="true", cmd_init=0, cmd_mv_lift=0, cmd_outrg_set=0)
+    manager.set_manual(request, sample, 1.0)
+    assert manager.manual == {120: 1, 121: 0, 122: 0, 123: 1, 126: 0, 127: 0}
+    request.cmd_mv_rear = "true"
+    with pytest.raises(ValueError, match="opposing"):
+        manager.set_manual(request, sample, 1.1)
+    request.cmd_mv_rear = "invalid"
+    with pytest.raises(ValueError, match="manual drive switch"):
+        manager.set_manual(request, sample, 1.1)
+
+
 @pytest.mark.parametrize("turn_sign, word", [(1, 2), (-1, 65534)])
 def test_dm109_encodes_one_scan_in_hundredths_of_a_degree(turn_sign, word):
     motion = MotionController(dict(distance_tolerance=0.005, body_offset=0.6, turn_sign=turn_sign))
@@ -152,7 +168,7 @@ def test_encoder_based_approach_reaches_hold(direction, job_speed):
             approach_at = i * dt
         words = motion.drive(job, progress, odom, dt, i * dt, slow=False, running=True)
         command = PlcCodec.decode_int16(words[106]) / 1000
-        assert 0 <= direction * command <= job.set_speed
+        assert command == 0 or 0.01 <= direction * command <= job.set_speed
         if words[103] == 2:
             assert command == 0
             assert abs(progress - job.set_dist) <= motion.config["distance_tolerance"]
@@ -196,7 +212,7 @@ def test_pause_brakes_before_command_and_preserves_job(direction):
     assert jobs.command == 1
 
 
-def test_lift_requires_hold_throughout_motion():
+def test_automatic_lift_requires_hold_throughout_motion():
     jobs = JobManager(dict(max_lift_speed=0.2, max_lift_height=1.5, lift_tolerance=0.003))
     s = snapshot()
     stopped = replace(s, fast=replace(s.fast, mode=2, outrig=True))
@@ -208,3 +224,61 @@ def test_lift_requires_hold_throughout_motion():
     words = jobs.outputs(stopped, None, 0., 0.01)
     jobs.apply_lift_stop(words, stopped)
     assert jobs.lift is None and words[108] == 0
+    jobs.set_lift("paused", 0.1, 0.1, held)
+    jobs.outputs(replace(s, fast=replace(held.fast, lift_busy=True)), None, 0., 0.01)
+    jobs.outputs(replace(s, fast=replace(held.fast, state=4)), None, 0., 0.01)
+    assert jobs.lift is None and jobs.lift_state == "PAUSE"
+
+
+@pytest.mark.parametrize("mode", [0, 1])
+def test_manual_lift_uses_outrigger_feedback_until_completion(mode):
+    jobs = JobManager(dict(max_lift_height=1.5, lift_tolerance=0.003, manual_timeout=0.4))
+    s = snapshot()
+    secured = replace(s, fast=replace(s.fast, mode=mode, state=4, outrig=True))
+    request = SimpleNamespace(cmd_mv_lift=1, lift_height=0.15, cmd_init=0, cmd_outrg_set=0,
+                              cmd_mv_fwd=False, cmd_mv_rear=False, cmd_trn_left=False, cmd_trn_right=False)
+    jobs.set_manual(request, secured, 0.)
+    words = jobs.outputs(secured, None, 0., 0.01)
+    assert words[108] == 150 and 112 not in words
+    released = replace(s, fast=replace(secured.fast, state=0, outrig=False, lift_height_m=0.07))
+    words = jobs.outputs(released, None, 0.1, 0.01)
+    jobs.apply_lift_stop(words, released)
+    assert jobs.lift is None and words[108] == 70
+    assert jobs.lift_state == "STOP"
+    with pytest.raises(ValueError, match="DM025"):
+        jobs.set_manual(request, released, 0.2)
+    assert jobs.lift_state == "STOP"
+
+
+def test_lift_state_tracks_dm033_for_the_current_job():
+    jobs = JobManager(dict(max_lift_height=1.5, lift_tolerance=0.003))
+    s = snapshot()
+    idle = replace(s, fast=replace(s.fast, mode=1, outrig=True))
+    busy = replace(s, fast=replace(idle.fast, lift_busy=True))
+    jobs.set_lift("first", 0.15, 0., busy)
+    # 요청 전에 올라와 있던 신호와 그 하강은 이번 작업의 완료가 아니다.
+    for sample in (busy, idle, idle):
+        jobs.outputs(sample, None, 0., 0.01)
+        assert jobs.lift_state == "STOP" and jobs.lift is not None
+    jobs.outputs(busy, None, 0., 0.01)
+    assert jobs.lift_state == "RUNNING"
+    # 이동 중 이미 목표 높이에 도달한 재요청은 DM124를 다시 기동하지 않는다.
+    at_height = replace(busy, fast=replace(busy.fast, lift_height_m=0.15))
+    jobs.set_lift("first", 0.15, 0., at_height)
+    jobs.outputs(at_height, None, 0., 0.01)
+    assert jobs.lift.write_id is None and jobs.lift_state == "RUNNING"
+    jobs.outputs(idle, None, 0., 0.01)
+    assert jobs.lift_state == "FINISH" and jobs.lift is None
+    jobs.outputs(idle, None, 0., 0.01)
+    assert jobs.lift_state == "FINISH"
+
+    jobs.set_lift("second", 0.25, 0., idle)
+    assert jobs.lift_state == "STOP"
+    jobs.outputs(busy, None, 0., 0.01)
+    jobs.pause()
+    jobs.outputs(idle, None, 0., 0.01)
+    assert jobs.lift_state == "PAUSE" and jobs.lift is None
+    jobs.pause()
+    assert jobs.lift_state == "PAUSE"
+    jobs.stop()
+    assert jobs.lift_state == "STOP"

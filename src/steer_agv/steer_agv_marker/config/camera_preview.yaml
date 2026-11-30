@@ -1,0 +1,23 @@
+# Alcorlink USB 웹캠의 1152×864 기동 시험용 설정.
+# 실측 보정 전 임시값이다. 수평 화각 60도, 정사각형 픽셀, 영상 중앙의 주점,
+# 렌즈 왜곡 0을 가정했다. 실제 AGV 위치 측정에는 이 카메라의 실측 보정값을 사용한다.
+image_width: 1152
+image_height: 864
+camera_name: alcorlink_usb_preview
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [997.66, 0.0, 575.5, 0.0, 997.66, 431.5, 0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [997.66, 0.0, 575.5, 0.0, 0.0, 997.66, 431.5, 0.0, 0.0, 0.0, 1.0, 0.0]

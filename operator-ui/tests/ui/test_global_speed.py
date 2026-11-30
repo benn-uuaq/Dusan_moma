@@ -32,3 +32,16 @@ def test_speed_bar_shows_only_the_percent(qtbot) -> None:
     assert not bar.mms_label.isVisible() and not bar.scan_label.isVisible()
     assert bar.value_label.isVisible()
     window.close()
+
+
+def test_drive_speed_never_drops_below_the_agv_minimum(qtbot) -> None:
+    """AGV 노드는 0.01 m/s 보다 느린 주행을 거절한다(2026-11-30) — 비율을 낮춰도 그 아래로 안 보낸다."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    amr = window._vehicle_amr
+    amr.speed_mps = 0.1
+    window._apply_global_speed(5)                        # 0.005 m/s 가 될 자리
+    assert amr.effective_speed_mps == amr.MIN_DRIVE_SPEED_MPS == 0.01
+    amr.speed_mps = 0.0
+    assert amr.effective_speed_mps == 0.0
+    window.close()

@@ -54,7 +54,7 @@
 | 캘리브레이션 상태 | IDLE/RUNNING/DONE/PAUSED/FAILED, STOP 시 FAILED |
 | 외부 상태·명령 | RobotStatus.state 및 RobotControl.state의 일시정지는 `PAUSE` 표기로 변경 |
 | QR | 토픽 이름 파라미터 `/sensor/qr`만 준비, 실제 subscribe는 추후 적용 |
-| ALIGN | 현재 단계에서는 PLC 거리 센서 1·2로 유추 |
+| ALIGN | 마커 X 거리 정렬·정지 후 PLC 가이드 방향 정렬, 완료 시 마커 기준 odom 설정 |
 
 ### PLC 코드 및 주소
 
@@ -189,7 +189,7 @@ MotionController는 현재 프로파일 속도·가속도·원주 기준 방향�
 | 발행 | `/vehicle/robot_estop` | std_msgs/Bool, DM030 실제 피드백 |
 | 발행 | `/odom`, `/joint_states`, `/vehicle/path` | Odometry, JointState, Path |
 | TF | `odom → base_link → 휠/센서` | 컨트롤러·robot_state_publisher 발행 책임 분리 |
-| 파라미터만 준비 | `/sensor/qr` | QR 토픽 이름 기본값. 현재 subscriber 생성 안 함 |
+| 정렬 관측 | `/sensor/qr` | 광학 프레임의 마커 중심 PointStamped, 마커 기준 AGV 자세와 같은 촬영 시각 |
 
 YAML은 TCP 주소/포트, 주기, timeout, 속도 제한, 기본 기하값 1.25/1.0/0.6 m, 속도 0용 가감속도, 수동 만료시간, 센서 기하와 허용 오차를 관리한다. 아직 수치가 없는 항목은 구현 시 합의하거나 명시적 필수값으로 둔다. 상태·경로 토픽 주기/QoS는 RCS와 정하고 Path 점 개수는 제한한다.
 
@@ -270,10 +270,10 @@ target_theta = wrap_to_pi(next_path_heading - current_body_heading)
 
 ### 단계별 ALIGN/LAP
 
-- 현재 QR은 `/sensor/qr` 문자열 파라미터만 둔다. 메시지 타입과 subscriber는 후속 범위다. level_state는 -1을 유지한다.
-- ALIGN은 DM052/053의 거리로 거리·방향 오차를 추정한다. 평면에 평행 광축으로 측정한다는 조건이 성립하면 센서 간격과 거리 차이로 방향 오차를 구할 수 있지만, 원통 곡률·센서 축을 확인하기 전 해당 식을 일반식으로 사용하지 않는다.
-- 두 거리 센서만으로 판 중앙 QR이나 원점 ID를 식별할 수 없다. 따라서 센서 정렬 성공을 `lap_origin_ok=true`로 변환하지 않는다. QR 없는 ALIGN의 완료 판정·RCS 수락 조건을 합의하기 전에는 정식 ALIGN 접수도 미지원으로 거절하는 안이다. 센서 오차 계산과 모의 정렬 검증은 먼저 진행할 수 있다.
-- QR 구독 구현 전 LAP은 실행하지 않는다. 후속 단계에서 QR ID·pose·품질·시각, 원점 이탈·최소 진행·동일 원점 재검출·정지 확인을 구현한다. expected_dist는 안전 한도 입력이며 거리만 채웠다고 DONE을 보고하지 않는다.
+- 곡판 ALIGN은 왼쪽 카메라의 마커 X를 전후진 오차로 사용한다. 필터를 통과한 `/sensor/qr`와 `/vehicle/marker_pose`의 촬영 시각을 맞춘다.
+- 요청의 standoff를 DM110에 설정하고 마커 X로 먼저 거리를 맞춘다. 허용 범위에서 PLC STOP과 휠 정지가 유지되면 DM130=1을 한 번 보내 가이드 방향 정렬을 시작한다.
+- PLC가 DM130을 클리어하고 이번 기동의 DM035 상승으로 완료를 알린다. 이후 정지와 X 허용 범위를 다시 확인하고 마커 기준 자세로 odom을 초기화한 뒤 DONE을 보고한다. 곡판 스캔 중에는 차체 이동을 요청하지 않는다.
+- 원통 LAP의 한 바퀴 측정·원점 재진입은 후속 범위다.
 
 ## 7. 작업 상태·리프트·비상정지
 
@@ -355,7 +355,7 @@ reset+RUNNING 복합 요청, 실행 중 새 작업, 중복 job_id, 동시 전진
 - PLC OK 전 로컬 RESET 유지·OK 후 로컬만 0, watchdog 파라미터 변경 시 경계 동작, E-STOP 쓰기 없음, DM107이 도달 판정에 영향 없음.
 - PAUSE 요청→state=PAUSE/lap_state=PAUSED, RUNNING 재개, 캘리브레이션 STOP→FAILED. 일반 STOP은 확정 정책에 맞춰 시험.
 - DM030/031/062 상태 및 시작 에지, 수동 200 ms 수신 갱신과 별도 만료, PLC 수동 리프트 속도 유지.
-- QR subscriber 없음과 미지원 명령 거절, 센서 정렬을 QR 원점 성공으로 오인하지 않음, level_state=-1 유지.
+- 곡판 ALIGN은 이번 DM035 완료와 마커 X·정지 조건을 함께 검증한다. 원통 LAP은 후속 범위이며 level_state=-1을 유지한다.
 - RCS/AGV 동일 SetJob 타입, SetMvLift 생성 여부, 기존 문자열·주석 갱신, 10 ms 루프 시간·지터·샘플 나이.
 - 계산 모듈을 ROS 노드·PLC 없이 단위 테스트한다. 좌표 변환, 각도 경계, JERK 100%, 후진 프로파일, 정지 거리, 휠 이동량 추정, 잘못된 입력의 실패 반환을 검증한다.
 

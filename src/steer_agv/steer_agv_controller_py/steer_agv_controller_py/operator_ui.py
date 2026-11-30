@@ -11,6 +11,7 @@ from vehicle_interfaces.msg import RobotStatus
 from vehicle_interfaces.srv import ManualCommand, RobotControl, SetJob, SetMvLift
 from .dm_labels import LABELS
 from .input_keypad import InputKeypad
+from .job_manager import MANUAL_DRIVE_DMS, manual_switch
 from rcl_interfaces.msg import ParameterDescriptor
 from .status_publisher import JOB_QOS
 
@@ -57,7 +58,7 @@ class Panel(W.QWidget):
         self.dm_tables = W.QTabWidget()
         tabs.addTab(self.dm_tables, "PLC 전체 DM")
         self.dm_cells = {}
-        for title, start, stop in (("PLC → PC · 수신", 0, 100), ("PC → PLC · 송신", 100, 128)):
+        for title, start, stop in (("PLC → PC · 수신", 0, 100), ("PC → PLC · 송신", 100, 131)):
             table = W.QTableWidget(stop-start, 3 if start == 0 else 4)
             headers = ["주소", "신호 (PLC 단위)", "원시 워드"]
             if start:
@@ -261,6 +262,9 @@ class Panel(W.QWidget):
             return
         try:
             values = dict(fields)
+            if kind is ManualCommand:
+                for field in MANUAL_DRIVE_DMS.keys() & values.keys():
+                    values[field] = manual_switch(values[field])
             if kind in (SetJob, SetMvLift):
                 values["job_id"] = self.inputs["job_id"].text().strip()
                 if not values["job_id"]:

@@ -170,7 +170,9 @@ def test_new_task_variables_are_declared_for_the_pendant():
     text = (TASK / "dusan_v6.configuration.variables").read_text(encoding="utf-8")
     assert 'name="up_clear_h" value="200"' in text
     assert 'name="up_clear_d" value="20"' in text
-    assert 'name="scan_y_base" value="0"' in text
+    # scan_y_base 는 [계산값] — dus6_init 이 레지스터 359 에서 매번 다시 읽는다. 로봇에서 내려받은 변수 파일에는
+    # 그때 값이 남아 있다(2026-11-27 덤프 852) — 선언만 본다.
+    assert 'name="scan_y_base" value="' in text
     for folder in FOLDERS:
         init = (TASK / folder / "dus6_init.script").read_text(encoding="utf-8")
         assert "scan_y_base = read_port_register(359, True)" in init

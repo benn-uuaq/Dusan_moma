@@ -38,7 +38,7 @@ ros2 launch steer_agv_bringup controller.launch.py debug_ui:=true plc_enabled:=t
 | 작업 취소 / RESET | `/vehicle/robot_control` · `job_cancel=1` / `reset=1` | 취소는 등록 작업을 폐기한다. RESET은 컨트롤러가 정지 조건과 고장 원인 해소 여부를 확인한다. |
 | 전진 / 후진 / 좌회전 / 우회전 | `/vehicle/manual_command` · `ManualCommand` | 클릭당 한 번 요청한다. 수동 주행 명령의 기본 유효 시간은 0.4초다. |
 | 아웃트리거 고정 / 해제 | `/vehicle/manual_command` · `cmd_outrg_set=2` / `1` | 정지 상태에서 요청하고 PLC 수신 탭의 아웃트리거 값을 확인한다. |
-| 리프트 이동 | `/vehicle/lift_control` · `SetMvLift` | 작업 ID, 목표 높이(m), 리프트 속도(m/s)를 입력한다. 컨트롤러는 아웃트리거 고정과 PLC HOLD 상태을 검사한다. |
+| 리프트 이동 | `/vehicle/lift_control` · `SetMvLift` | 작업 ID, 목표 높이(m), 리프트 속도(m/s)를 입력한다. 컨트롤러는 DM025 고정을 확인한다. 자동 모드에서는 DM002=HOLD도 확인한다. |
 
 **자동 주행 순서**
 
@@ -90,7 +90,7 @@ ros2 launch steer_agv_bringup controller.launch.py debug_ui:=true plc_enabled:=t
 
 ### 날짜별 TXT 로그
 
-컨트롤러는 UI 연결 여부와 관계없이 `debug_log_dir`에 로그를 저장한다. 기본 경로는 프로젝트의 `debug/` 폴더다. 해당 종류의 이벤트가 처음 발생하면 PC 현지 날짜로 파일을 만들고, 같은 날 재시작하면 이어 쓴다.
+컨트롤러는 UI 연결 여부와 관계없이 실행 계정의 `~/.ros/steer_agv/debug/`에 로그를 저장한다. 다른 위치를 사용하려면 launch 인자 `debug_log_dir`에 저장할 폴더를 지정한다. 기존 프로젝트의 로그에 이어 쓰려면 해당 프로젝트의 `debug/` 절대 경로를 지정한다. 해당 종류의 이벤트가 처음 발생하면 PC 현지 날짜로 파일을 만들고, 같은 날 재시작하면 이어 쓴다.
 
 | 파일 | 기록 내용 |
 | --- | --- |

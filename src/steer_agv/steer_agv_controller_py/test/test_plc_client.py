@@ -8,7 +8,7 @@ import pytest
 
 from steer_agv_controller_py.cpu_temperature import UNAVAILABLE, read_cpu_temperature_word
 
-from steer_agv_controller_py.plc_client import PlcClient, PlcCodec, stopped_words
+from steer_agv_controller_py.plc_client import PlcClient, PlcCodec, PlcSnapshot, stopped_words
 
 
 def test_fast_feedback_uses_low_word_first_and_signed_steering():
@@ -116,6 +116,58 @@ def test_running_speed_is_written_only_on_change(monkeypatch):
     assert .050 <= stop_at < .056
     assert [a for t, a, w in writes if t == stop_at][:2] == [103, 106]
     assert [w for t, a, w in writes if a == 109] == [5, 0]
+
+
+def test_lift_writes_follow_requests_and_discard_superseded_targets(monkeypatch):
+    client = PlcClient("mock", 8501, 0.2, 1., writes_enabled=True)
+    client._publish(PlcSnapshot(connected=True))
+    sample = client.take_latest_snapshot()
+    cache = {**stopped_words(), 108: 100}
+    words = dict(cache)
+    writes = []
+    monkeypatch.setattr(client, "_write", lambda connection, address, word: writes.append((address, word)))
+
+    for request in (1, 1, 2, 2):
+        client.submit(sample, words, lift_request=request)
+    for _ in range(3):
+        client._flush_one(None, cache, float("inf"))
+    assert writes == [(108, 100), (108, 100)]
+
+    client.submit(sample, words, lift_request=3)
+    client.submit(sample, {**words, 108: 200}, lift_request=4)
+    client._flush_one(None, cache, float("inf"))
+    client.submit(sample, words, lift_request=5)
+    client.submit(sample, stopped_words())
+    client._flush_one(None, cache, float("inf"))
+    assert writes == [(108, 100), (108, 100), (108, 200)]
+
+
+@pytest.mark.parametrize("cancel_after_height", [False, True])
+def test_manual_lift_start_after_height_ack_across_scans(monkeypatch, cancel_after_height):
+    client = PlcClient("mock", 8501, 0.2, 1., writes_enabled=True)
+    feedback = [0] * 40
+    feedback[25] = 1
+    client._publish(PlcSnapshot(connected=True, fast=PlcCodec.decode_fast_data(tuple(feedback))))
+    sample = client.take_latest_snapshot()
+    cache = dict(stopped_words())
+    writes = []
+    now = 1.0
+
+    def write(connection, addr, word):
+        nonlocal now
+        writes.append((addr, word))
+        now += 0.015  # 쓰기 한 번으로 현재 스캔의 10 ms 예산을 소진한다.
+
+    monkeypatch.setattr("steer_agv_controller_py.plc_client.monotonic", lambda: now)
+    monkeypatch.setattr(client, "_write", write)
+    client.submit(sample, {**cache, 108: 100}, lift_request=1)
+    client._flush_one(None, cache, float("inf"))
+    assert writes == [(108, 100)]
+    if cancel_after_height:
+        client.submit(sample, stopped_words())
+    client._flush_one(None, cache, float("inf"))
+    client._flush_one(None, cache, float("inf"))
+    assert writes == ([(108, 100)] if cancel_after_height else [(108, 100), (124, 1)])
 
 
 def test_worker_reconnects_after_timeout_and_accepts_fragmented_response(monkeypatch):

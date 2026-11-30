@@ -1,6 +1,6 @@
-<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252312420001" savedTime="2026-10-12 14:44:13">
+<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-11-27 15:26:01">
   <versionInfo>
-    <lastSavedVersion project="RT ROBOT" major="2" minor="14" bugfix="3" commitHashInfo="a6e8c3aA" additionalInfo="" buildDate="2025-08-22 08:51:45"/>
+    <lastSavedVersion project="RT ROBOT" major="2" minor="16" bugfix="1" commitHashInfo="49efb41A" additionalInfo="" buildDate="2026-08-13 07:47:09"/>
     <createdVersion project="RT ROBOT" major="2" minor="15" bugfix="0" commitHashInfo="00cb5e6" additionalInfo="" buildDate="2026-01-16 06:45:14"/>
   </versionInfo>
   <ToolIoConfig enabled="false" baudRate="BAUD_115200" parity="NONE" stopBits="ONE" usageMode="SCRIPT" modbusRTUMode="false" rxIdleChars="1.5" txIdleChars="3.5" toolAnalogInputDomain="0" toolAnalogOutputDomain="0" toolAnalogWorkMode="3" toolDigitalWorkMode="0" toolOutputVoltage="TOOL_VOLTAGE_0V">
@@ -99,39 +99,8 @@
     </Conveyor>
   </ConveyorConfig>
   <SafetyConfigurationSettings>
-[SafetyIOConfigurationInputs]
-emergencyStopInputA = 255
-emergencyStopInputB = 255
-reducedModeInputA = 255
-reducedModeInputB = 255
-safeguardStopResetInputA = 0
-safeguardStopResetInputB = 1
-threePositionEnablingInputA = 255
-threePositionEnablingInputB = 255
-operationalModeInputA = 255
-operationalModeInputB = 255
-automaticModeSafeguardStopInputA = 255
-automaticModeSafeguardStopInputB = 255
-automaticModeSafeguardStopResetInputA = 255
-automaticModeSafeguardStopResetInputB = 255
-
-[SafetyIOConfigurationOutputs]
-systemEmergencyStopOutputA = 255
-systemEmergencyStopOutputB = 255
-robotMovingOutputA = 255
-robotMovingOutputB = 255
-robotNotStoppingOutputA = 255
-robotNotStoppingOutputB = 255
-reducedModeOutputA = 255
-reducedModeOutputB = 255
-notReducedModeOutputA = 255
-notReducedModeOutputB = 255
-safetyHomeOutputA = 255
-safetyHomeOutputB = 255
-configOut0and1_OSSD = 0
-configOut2and3_OSSD = 0
-configOut4and5_OSSD = 0
-configOut6and7_OSSD = 0
+[MiscConfiguration]
+teachPendant = 1
 
 [SafetyHome]
 sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
@@ -173,11 +142,54 @@ maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,
 minJointRevolutions = [-2,-2,-2,-2,-2,-2]
 maxJointRevolutions = [1,1,1,1,1,1]
 
+[ToolOrientation]
+sourceFrameId = a18fa869-44e6-4446-904b-9265d7edf270
+planeNormal = [0.0,0.0,0.0]
+deviation = 181.0
+sourceTcpId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
+inclination = 0.0
+azimuth = 0.0
+mode = DISABLED
+
+[SafetyIOConfigurationInputs]
+emergencyStopInputA = 255
+emergencyStopInputB = 255
+reducedModeInputA = 255
+reducedModeInputB = 255
+safeguardStopResetInputA = 255
+safeguardStopResetInputB = 255
+threePositionEnablingInputA = 255
+threePositionEnablingInputB = 255
+operationalModeInputA = 255
+operationalModeInputB = 255
+automaticModeSafeguardStopInputA = 255
+automaticModeSafeguardStopInputB = 255
+automaticModeSafeguardStopResetInputA = 255
+automaticModeSafeguardStopResetInputB = 255
+
+[SafetyIOConfigurationOutputs]
+systemEmergencyStopOutputA = 255
+systemEmergencyStopOutputB = 255
+robotMovingOutputA = 255
+robotMovingOutputB = 255
+robotNotStoppingOutputA = 255
+robotNotStoppingOutputB = 255
+reducedModeOutputA = 255
+reducedModeOutputB = 255
+notReducedModeOutputA = 255
+notReducedModeOutputB = 255
+safetyHomeOutputA = 255
+safetyHomeOutputB = 255
+configOut0and1_OSSD = 0
+configOut2and3_OSSD = 0
+configOut4and5_OSSD = 0
+configOut6and7_OSSD = 0
+
 [ThreePositionEnabling]
 allowManualHighSpeed = 1
 
-[MiscConfiguration]
-teachPendant = 1
+[Checksum]
+robotType = 6212
 
 </SafetyConfigurationSettings>
   <Extensions>
@@ -187,7 +199,7 @@ teachPendant = 1
     <cn.elibot.plugin.samples.myConfiguration>
       <dataModel/>
     </cn.elibot.plugin.samples.myConfiguration>
-    <Contribution OwnerID="cn.elibot.plugin.fieldbus.ethernetip" ID="cn.elibot.plugin.fieldbus.ethernetip.EthernetIPSettingServiceImpl" ConfigurationTitle="EtherNet/IP" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin EthernetIP" ApiVersion="1.2.14.3" Version="1.2.14.3">
+    <Contribution OwnerID="cn.elibot.plugin.fieldbus.ethernetip" ID="cn.elibot.plugin.fieldbus.ethernetip.EthernetIPSettingServiceImpl" ConfigurationTitle="EtherNet/IP" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin EthernetIP" ApiVersion="1.2.16.0" Version="1.2.16.0">
       <dataModel>
         <Primitive key="actionPLCIO" value="ignore" type="java.lang.String"/>
         <Primitive key="status" value="false" type="java.lang.Boolean"/>
@@ -205,7 +217,7 @@ teachPendant = 1
     <cn.elibot.plugin.samples.myToolIoLocker>
       <dataModel/>
     </cn.elibot.plugin.samples.myToolIoLocker>
-    <Contribution OwnerID="cn.elibot.plugin.fieldbus.profinet" ID="cn.elibot.plugin.fieldbus.profinet.ProfinetSettingServiceImpl" ConfigurationTitle="Profinet" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin Profinet" ApiVersion="1.2.14.3" Version="1.2.14.3">
+    <Contribution OwnerID="cn.elibot.plugin.fieldbus.profinet" ID="cn.elibot.plugin.fieldbus.profinet.ProfinetSettingServiceImpl" ConfigurationTitle="Profinet" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin Profinet" ApiVersion="1.2.16.0" Version="1.2.16.0">
       <dataModel>
         <Primitive key="actionPLCREG2" value="ignore" type="java.lang.String"/>
         <Primitive key="actionPLCREG1" value="ignore" type="java.lang.String"/>

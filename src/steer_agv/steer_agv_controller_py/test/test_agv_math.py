@@ -27,3 +27,7 @@ def test_jerk_at_one_hundred_percent_matches_one_second_ramp():
 @pytest.mark.parametrize("signed_radius, expected_x", [(2.85, -1.85), (-2.85, 3.85)])
 def test_circle_center_in_rotated_odom(signed_radius, expected_x):
     assert agv_math.circle_center_xy((1., 2., math.pi / 2), signed_radius) == pytest.approx((expected_x, 2.))
+
+@pytest.mark.parametrize("speed,limit,expected", [(0., .01, 0.), (.006, .01, .01), (.02, .0109, .01)])
+def test_minimum_drive_speed_and_plc_resolution(speed, limit, expected):
+    assert agv_math.drive_speed_magnitude(speed, limit) == expected

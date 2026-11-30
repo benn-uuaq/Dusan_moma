@@ -57,7 +57,9 @@ def test_start_stop_and_state(supervisor, tmp_path, monkeypatch):
     node.state_changed.connect(states.append)
     node.plc_host, node.plc_port = "127.0.0.1", 8501
     assert node.start() and node.running
-    assert "127.0.0.1:8501" in node.state and "AGV 제어 노드를 시작했습니다" in said[-1]
+    assert "127.0.0.1:8501" in node.state and any("AGV 제어 노드를 시작했습니다" in t for t in said)
+    # 마커 노드를 못 띄우면(보정 파일 없음) 컨트롤러는 그대로 돌고 곡판 ALIGN 이 안 된다고 알린다.
+    assert "마커 노드 꺼짐" in node.state and "곡판 ALIGN 준비 못 함" in said[-1]
     assert not node.start(), "이미 돌면 또 띄우지 않는다"
     node.stop()
     assert not node.running and node.state == "꺼짐" and states[-1] == "꺼짐"
@@ -90,3 +92,40 @@ def test_a_node_that_dies_at_once_is_reported_with_its_log(supervisor, tmp_path,
 def test_finds_running_controllers_by_executable_name():
     """우리 자신(pytest)은 agv_controller 가 아니다 — 셀 것이 없다."""
     assert os.getpid() not in agv.AgvNodeSupervisor.local_pids()
+
+
+# ---- 마커 노드 · 카메라 TF (곡판 ALIGN, 2026-11-30) ------------------------------------
+def test_marker_and_camera_tf_commands(tmp_path, monkeypatch) -> None:
+    """곡판 ALIGN 은 마커 노드 관측이 있어야 받는다 — 컨트롤러와 함께 마커 노드 · robot_state_publisher 를 띄운다."""
+    from smr_operator_ui.services import agv_node_supervisor as mod
+
+    ws = tmp_path / "ws"
+    marker_prefix = ws / "install" / "steer_agv_marker"
+    (marker_prefix / "lib" / "steer_agv_marker").mkdir(parents=True)
+    exe = marker_prefix / "lib" / "steer_agv_marker" / "marker_localizer"
+    exe.write_text("#!/bin/sh\n")
+    calibration = ws / "src" / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
+    calibration.parent.mkdir(parents=True)
+    calibration.write_text("image_width: 1152\n")
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(marker_prefix))
+    node = mod.AgvNodeSupervisor()
+    assert node.marker_calibration_path() == calibration, "보정 파일을 비우면 워크스페이스에서 찾는다"
+    command = node.marker_command()
+    assert command[0] == str(exe)
+    assert "device:=/dev/video2" in command and f"calibration_file:={calibration}" in command
+    assert "marker_id:=0" in command
+    node.marker_calibration = str(tmp_path / "없는.yaml")
+    assert node.marker_command() is None, "보정 파일이 없으면 띄우지 않는다"
+
+
+def test_connection_screen_marker_fields_reach_the_supervisor(qtbot) -> None:
+    from smr_operator_ui.app import OperatorWindow
+
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    screen = window.screens["connection"]
+    screen.field("마커 카메라").setText("/dev/video4")
+    screen.field("마커 보정 파일").setText("/tmp/cam.yaml")
+    window._apply_agv_node()
+    assert (window.agv_node.marker_device, window.agv_node.marker_calibration) == ("/dev/video4", "/tmp/cam.yaml")
+    window.close()

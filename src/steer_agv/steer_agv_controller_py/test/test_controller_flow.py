@@ -7,6 +7,7 @@ from time import monotonic
 
 import pytest
 import rclpy
+from geometry_msgs.msg import PointStamped, PoseStamped
 from nav_msgs.msg import Odometry
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -41,13 +42,23 @@ class MockPlc(socketserver.StreamRequestHandler):
             distance += speed * (now-last)
             last = now
             if op == "RDS":
+                if self.server.drop_reads:
+                    return
                 words = [0]*int(args[0])
                 if address == 0:
                     state = registers.get(103, 0)
+                    if self.server.hold_finish_feedback and state == 0:
+                        state = 32
                     words[:3] = [int(now*1000) % 65536, self.server.mode, state]
-                    words[25] = int(state == 2)
+                    words[25] = int(state == 2 if self.server.mode == 2 else self.server.manual_outrig)
                     words[32] = speed & 0xffff
-                    words[26:28] = struct.unpack("<HH", struct.pack("<i", registers.get(108, 0)))
+                    words[33] = int(self.server.lift_busy)
+                    words[35] = self.server.guide_done
+                    height = self.server.lift_feedback_mm
+                    if height is None:
+                        height = (registers.get(108, 0) if self.server.mode == 2
+                                  else self.server.manual_height_mm)
+                    words[26:28] = struct.unpack("<HH", struct.pack("<i", height))
                     for i in range(4):
                         words[5+2*i:7+2*i] = struct.unpack("<HH", struct.pack("<i", round(distance)))
                         words[13+2*i:15+2*i] = struct.unpack("<HH", struct.pack("<i", speed))
@@ -63,6 +74,11 @@ class MockPlc(socketserver.StreamRequestHandler):
                 for i, value in enumerate(values):
                     registers[address+i] = value
                     self.server.writes.append((address+i, value))
+                    if (address+i == 108 and self.server.mode == 2) or (address+i == 124 and value == 1):
+                        self.server.lift_busy = True
+                    if address+i == 124 and value == 1 and self.server.lift_feedback_mm is None:
+                        self.server.manual_height_mm = registers[108]
+                        registers[124] = 0  # PLC가 수동 이동을 완료한 뒤 직접 클리어한다.
                 answer = "OK"
             self.wfile.write((answer+"\r\n").encode())
 
@@ -75,6 +91,13 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
     server.registers = {}
     server.writes = []
     server.mode, server.obstacle = 2, 0
+    server.hold_finish_feedback = False
+    server.guide_done = 1  # 이전 ALIGN 완료 피드백이 남은 상황
+    server.manual_outrig = False
+    server.drop_reads = False
+    server.lift_feedback_mm = None
+    server.lift_busy = False
+    server.manual_height_mm = 350  # 수동 모드의 첫 200 mm 요청은 하강이다.
     server.reject_reset, server.reset_failures = False, 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -107,6 +130,84 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
 
     try:
         until(lambda: statuses and statuses[-1].state == "STOP" and odom)
+        assert statuses[-1].lift_state == "STOP"
+        # 실제 서비스, ROS 동기화, PLC TCP 쓰기 순서와 odom/TF 초기화까지 확인한다.
+        optical = peer.create_publisher(PointStamped, "/sensor/qr", 1)
+        ground = peer.create_publisher(PoseStamped, "/vehicle/marker_pose", 1)
+        error_x = 0.080
+
+        def marker():
+            point, pose = PointStamped(), PoseStamped()
+            point.header.frame_id, pose.header.frame_id = "cam_optical_frame", "marker_ground"
+            point.header.stamp = pose.header.stamp = peer.get_clock().now().to_msg()
+            point.point.x, point.point.z = error_x, 0.9
+            pose.pose.position.x, pose.pose.position.y = 1.35, -0.45
+            pose.pose.orientation.z, pose.pose.orientation.w = 0.6, 0.8
+            optical.publish(point)
+            ground.publish(pose)
+
+        camera = peer.create_timer(0.05, marker)
+        until(lambda: controller.fresh_marker())
+        def start_align(job_id):
+            return call(MeasureLap, "measure_lap", job_id=job_id, mode="ALIGN", speed=0.03, standoff=0.9)
+        assert call(RobotControl, "robot_control", state="FINISH").success
+        until(lambda: statuses[-1].state == "FINISH")
+        server.hold_finish_feedback = True
+        # 잘못된 작업은 FINISH를 해제하지 않는다.
+        assert not start_align("").success
+        for speed in (0., .0099):
+            result = call(MeasureLap, "measure_lap", job_id="too-slow", mode="ALIGN", speed=speed)
+            assert not result.success and "minimum" in result.message
+            result = call(SetJob, "set_job", job_id="too-slow", set_dist=0.1, set_speed=speed, radius=1.0)
+            assert not result.success and "minimum" in result.message
+        assert server.registers[103] == 32
+        assert start_align("plate-1").success
+        until(lambda: server.registers[103] == 0 and statuses[-1].job_id == "plate-1")
+        assert statuses[-1].state == "FINISH" and controller.jobs.align.waiting_for_stop
+        assert server.registers[106] == 0 and (130, 1) not in server.writes
+        assert (103, 1) not in server.writes
+        server.hold_finish_feedback = False
+        until(lambda: server.registers[106] == 30 and controller.jobs.align.path >= .003)
+        assert call(RobotControl, "robot_control", state="PAUSE").success
+        until(lambda: controller.previous.fast.state == 4 and statuses[-1].lap_state == "PAUSED")
+        error_x = -0.04
+        until(lambda: controller.fresh_marker() and controller.fresh_marker().error_x < 0)
+        assert call(RobotControl, "robot_control", state="RUNNING").success
+        until(lambda: server.registers[106] == 65536-30)
+        for error_x, word in [(-.006, 65536-10), (.006, 10)]:
+            until(lambda: server.registers[106] == word)
+        assert all(addr != 130 for addr, _ in server.writes)
+        error_x = 0.003
+        until(lambda: (130, 1) in server.writes)
+        guide_start = server.writes.index((130, 1))
+        reverse = server.writes.index((106, 65536-30))
+        assert (106, 0) in server.writes[reverse+1:guide_start]
+        assert (103, 0) in server.writes[reverse+1:guide_start]
+        assert server.writes.index((110, 900)) < guide_start
+        assert controller.jobs.align.state == "RUNNING"
+        # 이전 DM035=1은 무시하고 이번 상승 에지를 기다린다. 가이드 중에는 X가 흔들려도 전후진하지 않는다.
+        error_x = 0.02
+        until(lambda: controller.fresh_marker() and controller.fresh_marker().error_x == error_x)
+        server.guide_done = 0
+        until(lambda: not controller.previous.fast.guide_done)
+        server.guide_done = 1
+        until(lambda: controller.previous.fast.guide_done)
+        assert controller.jobs.align.state == "RUNNING"
+        assert (server.registers[103], server.registers[106]) == (0, 0)
+        error_x = 0.003
+        until(lambda: statuses[-1].lap_state == "DONE")
+        assert statuses[-1].lap_origin_ok and statuses[-1].lap_path_m > 0
+        assert (server.registers[103], server.registers[106]) == (0, 0)
+        until(lambda: tf_buffer.can_transform("marker_ground", "base_footprint", Time()))
+        tf = tf_buffer.lookup_transform("marker_ground", "base_footprint", Time()).transform
+        assert (tf.translation.x, tf.translation.y, tf.rotation.z) == pytest.approx((1.35, -0.45, .6))
+        assert [v for a, v in server.writes if a == 130] == [1]
+        assert start_align("plate-2").success
+        until(lambda: server.writes.count((130, 1)) == 2)
+        camera.cancel()
+        until(lambda: statuses[-1].lap_state == "FAILED")
+        assert not statuses[-1].lap_origin_ok and "stale" in statuses[-1].lap_error
+        assert [v for a, v in server.writes if a == 130] == [1, 1]
         assert call(ResetOdometry, "reset_odometry", x=1.0).success
         assert not call(MeasureLap, "measure_lap", mode="LAP").success
         assert call(SetJob, "set_job", job_id="reverse", set_dist=-0.04,
@@ -128,7 +229,10 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert call(SetMvLift, "lift_control", job_id="lift", set_height=0.15, set_speed=0.05).success
         until(lambda: server.registers.get(108) == 150)
         assert server.registers[112] == 50
-        until(lambda: statuses[-1].lift_h == 0.15)
+        until(lambda: statuses[-1].lift_h == 0.15 and statuses[-1].lift_state == "RUNNING")
+        server.lift_busy = False
+        until(lambda: statuses[-1].lift_state == "FINISH")
+        assert (124, 1) not in server.writes
         for _ in range(2):
             assert call(RobotControl, "robot_control", reset=1).success
         assert [v for a,v in server.writes if a == 104] == [1, 1]
@@ -173,6 +277,40 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert server.registers[103] == 0
         server.mode = 1
         until(lambda: controller.sample().fast.mode == 1)
+        server.manual_outrig = True
+        until(lambda: controller.sample().fast.outrig and controller.sample().fast.state == 0)
+        assert call(SetMvLift, "lift_control", job_id="manual_lift", set_height=0.2).success
+        until(lambda: server.registers.get(108) == 200 and statuses[-1].lift_state == "RUNNING")
+        server.lift_busy = False
+        until(lambda: controller.jobs.lift is None)
+        assert server.registers[124] == 0
+        # 실기 로그처럼 피드백을 -1 mm로 유지해 같은 높이의 두 요청을 구분한다.
+        server.lift_feedback_mm = -1
+        until(lambda: controller.sample().fast.lift_height_m == -0.001)
+        for count in (1, 2):
+            assert call(ManualCommand, "manual_command", cmd_mv_lift=1, lift_height=0.1).success
+            until(lambda: server.writes.count((108, 100)) == count)
+            until(lambda: server.writes.count((124, 1)) == count + 1)
+            assert server.registers[124] == 1
+        until(lambda: statuses[-1].lift_state == "RUNNING")
+        assert server.registers[103] == 0
+        assert call(ManualCommand, "manual_command", cmd_outrg_set=2).success
+        until(lambda: server.registers[126] == 1)
+        assert not call(ManualCommand, "manual_command", cmd_outrg_set=1).success
+        assert server.registers[127] == 0
+        until(lambda: server.registers[126] == 0)
+        server.lift_busy = False
+        server.lift_feedback_mm = 97  # 100 mm 목표의 도달 허용 오차 경계
+        server.registers[124] = 0  # 이 이동도 PLC에서 완료 처리
+        until(lambda: statuses[-1].lift_h == 0.097 and statuses[-1].lift_state == "FINISH")
+        assert call(ManualCommand, "manual_command", cmd_mv_lift=1, lift_height=0.1).success
+        assert controller.jobs.lift is None
+        server.manual_outrig = False
+        until(lambda: not controller.sample().fast.outrig)
+        assert call(ManualCommand, "manual_command", cmd_trn_left=True).success
+        until(lambda: server.registers[122] == 1)
+        assert call(ManualCommand, "manual_command", cmd_trn_left=False).success
+        until(lambda: server.registers[122] == 0)
         assert call(ManualCommand, "manual_command", cmd_mv_fwd=True).success
         until(lambda: server.registers[120] == 1)
         until(lambda: server.registers[120] == 0)
@@ -181,6 +319,17 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert not call(RobotControl, "robot_control", reset=1).success
         until(lambda: controller.sample().connected and controller.sample().generation > 1)
         assert server.reset_failures == 1
+        assert server.writes.count((108, 100)) == 2
+        assert [item for item in server.writes if item[0] in (108, 124)] == [
+            (108, 150), (108, 200), (124, 1), (108, 100), (124, 1), (108, 100), (124, 1)]
+        server.reject_reset = False
+        assert call(RobotControl, "robot_control", reset=1).success
+        server.manual_outrig = True
+        until(lambda: controller.sample().fast.outrig)
+        assert call(SetMvLift, "lift_control", job_id="disconnect", set_height=0.3).success
+        until(lambda: statuses[-1].lift_state == "RUNNING")
+        server.drop_reads = True
+        until(lambda: statuses[-1].lift_state == "STOP" and statuses[-1].error_code == 701)
     finally:
         controller.close()
         listener.unregister()

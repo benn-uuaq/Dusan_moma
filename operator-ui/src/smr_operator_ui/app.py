@@ -1309,7 +1309,7 @@ class OperatorWindow(QMainWindow):
         if self._arm_on_rest() or not self._rest_required():
             then()
             return
-        self._defer_until_robot_idle("주행 전 팔 받침대 거치", then, kind="rest")
+        self._defer_until_robot_idle("주행 전 팔 받침대 파킹", then, kind="rest")
 
     def _drive_guard_for_job(self) -> str:
         state = self.sequencer.state
@@ -1856,23 +1856,23 @@ class OperatorWindow(QMainWindow):
         """팔을 홈에서 받침대 위로 — 노드가 받침대 태스크(dusan_v6_park)를 튼다."""
         self._rest_sent = True
         self._scan_task_loaded = False             # 노드가 받침대 태스크(dusan_v6_park)로 바꿔 끼운다
-        self.main_screen.show_activity("로봇 팔을 받침대에 올립니다(거치).")
+        self.main_screen.show_activity("로봇 팔을 받침대에 올립니다(파킹).")
         self.ros_status.call_command("rest")
 
     def _request_rest(self) -> None:
         """메인 화면 「로봇 거치」 — 로봇이 쉬고 있을 때만 받침대로 보낸다(홈 · 받침대 길에서)."""
         if self._robot_busy():
-            self.main_screen.show_activity(f"거치 거절 — {HOME_BUSY_TEXT}")
+            self.main_screen.show_activity(f"파킹 거절 — {HOME_BUSY_TEXT}")
             return
         if self._arm_on_rest():
             self.main_screen.show_activity("팔이 이미 받침대 위에 있습니다.")
             return
         if not getattr(self, "_robot_at_home", False) and not self._arm_on_park_path():
-            self.main_screen.show_activity("거치는 홈에서만 합니다 — 먼저 「로봇 홈」을 누르세요.")
+            self.main_screen.show_activity("파킹은 홈에서만 합니다 — 먼저 「로봇 홈」을 누르세요.")
             return
         if not self._lift_at_zero():
             self.main_screen.show_activity(
-                f"거치는 리프트 0 mm 에서만 합니다 — 지금 리프트 {self.lift.position:,.0f} mm.")
+                f"파킹은 리프트 0 mm 에서만 합니다 — 지금 리프트 {self.lift.position:,.0f} mm.")
             return
         self._send_rest()
 
@@ -1880,7 +1880,7 @@ class OperatorWindow(QMainWindow):
         """거치 명령을 노드가 거절했다(태스크 없음 등) — 차량을 움직이지 않는다."""
         if name != "rest" or ok:
             return
-        self._rest_failed(f"받침대 거치를 못 했습니다 — {message}")
+        self._rest_failed(f"받침대 파킹를 못 했습니다 — {message}")
 
     def _rest_failed(self, text: str) -> None:
         """거치 실패 — 주행 전 거치를 기다리던 이동은 버리고 E2002(이동 안전 자세 실패)로 멈춘다.
@@ -1898,7 +1898,7 @@ class OperatorWindow(QMainWindow):
         if not self._pending_motions:
             self._motion_wait_timer.stop()
         self.main_screen.show_activity(f"{text} — 받침대 위가 아니라 차량을 움직이지 않습니다.")
-        self._raise_home_failed(f"주행 전 받침대 거치를 못 해 차량 이동을 멈췄습니다 — {text}")
+        self._raise_home_failed(f"주행 전 받침대 파킹를 못 해 차량 이동을 멈췄습니다 — {text}")
 
     def _robot_wait_ms(self) -> int:
         """미뤄 둔 이동이 로봇을 기다리는 한도 — 받침대로 오가는 중이면 그만큼 더 기다린다."""
@@ -2068,7 +2068,7 @@ class OperatorWindow(QMainWindow):
         if self._arm_park == self.ARM_PARKED:
             self._rest_sent = False
         elif self._arm_park == self.ARM_UNTAUGHT and getattr(self, "_rest_sent", False):
-            self._rest_failed("받침대 자세(Park_*_joint)가 펜던트에 저장되어 있지 않아 거치를 못 했습니다")
+            self._rest_failed("받침대 자세(Park_*_joint)가 펜던트에 저장되어 있지 않아 파킹을 못 했습니다")
         if (before == self.ARM_PARKED and self._arm_park != self.ARM_PARKED
                 and not getattr(self, "_robot_at_home", False) and self.amr.moving):
             self._stop_motions_arm_left("차량이 주행하는 중에 로봇 팔이 받침대를 벗어나 이동을 멈췄습니다")
@@ -4330,8 +4330,9 @@ class OperatorWindow(QMainWindow):
             lap["job_id"] = self.vehicle.new_job_id("ALN")
         # 주행(SetJob)과 같이 **저장한** 차량 설정 값을 쓴다 — 입력칸의 저장 안 한 값이 아니라(2026-11-24).
         amr = self._vehicle_amr
-        if not self.vehicle.measure_lap(lap["job_id"], amr.effective_speed_mps, amr.standoff_m, 0.0,
-                                        mode="ALIGN"):
+        # ALIGN 속도는 0.01 ~ 0.98 m/s 만 받는다(AGV 2026-11-30 판).
+        speed = min(amr.effective_speed_mps, self.ALIGN_MAX_SPEED_MPS)
+        if not self.vehicle.measure_lap(lap["job_id"], speed, amr.standoff_m, 0.0, mode="ALIGN"):
             self._fail_measured_lap("QR 정렬(measure_lap ALIGN)을 보내지 못했습니다")
 
     def _track_measured_lap(self, status: dict) -> None:
@@ -4384,13 +4385,18 @@ class OperatorWindow(QMainWindow):
 
     #: FINISH 뒤 아웃트리거가 다 올라가기 전에 보낸 ALIGN 은 거절된다 — 이 간격으로 이만큼 다시 보낸다(2026-11-27).
     ALIGN_RETRY_MS = 1000
+    #: AGV 가 받는 ALIGN 속도 상한 [m/s].
+    ALIGN_MAX_SPEED_MPS = 0.98
     ALIGN_RETRY_TRIES = 20
 
     @staticmethod
     def _align_retryable(message: str) -> bool:
         """「아직 서지 않았다 · 아웃트리거가 덜 올라갔다」 거절 — 잠시 뒤 다시 보내면 된다."""
         text = str(message).lower()
-        return "requires stationary" in text or "released outriggers" in text
+        # 「requires idle automatic STOP or FINISH, stationary wheels and released outriggers」(AGV 2026-11-30 판)
+        # · 마커가 아직 안 잡혔다(「requires a fresh filtered marker observation」) — 잠시 뒤 다시 보낸다.
+        return ("requires stationary" in text or "released outriggers" in text
+                or "fresh filtered marker" in text)
 
     def _retry_align(self, lap: dict) -> bool:
         tries = int(lap.get("align_retries", 0))
@@ -5490,15 +5496,19 @@ class OperatorWindow(QMainWindow):
         node = self.agv_node
         host, port = screen.plc_endpoint()
         lift_mm = self.screens["vehicle"].lift_max_mm()
-        config = (host, port, screen.plc_writes(), screen.agv_panel(), lift_mm / 1000.0 if lift_mm > 0 else None)
-        changed = config != (node.plc_host, node.plc_port, node.writes, node.panel, node.max_lift_m)
+        device, calibration = screen.marker_settings()
+        config = (host, port, screen.plc_writes(), screen.agv_panel(), lift_mm / 1000.0 if lift_mm > 0 else None,
+                  device, calibration)
+        changed = config != (node.plc_host, node.plc_port, node.writes, node.panel, node.max_lift_m,
+                             node.marker_device, node.marker_calibration)
         want = (self._ros_started and self._vehicle_mode() == "vehicle"
                 and screen.agv_node_mode() == "internal")
         busy = self._job_running() or any(m.moving for m in (self.amr, self.lift, self.outrigger))
         if node.running and (not want or changed) and busy:
             self.main_screen.show_activity("작업 중이라 AGV 제어 노드를 바꾸지 않았습니다 — 멈춘 뒤 다시 저장하세요.")
             return
-        node.plc_host, node.plc_port, node.writes, node.panel, node.max_lift_m = config
+        (node.plc_host, node.plc_port, node.writes, node.panel, node.max_lift_m,
+         node.marker_device, node.marker_calibration) = config
         if not want:
             if node.running:
                 node.stop()

@@ -105,6 +105,7 @@ robot_status	msg	header	std_msgs/Header	-	-	stamp = 보낸 시각
 		sen1_dist · sen2_dist	float64	m	0	거리 센서 1 · 2
 		position	Position6D (x y z roll pitch yaw)	m · rad	0	차량 위치 · 자세
 		lift_h	float64	m	0	리프트 높이
+		lift_state	string	-	"STOP"	리프트 상태 STOP · RUNNING · PAUSE · FINISH. DM033으로 동작 및 완료 확인
 		battery_pct	uint8	%	255	배터리 잔량 0~100. 255 = 모름 · 배터리 없음
 		charging	bool	-	false	충전 중
 		estop	bool	-	false	차량(PLC) 비상정지 중 — 차량 버튼이든 robot_estop · 안전 회로로 건 것이든 true

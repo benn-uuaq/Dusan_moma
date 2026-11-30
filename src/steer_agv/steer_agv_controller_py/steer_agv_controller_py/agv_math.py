@@ -1,8 +1,24 @@
 """AGV 제어에 필요한 순수 수식 모음. 단위는 m, rad, s를 사용한다."""
 
-from math import atan2, cos, isfinite, pi, sin, sqrt, tau
+from math import atan2, cos, floor, isfinite, pi, sin, sqrt, tau
 
 from .math_types import CalcResult, Vector3
+
+
+# 차체 전후진 속도 지령(DM106)의 절댓값 하한. 정지 지령은 0이다.
+MIN_DRIVE_SPEED_MPS = 0.01
+
+
+def drive_speed_magnitude(speed, limit):
+    """이동 지령에 하한을 적용하고 DM106 반올림 후에도 요청 상한을 넘지 않게 한다."""
+    if not isfinite(speed) or speed < 0:
+        raise ValueError("invalid drive speed magnitude")
+    if speed == 0:
+        return 0.0
+    if not isfinite(limit) or limit < MIN_DRIVE_SPEED_MPS:
+        raise ValueError("invalid drive speed limit")
+    max_command = floor(limit * 1000) / 1000
+    return min(max_command, max(MIN_DRIVE_SPEED_MPS, speed))
 
 
 def transform_document_to_ros(point: Vector3) -> CalcResult[Vector3]:

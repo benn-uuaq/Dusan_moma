@@ -15,7 +15,7 @@ from steer_agv_controller_py.dm_labels import LABELS
 
 class Registers:
     def __init__(self):
-        self.words = [0] * 128
+        self.words = [0] * 131
         self.words[1] = 2  # 초기 운전 모드: 자동, 상태: 정지
         self.auto_life = True
         self.life_at = monotonic_ns()
@@ -96,6 +96,9 @@ class Registers:
         if start <= 103 < start + count and values[103-start] not in (0, 1, 2, 4, 16, 32):
             return b"E1"
         self.words[start:start+count] = values
+        if start <= 130 < start + count and self.words[130] == 1:
+            # 실 PLC처럼 기동 워드를 소비한다. DM035는 운영자가 1로 바꿔 완료를 시험한다.
+            self.words[130] = self.words[35] = 0
         return b"OK"
 
 
@@ -129,7 +132,7 @@ class TestPlcPanel(W.QWidget):
         self.editors = []
         for title, addresses in (("피드백 DM000–049", range(50)),
                                  ("피드백 DM050–099", range(50, 100)),
-                                 ("명령 DM100–127", range(100, 128))):
+                                 ("명령 DM100–130", range(100, 131))):
             table = W.QTableWidget(len(addresses), 4)
             table.setHorizontalHeaderLabels(["주소", "신호 (PLC 단위)", "현재 워드", "입력 (Enter)"])
             table.horizontalHeader().setSectionResizeMode(1, W.QHeaderView.Stretch)

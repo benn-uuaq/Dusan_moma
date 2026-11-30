@@ -1102,7 +1102,7 @@ class RobotControlNode(Node):
         return res
 
     #: 거치 명령이 받침대 태스크로 갔다는 표시.
-    PARK_MARK = "받침대 거치"
+    PARK_MARK = "받침대 파킹"
 
     def cb_move_rest(self, req, res):
         """홈에서 받침대 위로 팔을 올린다(dusan_v6_park, 2026-11-26).
@@ -1128,7 +1128,7 @@ class RobotControlNode(Node):
             res.message = "[move_rest] 홈에서만 받침대로 갈 수 있습니다 — 먼저 「로봇 홈」으로 보내세요."
             return res
         return self._run_park_task("move_rest", 'park_task_path', self.PARK_MARK,
-                                   "팔을 홈에서 받침대 위로 올립니다", res)
+                                   "팔을 홈에서 받침대 위로 올립니다(파킹)", res)
 
     #: 홈 명령이 되돌리기 태스크로 갔다는 표시 — RCS 가 응답에서 이 말을 찾는다(끝나면 스캔 태스크를 다시 불러 둔다).
     UNPARK_MARK = "받침대 되돌리기"

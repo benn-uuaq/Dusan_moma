@@ -1,0 +1,2 @@
+PYTHONNOUSERSITE=1 /usr/bin/python3 "$(dirname "$0")/calibrate_charuco.py" \
+  --ros-args -r image:=/vehicle/marker_camera/image_raw

@@ -30,7 +30,7 @@ class MotionController:
                 return {103: 4, 106: 0, 109: 0}
         elif remaining < -tolerance:
             raise ValueError("drive target overshot")
-        elif remaining <= tolerance and self.speed < 0.0005:
+        elif remaining <= tolerance and self.speed <= agv_math.MIN_DRIVE_SPEED_MPS:
             # 목표점에 도달해도 실제 odom 속도가 안정된 시간만큼 0이어야 HOLD한다.
             self.speed = self.accel = 0.0
             if max(map(abs, odom.twist)) <= self.config["stop_speed_tolerance"]:
@@ -58,8 +58,12 @@ class MotionController:
         angle = agv_math.calculate_body_angle_error(radius, odom.twist[0], dt, heading, odom.pose[2], turn)
         if angle.error:
             raise ValueError(angle.error)
+        # 프로파일의 내부 속도·가속도는 연속적으로 계산하고 PLC 이동 지령에 하한을 적용한다.
+        command_speed = agv_math.drive_speed_magnitude(self.speed, job.set_speed)
+        if not running or (pausing and self.speed < agv_math.MIN_DRIVE_SPEED_MPS):
+            command_speed = 0.0
         return {
-            103: 1, 106: PlcCodec.encode_scaled(direction * self.speed, 1000, True),
+            103: 1, 106: PlcCodec.encode_scaled(direction * command_speed, 1000, True),
             107: PlcCodec.encode_scaled(job.set_dist, 1000, True),
             109: PlcCodec.encode_scaled(degrees(angle.value), 100, True),
             110: PlcCodec.encode_scaled(job.standoff, 1000),

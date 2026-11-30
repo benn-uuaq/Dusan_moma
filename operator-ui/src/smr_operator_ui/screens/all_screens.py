@@ -1563,10 +1563,11 @@ class ConnectionSettingsScreen(FormScreen):
                            "외부 (다른 PC · 따로 실행)": "외부 PC (그 PC 에서 실행)"}
     EXTERNAL_PC_FIELD = "외부 PC 주소"
     #: 내부 프로그램에만 쓰는 칸 — 외부 PC 면 그 PC 의 노드 설정이 정한다.
-    INTERNAL_ONLY_FIELDS = ("PLC 명령 쓰기", "AGV 조작 패널")
+    INTERNAL_ONLY_FIELDS = ("PLC 명령 쓰기", "AGV 조작 패널", "마커 카메라", "마커 보정 파일")
     PLC_WRITE_MODES = {"켬 (명령을 PLC 에 씀)": True, "끔 (읽기만)": False}
     AGV_PANEL_MODES = {"끔": False, "켬 (AGV 담당 조작 패널 창)": True}
-    AGV_FIELDS = ("AGV 제어 노드", "PLC 주소", "PLC 포트", "PLC 명령 쓰기", "AGV 조작 패널")
+    AGV_FIELDS = ("AGV 제어 노드", "PLC 주소", "PLC 포트", "PLC 명령 쓰기", "AGV 조작 패널",
+                  "마커 카메라", "마커 보정 파일")
 
     """협동로봇, 차량, ERUT 의 연결 정보를 한 화면에서 설정한다(PLC 는 차량 노드가 맡는다).
 
@@ -1632,6 +1633,8 @@ class ConnectionSettingsScreen(FormScreen):
         ros_domain = line(""); ros_domain.setPlaceholderText("비우면 셸 환경 그대로 — 저장하면 바로 다시 붙습니다")
         # 외부 PC 주소 — 외부 PC 에서 받을 때 그 PC 를 확인(ping)하는 데 쓴다. ROS 는 주소가 아니라 같은 도메인으로 붙는다.
         external_pc = line(""); external_pc.setPlaceholderText("예: 192.168.11.13 (확인용)")
+        marker_calibration = line("")
+        marker_calibration.setPlaceholderText("비우면 src/steer_agv/…/camera_1152x864.yaml")
         # PLC 연결 상태 — 차량 상태(robot_status.error_code 701)로 본다(입력칸이 아니라 표시).
         self.plc_state_label = QLabel("● 모름"); self.plc_state_label.setWordWrap(True)
         self.plc_state_label.setProperty("plc", "unknown")
@@ -1654,6 +1657,10 @@ class ConnectionSettingsScreen(FormScreen):
                 ("PLC 포트",spin(8501,1,65535)),
                 ("PLC 명령 쓰기",combo(self.PLC_WRITE_MODES)),
                 ("AGV 조작 패널",combo(self.AGV_PANEL_MODES)),
+                # 곡판 ALIGN 용 마커 노드(2026-11-30) — RCS 가 AGV 노드와 함께 띄운다. 보정 파일을 비우면
+                # 워크스페이스 src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml.
+                ("마커 카메라",line("/dev/video2")),
+                ("마커 보정 파일",marker_calibration),
                 ("AGV 노드 상태",self.agv_state_label),
                 ("ROS 도메인 ID",ros_domain),
                 ("ROS 도메인",self.ros_domain_label),
@@ -1803,6 +1810,12 @@ class ConnectionSettingsScreen(FormScreen):
 
     def agv_panel(self) -> bool:
         return bool(self._combo_value("AGV 조작 패널", self.AGV_PANEL_MODES, False))
+
+    def marker_settings(self) -> tuple[str, str]:
+        """(마커 카메라 장치, 마커 보정 파일 — 비면 워크스페이스에서 찾음)."""
+        values = self.values()
+        return (str(values.get("마커 카메라", "") or "").strip() or "/dev/video2",
+                str(values.get("마커 보정 파일", "") or "").strip())
 
     def set_ros_domain_state(self, pending: bool = False) -> None:
         """「ROS 도메인」 표시 — 지금 쓰는 도메인(ROS_DOMAIN_ID)과 칸에 넣은 값이 다르면 그것도 적는다(2026-11-26).

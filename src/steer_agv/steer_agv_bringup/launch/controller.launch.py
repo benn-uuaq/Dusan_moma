@@ -18,10 +18,12 @@ def start(context):
     plc = {key: ParameterValue(LaunchConfiguration(key), value_type=bool)
            for key in ("plc_enabled", "plc_writes_enabled")}
     if impl == "python":
-        for key, kind in (("plc_host", str), ("plc_port", int), ("job_feedback_topic", str)):
+        for key, kind in (("plc_host", str), ("plc_port", int), ("job_feedback_topic", str),
+                          ("debug_log_dir", str)):
             if LaunchConfiguration(key).perform(context):
                 plc[key] = ParameterValue(LaunchConfiguration(key), value_type=kind)
         plc["debug_ui"] = ParameterValue(LaunchConfiguration("debug_ui"), value_type=bool)
+        plc["demo_lap_align"] = ParameterValue(LaunchConfiguration("demo_lap_align"), value_type=bool)
         plc["rcs_log_topics"] = ParameterValue(LaunchConfiguration("rcs_log_topics"), value_type=str)
     return [
         Node(package="robot_state_publisher", executable="robot_state_publisher",
@@ -44,6 +46,10 @@ def generate_launch_description():
         DeclareLaunchArgument("plc_port", default_value="", description="Override controller.yaml PLC port"),
         DeclareLaunchArgument("job_feedback_topic", default_value=""),
         DeclareLaunchArgument("debug_ui", default_value="false"),
+        DeclareLaunchArgument("demo_lap_align", default_value="false",
+                              description="Report simulated LAP/ALIGN completion without QR (Python controller)"),
+        DeclareLaunchArgument("debug_log_dir", default_value="",
+                              description="Override the controller debug log directory"),
         DeclareLaunchArgument("rcs_log_topics", default_value=""),
         DeclareLaunchArgument("plc_writes_enabled", default_value="false"),
         DeclareLaunchArgument("marker_camera", default_value="false"),
@@ -51,6 +57,6 @@ def generate_launch_description():
         DeclareLaunchArgument("baudrate", default_value="921600"),
         DeclareLaunchArgument("marker_id", default_value="0"),
         DeclareLaunchArgument("calibration_file", default_value=""),
-        DeclareLaunchArgument("cam_mount_rpy", default_value="0 0 0"),
+        DeclareLaunchArgument("cam_mount_rpy", default_value="0 0 1.5707963267948966"),
         OpaqueFunction(function=start),
     ])

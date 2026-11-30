@@ -239,10 +239,15 @@ class VehicleAmrAdapter(_JobStep):
         self._set_dist = 0.0      # 이번 이동 거리 [m]
         self._paused = False      # PAUSE 로 세워 둔 작업이 있다 — 같은 목표로 move_to 하면 RUNNING 으로 잇는다
 
+    #: AGV 노드가 받는 가장 느린 주행 속도 [m/s](agv_math.MIN_DRIVE_SPEED_MPS, 2026-11-30) — 더 느리면
+    #: SetJob · ALIGN 을 거절한다. 전체 속도 비율을 낮춰도 이 아래로는 보내지 않는다.
+    MIN_DRIVE_SPEED_MPS = 0.01
+
     @property
     def effective_speed_mps(self) -> float:
-        """차량에 보내는 주행 속도 [m/s] — 차량 설정 속도 × 전체 속도 비율."""
-        return self.speed_mps * max(0.0, min(float(self.speed_scale), 1.0))
+        """차량에 보내는 주행 속도 [m/s] — 차량 설정 속도 × 전체 속도 비율(최소 MIN_DRIVE_SPEED_MPS)."""
+        speed = self.speed_mps * max(0.0, min(float(self.speed_scale), 1.0))
+        return max(speed, self.MIN_DRIVE_SPEED_MPS) if self.speed_mps > 0 else 0.0
 
     def _job_values(self) -> tuple[float, float, float]:
         radius = float(self.radius_source()) if self.radius_source is not None else 0.0

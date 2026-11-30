@@ -1,5 +1,6 @@
 """단일 TCP 작업 스레드로 PLC를 읽고 불변 스냅샷으로 제어 노드에 전달한다."""
 
+from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -36,6 +37,8 @@ class FastFeedback:
     estop: bool
     auto_ready: bool
     feedback_speed_mmps: int
+    lift_busy: bool
+    guide_done: bool = False
 
     @cached_property
     def invalid_wheel_dms(self) -> tuple[int, ...]:
@@ -93,6 +96,7 @@ class PlcSnapshot:
     life_changed_at: float | None = None
     error: str = ""
     interlock_epoch: int = 0
+    guide_done_count: int = 0
 
     def interlocks(self):
         """변경 시 기존 명령을 폐기해야 하는 안전 상태만 추려 반환한다."""
@@ -105,7 +109,8 @@ class PlcSnapshot:
 
 def stopped_words():
     """통신 지연이나 오류 때 제출할 중립·정지 레지스터 값을 만든다."""
-    return {103: 0, 106: 0, 109: 0, **dict.fromkeys(range(120, 128), 0)}
+    # DM124는 PLC가 리프트 이동 완료 후 클리어한다. PC의 중립 출력에서 제외한다.
+    return {103: 0, 106: 0, 109: 0, **dict.fromkeys((120, 121, 122, 123, 125, 126, 127), 0)}
 
 
 class PlcCodec:
@@ -125,11 +130,13 @@ class PlcCodec:
     @staticmethod
     def build_write_request(address, value):
         """허용 목록에 있는 DM 주소만 WR 요청으로 직렬화한다."""
-        allowed = {100, 103, 104, *range(106, 113), *range(120, 128)}
+        allowed = {100, 103, 104, *range(106, 113), *range(120, 128), 130}
         if address not in allowed or not isinstance(value, int) or not 0 <= value <= 65535:
             raise ValueError("invalid PLC write")
         if address == 104 and value != 1:
             raise ValueError("RESET only accepts a pulse of 1")
+        if address == 124 and value != 1:
+            raise ValueError("DM124 is set by the PC and cleared by the PLC")
         if address == 103 and value not in (0, 1, 2, 4, 16, 32):
             raise ValueError("invalid DM103 command")
         return f"WR DM{address} {value}\r".encode("ascii")
@@ -185,6 +192,8 @@ class PlcCodec:
             estop=bool(words[30]),
             auto_ready=bool(words[31]),
             feedback_speed_mmps=cls.decode_int16(words[32]),
+            lift_busy=bool(words[33]),
+            guide_done=words[35] == 1,
         )
 
     @staticmethod
@@ -237,6 +246,8 @@ class PlcClient:
         self._writes_enabled = writes_enabled
         self._command_timeout = command_timeout
         self._desired = None
+        self._lift_writes = deque()
+        self._lift_height_acked = None
         self._reset = None
         self._life = 0
         self._cpu_sample = (0.0, UNAVAILABLE)
@@ -283,16 +294,26 @@ class PlcClient:
             self._snapshot = replace(snapshot, interlock_epoch=old.interlock_epoch + int(changed))
             if not snapshot.connected:
                 self._desired = None
+                self._lift_writes.clear()
                 if self._reset is not None:
                     if not self._reset.done():
                         self._reset.set_result(False)
                     self._reset = None
 
-    def submit(self, sample, words):
+    def submit(self, sample, words, lift_request=None, guide_request=None):
         """읽었던 인터록 세대가 아직 같을 때만 희망 출력을 등록한다."""
         with self._lock:
             if self._writes_enabled and sample.connected and sample.interlock_epoch == self._snapshot.interlock_epoch:
-                self._desired = (sample.interlock_epoch, monotonic(), dict(words))
+                now = monotonic()
+                previous = self._desired
+                if (lift_request is None or previous is None or previous[0] != sample.interlock_epoch
+                        or now - previous[1] >= self._command_timeout or previous[2].get(108) != words.get(108)):
+                    self._lift_writes.clear()
+                # 연속 제어 스캔은 같은 번호를 사용한다. 미도달 상태에서 새로 접수된
+                # 서비스 요청만 DM108을 한 번 더 쓰며, 취소되거나 바뀐 목표는 폐기한다.
+                if lift_request is not None and (previous is None or previous[3] != lift_request):
+                    self._lift_writes.append(lift_request)
+                self._desired = (sample.interlock_epoch, now, dict(words), lift_request, guide_request)
 
     def request_reset(self):
         """RESET 1회 쓰기를 예약하고 PLC OK 결과를 받을 Future를 반환한다."""
@@ -373,6 +394,7 @@ class PlcClient:
         """RESET, PC LIFE, 변경된 출력 순으로 한정된 쓰기 작업을 수행한다."""
         with self._lock:
             desired, reset, sample = self._desired, self._reset, self._snapshot
+            lift_write = self._lift_writes[0] if self._lift_writes else None
         now = monotonic()
         active = desired and desired[0] == sample.interlock_epoch and now - desired[1] < self._command_timeout
         words = desired[2] if active else stopped_words()
@@ -390,11 +412,16 @@ class PlcClient:
             # OUTRIG 해제 에지에서 ROS가 새 스냅샷을 읽기 전까지 FINISH를 유지한다.
             words[103] = 32
         # 먼저 출력을 중립화하고 목표값을 쓴 뒤, 마지막에 RUN을 활성화한다.
-        order = sorted(words, key=lambda a: (
-            0 if a == 103 and words[a] in (0, 4) else
-            1 if (120 <= a <= 127 or a == 106) and words[a] == 0 else
+        manual_start = bool(active and lift_write is not None and 108 in words
+                            and sample.fast and sample.fast.mode in (0, 1))
+        outputs = {**words, 124: 1} if manual_start else words
+        order = sorted(outputs, key=lambda a: (
+            0 if a == 103 and outputs[a] in (0, 4) else
+            1 if (120 <= a <= 127 or a == 106) and outputs[a] == 0 else
             4 if a == 103 else 2 if a == 112 else 3, a))
-        changed = [a for a in order if cache.get(a) != words[a]]
+        repeat_height = active and lift_write is not None and self._lift_height_acked != lift_write
+        changed = [a for a in order if cache.get(a) != outputs[a] or (a == 108 and repeat_height)
+                   or (a == 124 and manual_start)]
         if reset is not None and not reset.cancelled():
             if reset.set_running_or_notify_cancel():
                 self._write(connection, 104, 1)
@@ -410,17 +437,45 @@ class PlcClient:
         for address in changed:
             with self._lock:
                 latest = self._desired
+                if address in (108, 124) and lift_write is not None and (
+                        not self._lift_writes or self._lift_writes[0] != lift_write):
+                    break
             if active and (latest is None or latest[0] != desired[0] or latest[2] != words
                            or monotonic() - latest[1] >= self._command_timeout):
                 break
-            self._write(connection, address, words[address])
-            cache[address] = words[address]
+            self._write(connection, address, outputs[address])
+            cache[address] = outputs[address]
+            if address == 108 and manual_start:
+                # 스캔 시간이 끝나면 다음 주기에 같은 요청의 기동 쓰기부터 재개한다.
+                self._lift_height_acked = lift_write
+            elif address in (108, 124) and lift_write is not None:
+                with self._lock:
+                    if self._lift_writes and self._lift_writes[0] == lift_write:
+                        self._lift_writes.popleft()
             if monotonic() - now >= self._fast_period:
                 break
+        # DM110 등 준비 워드가 모두 수락된 뒤 ALIGN 한 건당 DM130=1을 한 번만 쓴다.
+        # PLC가 클리어하므로 출력 캐시나 정지 워드에는 DM130을 넣지 않는다.
+        if active and desired[4] is not None and not desired[4].done():
+            event = desired[4]
+            with self._lock:
+                latest = self._desired
+                ready = (latest and latest[0] == sample.interlock_epoch and latest[4] is event
+                         and monotonic() - latest[1] < self._command_timeout
+                         and all(cache.get(a) == v for a, v in latest[2].items()))
+                send = ready and event.set_running_or_notify_cancel()
+            if send:
+                try:
+                    self._write(connection, 130, 1)
+                except (OSError, ValueError):
+                    event.set_result(None)
+                    raise
+                event.set_result(sample.guide_done_count)
         return next_life
 
     def _poll(self, connection: socket.socket, generation: int) -> None:
         """fast/slow 읽기와 출력 쓰기를 주기적으로 직렬 수행한다."""
+        guide_done_count = 0
         fast = slow = None
         fast_at = slow_at = life_changed_at = None
         next_fast = next_slow = monotonic()
@@ -433,13 +488,16 @@ class PlcClient:
                 fast_at = monotonic()
                 if fast is None or sample.life != fast.life:
                     life_changed_at = fast_at
+                if sample.guide_done and fast and not fast.guide_done:
+                    guide_done_count += 1
                 fast = sample
                 next_fast = max(next_fast + self._fast_period, fast_at)
             if not self._stop.is_set() and monotonic() >= next_slow:
                 slow = PlcCodec.decode_slow_data(self._read_words(connection, 50, 50))
                 slow_at = monotonic()
                 next_slow = max(next_slow + self._slow_period, slow_at)
-            self._publish(PlcSnapshot(generation, True, fast, slow, fast_at, slow_at, life_changed_at))
+            self._publish(PlcSnapshot(generation, True, fast, slow, fast_at, slow_at, life_changed_at,
+                                      guide_done_count=guide_done_count))
             if self._writes_enabled and not self._stop.is_set():
                 next_life = self._flush_one(connection, cache, next_life)
             self._stop.wait(max(0.0, min(next_fast, next_slow) - monotonic()))

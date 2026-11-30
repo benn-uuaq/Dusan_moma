@@ -1,7 +1,9 @@
 """v6 받침대 동작 — 팔을 받침대에 올리기(dus6_park) / 받침대에서 홈으로(dus6_unpark) (2026-11-25).
 
-차량이 움직이기 전: 홈 -> ① 회전(movej) -> ② 들기 -> ③ 앞(+Y)으로 뻗기 -> ④ 내려놓기(movel).
-차량이 고정된 뒤: 거꾸로 ④ -> ③ -> ② -> ① -> 홈(movej) = 로봇팔 ready.
+2026-11-27 사용자가 펜던트에서 순서를 바꿨다(dusan_v6_park/unpark.task.script · scripts/dus6_*park.script):
+  거치    : 홈 -movej-> 뻗은 자세(Park_reach) -movej-> 든 자세(Park_lift, 회전 겸) -movel(park_v_touch)-> 받침대 위
+  되돌리기: 받침대 위 -movel-> 든 자세(Park_lift) -movej-> 뻗은 자세(Park_reach) -movej-> 홈 = 로봇팔 ready
+  회전 자세(Park_turn)는 동작에 쓰지 않는다(자리 판정 · 저장 확인에만 남아 있다).
 EliteScript 는 파이썬 규칙이라 `end` 줄만 빼면 파이썬으로 돌릴 수 있다 — 가짜 로봇에 돌려 순서를 본다.
 """
 
@@ -50,7 +52,7 @@ class FakeRobot:
             "read_port_register": lambda addr, _input=True: self._read(addr),
             "write_port_register": lambda addr, value: self.writes.append((addr, value)),
             "popup": lambda s, title="", blocking=True: self.popups.append(s),
-            "halt": self._halt, "sync": self._sync,
+            "halt": self._halt, "sync": self._sync, "sleep": lambda _s: None,
         }
         env.update(variables)
         return env
@@ -99,20 +101,19 @@ def _path(robot):
 
 
 # ---- 올리기 (홈 -> 받침대) --------------------------------------------------------
-def test_park_from_home_turns_lifts_reaches_and_lowers_slowly() -> None:
+def test_park_from_home_reaches_turns_to_lift_and_lowers_slowly() -> None:
     robot = FakeRobot(HOME)
     _env, halted = _run("dus6_park.script", robot)
     assert not halted and not robot.popups
-    assert _path(robot) == [("movej", TURN), ("movel", LIFT), ("movel", REACH), ("movel", REST)]
+    assert _path(robot) == [("movej", REACH), ("movej", LIFT), ("movel", REST)]
     assert robot.moves[-1][2] == 0.02, "받침대에 닿는 구간은 park_v_touch"
-    assert robot.moves[1][2] == 0.1 and robot.moves[2][2] == 0.1
+    assert robot.moves[0][2] == robot.moves[1][2] == 0.34907, "movej 는 v_move_j_set"
     assert robot.reg(360) == [1, 2] and robot.reg(276) == [0]
 
 
 @pytest.mark.parametrize("at, rest_of_path", (
-    (TURN, [("movel", LIFT), ("movel", REACH), ("movel", REST)]),
-    (LIFT, [("movel", REACH), ("movel", REST)]),
-    (REACH, [("movel", REST)]),
+    (TURN, [("movej", REACH), ("movej", LIFT), ("movel", REST)]),
+    (LIFT, [("movej", LIFT), ("movel", REST)]),
 ))
 def test_park_continues_from_the_pose_it_stopped_at(at, rest_of_path) -> None:
     robot = FakeRobot(at)
@@ -154,8 +155,8 @@ def test_unpark_reverses_the_path_and_ends_ready_at_home() -> None:
     robot = FakeRobot(REST)
     _env, halted = _run("dus6_unpark.script", robot)
     assert not halted
-    assert _path(robot) == [("movel", REACH), ("movel", LIFT), ("movel", TURN), ("movej", HOME)]
-    assert robot.moves[0][2] == 0.02, "받침대에서 떼는 구간은 park_v_touch"
+    assert _path(robot) == [("movel", LIFT), ("movej", REACH), ("movej", HOME)]
+    assert robot.moves[0][2] == 0.1, "받침대에서 드는 구간은 park_v_l"
     assert robot.reg(360) == [3, 4] and robot.reg(276) == [0, 1]
 
 
