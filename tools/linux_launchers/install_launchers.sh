@@ -63,6 +63,8 @@ make_entry dusan-tpac-encoder-sim.desktop "TPAC 엔코더 시뮬레이터" true 
     network-transmit-receive "python3 mqtt_test/tpac_encoder_sim.py --host 127.0.0.1 --port 502 --connect"
 make_entry dusan-mqtt-explorer.desktop "MQTT Explorer" false run_mqtt_explorer.sh \
     network-workgroup "~/mqtt-explorer.AppImage --no-sandbox"
+make_entry dusan-vehicle-monitor.desktop "차량 통신 모니터" true run_vehicle_monitor.sh \
+    utilities-system-monitor "python3 tools/vehicle_monitor.py — 차량 노드 상태 · 명령 결과 · 309 를 구독만 해서 본다(시험용)"
 make_entry dusan-update-usb.desktop "dusan_ws 업데이트(USB)" true update_from_usb.sh \
     system-software-update "USB 의 dusan_ws_update 로 최신으로 맞춘다"
 update-desktop-database "$APPS" >/dev/null 2>&1 || true

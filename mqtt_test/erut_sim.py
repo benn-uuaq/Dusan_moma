@@ -6,6 +6,10 @@
 
   연결        브로커 주소 · 포트 · 계정(선택) · 장치 ID. 붙으면 erut/status(online)를 5초마다 낸다
               — RCS 는 20초 넘게 조용하면 브릿지가 없는 것으로 보고 하던 일을 멈춘다(끄고 시험할 수 있다).
+              장치 ID 는 RCS 연결 설정 「ERUT 장치 ID」와 같아야 RCS 의 답(erut/<장치>/res · evt)을 받는다.
+              요청(doosan/robot/req/…)은 장치와 상관없이 가므로 다르면 RCS 는 답하는데 여기서는 못 받는다
+              (2026-12-01 — query 응답을 못 받아 자동 진행이 멈췄다). 그래서 erut/+/# 를 받아 보다가 다른 장치
+              ID 로 **실시간** 메시지(retained 아님)가 오면 알리고 그 장치 ID 로 맞춘다.
   모재        원통(cylinder) · 곡판(curved_plate) — 지름 · 높이 · (곡판) 가로 → geometry
   격자        시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 area{start, end} · scan.overlap
               순서는 열 우선, 아래에서 위로(A-01 → A-02 → B-01 …). 곡판도 원통처럼 QR 이 영점(x 0)이고
@@ -43,7 +47,11 @@ from typing import Any, Callable
 REQ_PREFIX = "doosan/robot/req/"
 ERUT_STATUS = "erut/status"
 HEARTBEAT_MS = 5000
-DEVICE_DEFAULT = "robot1"
+#: RCS 연결 설정 「ERUT 장치 ID」 기본값과 같게(2026-12-01 — 예전 robot1 이면 RCS 답을 못 받았다).
+DEVICE_DEFAULT = "3S"
+#: 모든 장치의 답 · 이벤트를 받는다 — 장치 ID 가 달라도 알아채고 맞춘다.
+SUBSCRIBE_TOPIC = "erut/+/#"
+DEVICE_TOPIC = re.compile(r"^erut/([^/]+)/.+$")
 BROKER_DEFAULT = "127.0.0.1"
 # win_sim.sh 로 Windows 에서 띄우면 1884 (Windows 쪽 1883 은 Windows mosquitto 몫).
 PORT_DEFAULT = int(os.environ.get("SIM_MQTT_PORT", "1883"))
@@ -56,6 +64,12 @@ SCAN_SPEED_MAX_DEFAULT = 100.0
 def utc_ms() -> int:
     """ERUT 규격의 timestamp — UTC 밀리초 숫자."""
     return int(time.time() * 1000)
+
+
+def topic_device(topic: str) -> str:
+    """erut/<장치>/… 의 장치 ID. ERUT 자신의 erut/status 등 장치가 없는 토픽이면 빈 글자."""
+    match = DEVICE_TOPIC.match(topic)
+    return match.group(1) if match else ""
 
 
 # ================================================================== 검사 계획 (화면 없이 쓰는 부분)
@@ -319,7 +333,7 @@ class MqttLink:
             self.events.put(("log", ("error", f"연결 거부 — {reason_code}")))
             return
         self.connected = True
-        client.subscribe(f"erut/{self.device}/#", qos=1)
+        client.subscribe(SUBSCRIBE_TOPIC, qos=1)
         self.events.put(("connected", None))
 
     def _on_disconnect(self, _client, _userdata, *rest) -> None:  # noqa: ANN001
@@ -331,7 +345,7 @@ class MqttLink:
             payload = json.loads(msg.payload.decode("utf-8"))
         except Exception:  # noqa: BLE001
             payload = msg.payload.decode("utf-8", "ignore")
-        self.events.put(("message", (msg.topic, payload)))
+        self.events.put(("message", (msg.topic, payload, bool(getattr(msg, "retain", False)))))
 
 
 # ================================================================== 화면
@@ -773,7 +787,7 @@ class ErutSimApp:
                 kind, data = self.events.get_nowait()
                 if kind == "connected":
                     self.conn_text.set(f"연결됨 — {self.v['host'].get()}:{self.v['port'].get()} · "
-                                       f"erut/{self.link.device}/# 구독")
+                                       f"장치 {self.link.device} (erut/+/# 구독)")
                     self._log("info", "연결됨 — erut/status online 을 5초마다 냅니다")
                     self._heartbeat()
                 elif kind == "disconnected":
@@ -787,7 +801,14 @@ class ErutSimApp:
             pass
         self.root.after(100, self._pump)
 
-    def _on_message(self, topic: str, payload: Any) -> None:
+    def _on_message(self, topic: str, payload: Any, retain: bool = False) -> None:
+        if topic == ERUT_STATUS:
+            return                                   # 우리가 내는 생존 신호
+        device = topic_device(topic)
+        if device and device != self.link.device:
+            if retain:
+                return                               # 예전 장치가 남겨 둔 retained — 지금 RCS 가 아니다
+            self._adopt_device(device)
         prefix = f"erut/{self.link.device}/"
         tail = topic[len(prefix):] if topic.startswith(prefix) else topic
         if not isinstance(payload, dict):
@@ -849,6 +870,16 @@ class ErutSimApp:
             self._log("info", f"   마커 발사 — 점 {point} (1초 뒤 mark_next)")
             self.root.after(1000, lambda: self._fire_marker(req_id, point))
         self._match_wait(tail, action, content, failed, text)
+
+    def _adopt_device(self, device: str) -> None:
+        """RCS 가 다른 장치 ID 로 낸다 — 알리고 그 ID 로 맞춘다(답 · 이벤트를 받게)."""
+        old = self.link.device
+        self.link.device = device
+        self.v["device"].set(device)
+        self._log("error", f"RCS 가 장치 ID '{device}' 로 냅니다 — 시뮬레이터 장치 ID '{old}' 와 달라 RCS 의 답"
+                           f"(res · evt)을 못 받고 있었습니다. 장치 ID 를 '{device}' 로 바꿉니다"
+                           "(RCS 연결 설정 「ERUT 장치 ID」와 같게).")
+        self.conn_text.set(f"연결됨 — {self.v['host'].get()}:{self.v['port'].get()} · 장치 {device}")
 
     def _match_wait(self, tail: str, action: str, content: dict, failed: bool, text: str) -> None:
         wait = self._wait

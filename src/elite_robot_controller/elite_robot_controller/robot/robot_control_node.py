@@ -127,6 +127,8 @@ class RobotControlNode(Node):
         # 로봇 안전정지(보호 정지 · 안전 IO 정지 — 비상정지와 다르다, 2026-11-17). 차량이 움직이는
         # 동안 PLC 가 걸고, 차량이 서면 안전재설정으로 푼다. 1 = 안전정지 중. 바뀔 때 · 주기마다 낸다.
         self.pub_safety_stop = self.create_publisher(Int32, 'robot/status/safety_stop', 10)
+        # 30001 safety_mode 원값(2026-12-01) — RCS 알람 복구가 보호정지 · 팔 꺼진 오류를 가른다. 모르면 -1.
+        self.pub_safety_mode = self.create_publisher(Int32, 'robot/status/safety_mode', 10)
         # 로봇 컨트롤러 비상정지(티치 펜던트 · 컨트롤러 비상정지 버튼 · 외부 비상정지 입력, 2026-11-18).
         self.pub_estop = self.create_publisher(Int32, 'robot/status/estop', 10)
         self.pub_connected = self.create_publisher(Bool, 'robot/status/connected', 10)
@@ -180,6 +182,12 @@ class RobotControlNode(Node):
         self.create_service(Trigger, 'robot/dashboard/power_on', self.cb_dash_power_on)
         self.create_service(Trigger, 'robot/dashboard/power_off', self.cb_dash_power_off)
         self.create_service(Trigger, 'robot/dashboard/brake_release', self.cb_dash_brake)
+        # 알람 복구(2026-12-01) — RCS 리셋(ERUT reset · 알람 리셋)이 로봇 상태를 보고 고른다.
+        self.create_service(Trigger, 'robot/dashboard/close_safety_dialog',
+                            self.cb_dash_close_safety_dialog)
+        self.create_service(Trigger, 'robot/dashboard/unlock_protective_stop',
+                            self.cb_dash_unlock_protective_stop)
+        self.create_service(Trigger, 'robot/dashboard/safety_reset', self.cb_dash_safety_reset)
         self.create_service(Trigger, 'robot/dashboard/play', self.cb_dash_play)
         self.create_service(Trigger, 'robot/dashboard/remote_control_on',
                             self.cb_dash_remote_on)
@@ -472,6 +480,7 @@ class RobotControlNode(Node):
         stopped = protective or (mode in self.SAFETY_STOP_MODES)
         self._safety_stop = stopped
         self.pub_safety_stop.publish(Int32(data=1 if stopped else 0))
+        self.pub_safety_mode.publish(Int32(data=int(mode) if mode is not None else -1))
 
     def _publish_estop(self, data):
         """로봇 컨트롤러가 비상정지 중인가(30001 is_emergency_stopped) — robot/status/estop (1 = 비상정지).
@@ -1638,6 +1647,17 @@ class RobotControlNode(Node):
 
     def cb_dash_brake(self, req, res):
         return self._execute_dash_cmd(self.robot_dash.robot_brakeRelease, "brakeRelease", res)
+
+    def cb_dash_close_safety_dialog(self, req, res):
+        return self._execute_dash_cmd(
+            self.robot_dash.robot_close_safety_dialog, "closeSafetyDialog", res)
+
+    def cb_dash_unlock_protective_stop(self, req, res):
+        return self._execute_dash_cmd(
+            self.robot_dash.robot_unlock_protective_stop, "unlockProtectiveStop", res)
+
+    def cb_dash_safety_reset(self, req, res):
+        return self._execute_dash_cmd(self.robot_dash.robot_safety_reset, "safety -r", res)
 
     def cb_dash_play(self, req, res):
         return self._execute_dash_cmd(self.robot_dash.robot_play, "play", res)

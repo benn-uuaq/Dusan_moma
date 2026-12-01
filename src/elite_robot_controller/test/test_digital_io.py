@@ -139,6 +139,7 @@ def test_safety_stop_comes_from_the_primary_state():
     node = make_node({}, {'scale': {'position_per_count': 0.1, 'rotation_per_count': 1.0},
                           'read': {}, 'write': {}})
     node.pub_safety_stop = FakePublisher()
+    node.pub_safety_mode = FakePublisher()
     data = type("D", (), {"is_robot_protective_stopped": 0, "safety_mode": 1})()
     node._publish_safety_stop(data)
     data.safety_mode = 5                       # SAFEGUARD_STOP — PLC 가 안전 IO 로 건 정지
@@ -146,6 +147,22 @@ def test_safety_stop_comes_from_the_primary_state():
     data.safety_mode, data.is_robot_protective_stopped = 1, 1
     node._publish_safety_stop(data)
     assert node.pub_safety_stop.messages == [0, 1, 1]
+    # 원값도 낸다(2026-12-01) — RCS 알람 복구가 보호정지(3) · 팔 꺼진 오류(8 · 9)를 가른다.
+    assert node.pub_safety_mode.messages == [1, 5, 1]
+    node._publish_safety_stop(type("D", (), {})())
+    assert node.pub_safety_mode.messages[-1] == -1, "모르면 -1"
+
+
+def test_recovery_dashboard_commands():
+    """알람 복구 명령(2026-12-01) — 29999 closeSafetyDialog · unlockProtectiveStop · safety -r."""
+    from elite_robot_controller.robot.robot_driver import Robot_29999
+    sent = []
+    dash = Robot_29999.__new__(Robot_29999)
+    dash.send_command_29999 = lambda command: sent.append(command) or "OK"
+    dash.robot_close_safety_dialog()
+    dash.robot_unlock_protective_stop()
+    dash.robot_safety_reset()
+    assert sent == ["closeSafetyDialog", "unlockProtectiveStop", "safety -r"]
 
 
 def test_estop_comes_from_the_primary_state():

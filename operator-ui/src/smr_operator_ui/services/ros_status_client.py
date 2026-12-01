@@ -66,6 +66,8 @@ class RosTopics:
     # 디지털 입출력 비트묶음(레지스터 0 = 표준 DI, 2 = 표준 DO).
     DIGITAL_IN = "robot/status/digital_in"
     SAFETY_STOP = "robot/status/safety_stop"
+    # 30001 safety_mode 원값(2026-12-01): 1 정상 · 3 보호정지 · 5 · 12 안전보호정지 · 6 · 7 비상정지 · 8 위반 · 9 고장.
+    SAFETY_MODE = "robot/status/safety_mode"
     ESTOP = "robot/status/estop"
     CONFIG_DIGITAL_IN = "robot/status/config_digital_in"
     DIGITAL_OUT = "robot/status/digital_out"
@@ -171,6 +173,8 @@ class RosStatusClient(QObject):
     digital_in_changed = pyqtSignal(int)
     #: 로봇 안전정지(PLC 가 차량 이동 중에 거는 정지 등 — 비상정지 아님). 바뀔 때만.
     safety_stop_changed = pyqtSignal(bool)
+    #: 30001 safety_mode 원값(-1 모름). 바뀔 때만 — 알람 복구(RobotRecovery)가 리셋 방법을 고른다.
+    safety_mode_changed = pyqtSignal(int)
     #: 로봇 컨트롤러 비상정지(펜던트 · 컨트롤러 버튼 · 외부 비상정지 입력, 2026-11-18). 바뀔 때만.
     estop_changed = pyqtSignal(bool)
     #: 레지스터 1 비트(xxxxTTTTCCCCCCCC) — 비트 0~7 Config 입력(CI0 · CI1 안전정지, CI2 · CI3 안전재설정),
@@ -204,6 +208,10 @@ class RosStatusClient(QObject):
         "power_on": (f"{RosTopics.DASHBOARD}/power_on", None),
         "power_off": (f"{RosTopics.DASHBOARD}/power_off", None),
         "brake_release": (f"{RosTopics.DASHBOARD}/brake_release", None),
+        # 알람 복구(2026-12-01) — 셋 다 원격 모드에서만 먹는다.
+        "close_safety_dialog": (f"{RosTopics.DASHBOARD}/close_safety_dialog", None),
+        "unlock_protective_stop": (f"{RosTopics.DASHBOARD}/unlock_protective_stop", None),
+        "safety_reset": (f"{RosTopics.DASHBOARD}/safety_reset", None),
         "play": (f"{RosTopics.DASHBOARD}/play", None),
         # play/stop 은 원격 제어 모드에서만 먹는다.
         "remote_control_on": (f"{RosTopics.DASHBOARD}/remote_control_on", None),
@@ -377,6 +385,9 @@ class RosStatusClient(QObject):
             )
             self._node.create_subscription(
                 Int32, RosTopics.ESTOP, self._on_estop, 10
+            )
+            self._node.create_subscription(
+                Int32, RosTopics.SAFETY_MODE, self._on_safety_mode, 10
             )
             self._node.create_subscription(
                 Int32, RosTopics.CONFIG_DIGITAL_IN, self._on_config_digital_in, 10
@@ -749,6 +760,13 @@ class RosStatusClient(QObject):
             return
         self._safety_stop_last = stopped
         self.safety_stop_changed.emit(stopped)
+
+    def _on_safety_mode(self, msg) -> None:
+        mode = int(msg.data)
+        if mode == getattr(self, "_safety_mode_last", None):
+            return
+        self._safety_mode_last = mode
+        self.safety_mode_changed.emit(mode)
 
     def _on_estop(self, msg) -> None:
         pressed = bool(int(msg.data))

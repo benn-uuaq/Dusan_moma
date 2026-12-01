@@ -463,7 +463,10 @@ class VehicleLiftAdapter(_VehicleStep):
       · FINISH 이고 높이가 목표 ±TOLERANCE_MM 안 → 도착
       · 이번 명령의 RUNNING(PAUSE)을 본 뒤의 FINISH 인데 높이가 밖 → 실패(멈춘 높이 · 목표를 알린다)
       · RUNNING 을 보기 전의 FINISH 는 지난 명령의 것일 수 있다 — 높이가 밖이면 기다린다
-      · RUNNING 을 본 뒤 STOP → 목표 전에 멈췄다(실패). 차량 오류는 공통 처리(차량 state ERROR)가 알린다.
+      · RUNNING 을 본 뒤 STOP → 높이가 밖이면 목표 전에 멈췄다(실패), 안이면 도착(2026-12-01).
+        차량 오류는 공통 처리(차량 state ERROR)가 알린다.
+    이미 목표 높이면 명령을 보내지 않고 끝낸다 — 이때도 지난 명령에서 본 RUNNING 은 지운다(2026-12-01 현장:
+    0 mm → 0 mm 가 끝나기 전에 온 lift_state STOP 을 「목표 전에 멈췄습니다」로 봐 E2001 이 났다).
     lift_state 가 비어 있으면(안 채우는 AGV · 옛 빌드) 예전처럼 높이만 본다.
     """
 
@@ -481,12 +484,12 @@ class VehicleLiftAdapter(_VehicleStep):
 
     def move_to(self, target: float | int, unit: str = "", label: str = "") -> None:
         self._target = float(target)
+        self._state_seen = False              # 이번 명령의 RUNNING · PAUSED 를 봤는가 — 지난 명령 것은 지운다
         self._begin(label or f"{target:g}{unit}")
         if abs(self._position - self._target) <= self.TOLERANCE_MM and self._client.last_status:
             QTimer.singleShot(0, lambda: self._finish(True))
             return
         self._count += 1
-        self._state_seen = False              # 이번 명령의 RUNNING · PAUSED 를 봤는가
         speed = self.speed_mps * max(0.0, min(float(self.speed_scale), 1.0))
         if not self._client.lift(f"RCS-L{self._count:04d}", self._target / 1000.0, speed):
             self._fail("명령을 보내지 못했습니다")
@@ -512,4 +515,7 @@ class VehicleLiftAdapter(_VehicleStep):
                 self._fail(f"도착 신호(FINISH)를 받았지만 {where} — {error:,.0f} mm 다릅니다"
                            f"(허용 ±{self.TOLERANCE_MM:g} mm)")
         elif state == "STOP" and getattr(self, "_state_seen", False):
-            self._fail(f"목표 전에 멈췄습니다(lift_state STOP, {where})")
+            if error <= self.TOLERANCE_MM:
+                self._finish(True)            # 목표 높이에 섰다 — FINISH 대신 STOP 으로 왔어도 도착이다
+            else:
+                self._fail(f"목표 전에 멈췄습니다(lift_state STOP, {where})")

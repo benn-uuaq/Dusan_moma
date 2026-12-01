@@ -195,7 +195,7 @@ class ManualScreen(BaseScreen):
         sg = QGridLayout(); sg.setSpacing(6)
         for index, (key, label) in enumerate((
                 ("state", "상태"), ("hold", "아웃트리거"), ("error", "오류"), ("job_id", "작업 ID"),
-                ("dist", "이동 / 목표"), ("speed", "속도"), ("sensors", "센서 1 / 2"), ("position", "위치 x / yaw"))):
+                ("dist", "이동 / 목표"), ("speed", "속도"), ("sensors", "센서 1 / 2"), ("position", "위치 x / y / yaw"))):
             block = StatusBlock(label)
             self.status_blocks[key] = block
             sg.addWidget(block, index // 2, index % 2)
@@ -208,7 +208,7 @@ class ManualScreen(BaseScreen):
         tools.addWidget(self.reset_button); tools.addWidget(self.init_button)
         st.addStretch()
         st.addLayout(tools)
-        # 차량 위치 다시 맞추기(ResetOdometry, AGV 판 2026-11-20) — 위 「위치 x / yaw」를 이 값으로.
+        # 차량 위치 다시 맞추기(ResetOdometry, AGV 판 2026-11-20) — 위 「위치 x / y / yaw」를 이 값으로.
         pose_title = QLabel("위치 다시 맞추기 (x · y · yaw)"); pose_title.setObjectName("Muted")
         st.addWidget(pose_title)
         pose = QHBoxLayout(); pose.setSpacing(6)
@@ -309,7 +309,9 @@ class ManualScreen(BaseScreen):
         b["dist"].set_value(f"{status.get('mv_dist', 0.0):.3f} / {status.get('set_dist', 0.0):.3f} m")
         b["speed"].set_value(f"{status.get('speed', 0.0):.2f} m/s")
         b["sensors"].set_value(f"{status.get('sen1_dist', 0.0):.3f} / {status.get('sen2_dist', 0.0):.3f} m")
-        b["position"].set_value(f"{status.get('x', 0.0):.3f} m / {status.get('yaw', 0.0):.2f} rad")
+        # AGV 노드는 x · y · yaw 를 다 낸다 — y 도 보인다(2026-12-01).
+        b["position"].set_value(f"{status.get('x', 0.0):.3f} / {status.get('y', 0.0):.3f} m / "
+                                f"{status.get('yaw', 0.0):.2f} rad")
         self.lift_value.setText(f"{status.get('lift_h', 0.0) * 1000:,.0f} mm")
         self.set_hold_lamp(status)
 

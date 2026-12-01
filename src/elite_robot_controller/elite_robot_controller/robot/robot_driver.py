@@ -476,6 +476,13 @@ class Robot_29999():
     def robot_power_on(self): return self.send_command_29999("robotControl -on")
     def robot_power_off(self): return self.send_command_29999("robotControl -off")
     def robot_brakeRelease(self): return self.send_command_29999("brakeRelease")
+    # 알람 복구(2026-12-01) — 셋 다 로컬 제어 모드에서는 막힌다(대시보드 표 1-3) — 먼저 remoteControl -on.
+    #: 펜던트에 떠 있는 안전 알람 창을 닫는다.
+    def robot_close_safety_dialog(self): return self.send_command_29999("closeSafetyDialog")
+    #: 보호정지만 푼다 — 켜져 있던 팔은 그대로 켜져 있다.
+    def robot_unlock_protective_stop(self): return self.send_command_29999("unlockProtectiveStop")
+    #: 안전 시스템 재시작 — 켜져 있던 팔도 꺼진다. 팔 전원이 꺼진 오류(위반 · 고장)에만 쓴다.
+    def robot_safety_reset(self): return self.send_command_29999("safety -r")
     # play/stop 은 원격 제어 모드에서만 받는다. 로컬 제어 모드면 컨트롤러가
     # "not supported in local control mode" 로 거부하므로 먼저 켜 줘야 한다.
     def robot_remote_control_on(self): return self.send_command_29999("remoteControl -on")

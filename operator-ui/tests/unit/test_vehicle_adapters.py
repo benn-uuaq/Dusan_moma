@@ -467,6 +467,33 @@ def test_lift_pause_then_finish_and_stop_before_target(car, qtbot) -> None:
     assert got2["problem"] and "목표 전에 멈췄습니다" in got2["problem"][0]
 
 
+def test_lift_already_at_the_target_ignores_the_last_commands_running(car, qtbot) -> None:
+    """이미 목표 높이면 보내지 않고 끝낸다 — 끝내기 전에 상태(lift_state STOP)가 먼저 와도 지난 명령에서 본
+    RUNNING 으로 「목표 전에 멈췄습니다」를 내면 안 된다(2026-12-01 현장: 0 mm 에서 0 mm 로 → E2001)."""
+    lift, got = _lift(car)
+    lift.move_to(844.0, " mm")
+    car.status(state="HOLD", hold="SET", lift_h=0.4, lift_state="RUNNING")
+    car.status(state="HOLD", hold="SET", lift_h=0.844, lift_state="FINISH")
+    lift.move_to(0.0, " mm")
+    car.status(state="HOLD", hold="SET", lift_h=0.4, lift_state="RUNNING")
+    car.status(state="HOLD", hold="SET", lift_h=0.0, lift_state="FINISH")
+    assert got["arrived"] == 2
+    sent = len(car.calls)
+    lift.move_to(0.0, " mm")                       # 이미 0 mm
+    car.status(state="HOLD", hold="SET", lift_h=0.0, lift_state="STOP")
+    qtbot.waitUntil(lambda: got["arrived"] == 3, timeout=1000)
+    assert got["problem"] == [] and len(car.calls) == sent, "명령을 보내지 않고 도착"
+
+
+def test_lift_stop_at_the_target_height_is_arrival(car, qtbot) -> None:
+    """RUNNING 뒤 STOP 이어도 높이가 목표 ±5 mm 안이면 목표에 선 것이다 — 「목표 전」이 아니다."""
+    lift, got = _lift(car)
+    lift.move_to(500.0, " mm")
+    car.status(state="HOLD", hold="SET", lift_h=0.3, lift_state="RUNNING")
+    car.status(state="HOLD", hold="SET", lift_h=0.498, lift_state="STOP")
+    assert got["arrived"] == 1 and got["problem"] == []
+
+
 def test_lift_without_lift_state_uses_the_height_only(car, qtbot) -> None:
     lift = VehicleLiftAdapter(car, speed_mps=0.05)
     got = _spy(lift)

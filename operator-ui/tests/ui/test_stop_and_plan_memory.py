@@ -119,3 +119,39 @@ def test_plan_survives_a_restart(qtbot, monkeypatch) -> None:
     assert window._scan_ratio_now() == (35, "ERUT 마지막")
     assert window._side_pitch == (25.0, 35.0)
     window.close()
+
+
+# ---- 로봇 알람 복구 (2026-12-01) ---------------------------------------------------------
+def test_erut_reset_unlocks_a_protective_stop_and_folds_after_running(qtbot, monkeypatch) -> None:
+    """ERUT reset — 로봇 알람 창을 닫고 보호정지를 풀고(팔 켜짐 → unlockProtectiveStop), RUNNING · 정상이
+    된 뒤에 펴진 팔을 홈으로 거둔다(풀리는 동안 홈을 보내면 거절된다)."""
+    window, _sent = _window(qtbot, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(window.ros_status, "call_command", lambda name: calls.append(name) or True)
+    r = window.robot_recovery
+    r.on_connected(True)
+    r.on_control_method(2)
+    r.on_operation_mode(0)
+    r.on_mode(7)
+    r.on_safety_mode(3)
+    window.erut_session.home_state = lambda: "deployed"
+    window.erut_session.raise_error({"code": "E9206", "level": "warning", "detail": "시험 장애"})
+    window.erut_session.handle_request("reset", {"req_id": "r-rec"})
+    assert calls[:2] == ["close_safety_dialog", "unlock_protective_stop"] and "safety_reset" not in calls
+    assert "home" not in calls, "보호정지가 풀리기 전에는 팔을 거두지 않는다"
+    r.on_safety_mode(1)
+    assert not r.active and "home" in calls
+    window.close()
+
+
+def test_alarm_reset_button_runs_the_power_fault_recovery(qtbot, monkeypatch) -> None:
+    window, _sent = _window(qtbot, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(window.ros_status, "call_command", lambda name: calls.append(name) or True)
+    r = window.robot_recovery
+    for setter, value in ((r.on_connected, True), (r.on_control_method, 2), (r.on_operation_mode, 0),
+                          (r.on_mode, 3), (r.on_safety_mode, 9)):
+        setter(value)
+    window._reset_alarms()
+    assert calls[:2] == ["close_safety_dialog", "safety_reset"]
+    window.close()

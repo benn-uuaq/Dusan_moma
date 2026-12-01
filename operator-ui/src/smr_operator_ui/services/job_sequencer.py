@@ -288,6 +288,9 @@ class JobSequencer(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._plan: GridPlan | None = None
+        #: 셀 이름을 바꿔 줄 함수(2026-12-01) — ERUT 구역은 시퀀서 안에서 늘 1A 라 앱이 「job_id (구간 셀)」을
+        #: 돌려준다. 빈 글자를 돌려주면 시퀀서 이름(1A, 2B …)을 쓴다.
+        self.label_override = None
         self._scan_h_mm = 150.0
         self._base_lift_mm = 0.0
         self._column = 0
@@ -338,6 +341,10 @@ class JobSequencer(QObject):
         """지금 셀 이름. 계획이 없으면 빈 문자열."""
         if self._plan is None:
             return ""
+        if self.label_override is not None:
+            name = self.label_override()
+            if name:
+                return name
         return cell_label(self._column, self._row)
 
     def cell_ordinal(self) -> int:
@@ -519,7 +526,8 @@ class JobSequencer(QObject):
         """
         self._announce_cell()
         self._set_state(SequencerState.SECURING)
-        self.activity.emit(f"{self._column + 1}구역: 차량을 고정합니다.")
+        name = self.label_override() if self.label_override is not None else ""
+        self.activity.emit(f"{name or f'{self._column + 1}구역'}: 차량을 고정합니다.")
         self.secure_requested.emit()
 
     def _announce_cell(self) -> None:

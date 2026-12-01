@@ -118,3 +118,39 @@ def test_current_values_are_saved_privately_and_loaded_back(tmp_path):
     path.write_text("{깨짐", encoding="utf-8")
     assert sim.load_settings(path) == {}
     assert str(sim.SETTINGS_PATH).startswith(str(pathlib.Path.home())) or "ERUT_SIM_SETTINGS" in __import__("os").environ
+
+
+def test_sim_follows_the_rcs_device_id() -> None:
+    """장치 ID 가 다르면 RCS 답(erut/<장치>/res)을 못 받아 자동 진행이 「query 응답 시간 초과」로 멈췄다
+    (2026-12-01 — 시뮬레이터 robot1 · RCS 3S). 모든 장치를 받아 보다가 실시간 메시지의 장치로 맞춘다."""
+    import types
+
+    assert sim.SUBSCRIBE_TOPIC == "erut/+/#" and sim.DEVICE_DEFAULT == "3S"
+    assert sim.topic_device("erut/3S/res") == "3S" and sim.topic_device("erut/status") == ""
+
+    class Var:
+        def __init__(self, value=""):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    logs, matched = [], []
+    app = types.SimpleNamespace(
+        link=types.SimpleNamespace(device="robot1"), conn_text=Var(),
+        v={"device": Var("robot1"), "host": Var("127.0.0.1"), "port": Var("5532")},
+        _log=lambda tag, text: logs.append((tag, text)), _result=lambda *a: None,
+        _match_wait=lambda *a: matched.append(a))
+    app._adopt_device = lambda device: sim.ErutSimApp._adopt_device(app, device)
+    res = {"status_code": 200, "content": {"req_id": "r1", "action": "query"}}
+    sim.ErutSimApp._on_message(app, "erut/old/res", res, True)
+    assert app.link.device == "robot1" and not matched, "예전 장치가 남긴 retained 는 무시한다"
+    sim.ErutSimApp._on_message(app, "erut/3S/res", res, False)
+    assert app.link.device == "3S" and app.v["device"].get() == "3S"
+    assert matched and matched[-1][:2] == ("res", "query"), "맞춘 뒤 그 답으로 자동 진행을 잇는다"
+    assert any("'3S'" in text for tag, text in logs if tag == "error")
+    sim.ErutSimApp._on_message(app, "erut/status", {"state": "online"}, False)
+    assert len(matched) == 1, "우리 생존 신호는 보지 않는다"

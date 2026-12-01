@@ -747,6 +747,8 @@ class OperatorWindow(QMainWindow):
             # 브레이크 해제까지 한다(2026-11-27, robot_boot.py).
             self._start_robot_boot_assist()
 
+        # RCS 리셋(ERUT reset · 알람 리셋) 때 로봇 알람도 푼다(2026-12-01, robot_boot.RobotRecovery).
+        self._setup_robot_recovery()
         self._connect_sequencer()
         # 외부 통신은 ERUT(MQTT) 하나다 — 사내 MC MQTT 는 2026-10-07 에 뺐다.
         # 시험은 start_erut=False 로 네트워크를 열지 않는다.
@@ -923,6 +925,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.reset_requested.connect(
             lambda: self._zero_scan_outputs("ERUT 초기화"))
         self.erut_session.reset_requested.connect(self._reset_vehicle_error)
+        self.erut_session.reset_requested.connect(self._reset_robot_errors)
         self.erut_session.target_reported.connect(self._keep_erut_target)
         # ERUT 스캔 속도는 ㄹ자 스캔에만 건다(307) — 스캔 밖 이동은 느려지지 않는다.
         self.erut_session.speed_requested.connect(self._apply_scan_speed_ratio)
@@ -1047,6 +1050,7 @@ class OperatorWindow(QMainWindow):
         self._load_scan_task()
         self._record_job("ERUT", self.erut_session.job_id, plan)
         self._erut_layout_plan = plan
+        self.sequencer.label_override = self._erut_cell_name
         self.sequencer.start(plan, scan_h_mm, base_lift_mm=plan.lift_offset_mm,
                              move_first=True, hold_before_scan=prepare_only)
 
@@ -1214,7 +1218,8 @@ class OperatorWindow(QMainWindow):
         else:
             # RCS 격자: 1구역(지금 자리 0)에서 열 간격(가로 - 겹침)씩 간다.
             distance = max(0, int(column) - 1) * pitch
-        label = f"{column}구역 ({distance:.0f} mm)"
+        name = self._erut_cell_name()
+        label = f"{name or f'{column}구역'} ({distance:.0f} mm)"
         if abs(distance - self.amr.position) <= self.DRIVE_TOLERANCE_MM:
             # 같은 세로 줄(바로 위·아래 구간) — 차량은 그대로 두고 리프트만 옮긴다.
             self.amr.move_to(distance, " mm", label=label)
@@ -1222,6 +1227,17 @@ class OperatorWindow(QMainWindow):
         self._prepare_to_drive(
             lambda: self.amr.move_to(distance, " mm", label=label),
             guard=self._drive_guard_for_job)
+
+    def _erut_cell_name(self) -> str:
+        """ERUT 구역의 셀 이름(4B 등, 2026-12-01). ERUT 작업이 아니면 빈 글자.
+
+        ERUT 는 구역을 하나씩 보내 시퀀서 안에서는 늘 1A 다 — 알림이 계속 「1A」로 나왔다. ERUT evt/progress 의
+        location.cell 과 같은 이름(area 원점으로 센 전체 격자 자리)을 쓴다.
+        """
+        plan = self.sequencer.plan
+        if plan is None or plan is not getattr(self, "_erut_layout_plan", None):
+            return ""
+        return cell_label(plan.section_column, plan.section_row)
 
     #: 이보다 가까우면 차량은 안 움직인다고 본다 [mm].
     DRIVE_TOLERANCE_MM = 1.0
@@ -2523,6 +2539,11 @@ class OperatorWindow(QMainWindow):
         """
         if self.erut_session.home_state() == "home":
             return
+        recovery = getattr(self, "robot_recovery", None)
+        if recovery is not None and recovery.active:
+            # 로봇 알람을 푸는 중이다(전원 ON · 브레이크 해제) — RUNNING 이 된 뒤 거둔다.
+            self._fold_after_recovery = list(codes)
+            return
         if not getattr(self, "_robot_link_up", False):
             self.main_screen.show_activity(
                 "초기화했지만 로봇과 연결이 없어 팔을 홈으로 거두지 못했습니다.")
@@ -3299,6 +3320,47 @@ class OperatorWindow(QMainWindow):
             conn.set_link_message(message)
             self.main_screen.show_activity(message)
 
+    def _setup_robot_recovery(self) -> None:
+        """로봇 알람 복구(2026-12-01) — 상태는 늘 따라가고, 리셋 때만 움직인다."""
+        from smr_operator_ui.robot_boot import RobotRecovery
+
+        # 늦게 묶는다 — 시험이 ros_status.call_command 를 바꿔 끼울 수 있게.
+        recovery = self.robot_recovery = RobotRecovery(
+            lambda name: self.ros_status.call_command(name), parent=self)
+        recovery.activity.connect(self.main_screen.show_activity)
+        status = self.ros_status
+        status.connected_changed.connect(recovery.on_connected)
+        status.robot_mode_changed.connect(recovery.on_mode)
+        status.safety_mode_changed.connect(recovery.on_safety_mode)
+        status.safety_stop_changed.connect(recovery.on_safety_stop)
+        status.estop_changed.connect(recovery.on_estop)
+        status.control_method_changed.connect(recovery.on_control_method)
+        status.operation_mode_changed.connect(recovery.on_operation_mode)
+        status.command_result.connect(recovery.on_command_result)
+        recovery.finished.connect(self._on_robot_recovery_finished)
+
+    def _reset_robot_errors(self) -> None:
+        """RCS 리셋(ERUT reset · 화면 알람 리셋) — 로봇 알람 창을 닫고 알람을 풀어 RUNNING 까지 되살린다.
+
+        보호정지면 unlockProtectiveStop, 팔 전원이 꺼진 오류면 safety -r → 전원 ON → 브레이크 해제
+        (RobotRecovery). 부팅 보조가 도는 중이면 그쪽에 맡긴다.
+        """
+        boot = getattr(self, "robot_boot", None)
+        if boot is not None and boot.active:
+            return
+        recovery = getattr(self, "robot_recovery", None)
+        if recovery is not None:
+            recovery.start()
+
+    def _on_robot_recovery_finished(self, ok: bool, why: str) -> None:
+        codes = getattr(self, "_fold_after_recovery", None)
+        self._fold_after_recovery = None
+        if not ok:
+            self._add_alarm("E9206", f"로봇 리셋 실패 — {why}")
+            return
+        if codes is not None:
+            self._home_after_reset(codes)
+
     def _start_robot_boot_assist(self) -> None:
         from smr_operator_ui.robot_boot import RobotBootAssist
 
@@ -3439,6 +3501,7 @@ class OperatorWindow(QMainWindow):
         grid = self._fill_from_local_setup(grid)
         # RCS 격자는 열 수로 똑같이 나눠 그린다.
         self._erut_layout_plan = None
+        self.sequencer.label_override = None
         self.main_screen.orbit_view.clear_sections()
         self.simulator.begin_external(grid.column_count)
         self._push_task_paths()
@@ -5055,6 +5118,7 @@ class OperatorWindow(QMainWindow):
         ERUT 가 `req/reset` 을 보냈을 때와 같은 해제를 운영자가 화면에서도
         할 수 있게 한다 — 현장에서 스테이션 조작을 기다릴 수 없다.
         """
+        self._reset_robot_errors()              # 로봇 알람도 — 풀리는 동안은 팔 거두기를 미룬다
         cleared = self.erut_session.clear_errors()
         for code in cleared:
             self.data_recorder.log_event("해제", "운영자 알람 리셋", code=code)

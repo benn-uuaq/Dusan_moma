@@ -243,3 +243,191 @@ class RobotBootAssist(QObject):
         self.activity.emit("로봇 부팅 완료 — 전원 ON · 브레이크 해제가 끝났습니다.")
         QTimer.singleShot(self.DONE_CLOSE_MS, self.dialog.finish)
         self.finished.emit(True)
+
+
+# ---------------------------------------------------------------- 알람 복구 (2026-12-01)
+#: 30001 safety_mode — 1 정상 · 2 감소 · 3 보호정지 · 4 복구(관절 한계 밖) · 5 안전보호정지 · 6 · 7 비상정지 ·
+#: 8 위반 · 9 고장 · 12 자동 모드 안전보호정지 · 13 3위치 스위치 정지.
+SAFETY_NORMAL_MODES = (1, 2)
+SAFETY_PROTECTIVE_MODES = (3, 5, 12, 13)
+SAFETY_RECOVERY = 4
+SAFETY_ESTOP_MODES = (6, 7)
+SAFETY_POWER_FAULT_MODES = (8, 9)
+
+
+class RobotRecovery(QObject):
+    """RCS 리셋(ERUT reset · 화면 알람 리셋) 때 로봇 알람을 풀고 RUNNING · 정상 모드까지 되살린다.
+
+    팔 전원이 꺼진 오류냐 아니냐로 리셋을 가른다(사용자 지시 2026-12-01):
+      · 보호정지 · 안전보호정지(safety_mode 3 · 5 · 12 · 13)이고 팔이 켜져 있다 → unlockProtectiveStop
+        (에러만 푼다 — safety -r 은 켜져 있던 팔도 끈다)
+      · 팔 전원이 꺼진 오류(위반 8 · 고장 9, 또는 전원 꺼짐에 정상이 아닌 안전 모드) → safety -r
+      · 그다음 POWER_OFF → 전원 ON(robotControl -on), IDLE → 브레이크 해제, RUNNING · 정상 모드면 끝
+      · 처음과 끝에 closeSafetyDialog — 펜던트에 떠 있는 알람 창을 닫는다
+    위 명령은 로컬 제어 모드에서 막힌다(대시보드 표 1-3) — 원격 모드(레지스터 71 = 2)부터 맞춘다. 수동 모드 ·
+    비상정지 눌림 · 복구 모드(4) · 안전 설정 확인(로봇 모드 1)은 손으로 해야 해서 알리고 기다린다.
+    상태가 안 바뀌면 같은 명령을 RETRY_S 마다 다시 보내고, LIMIT_S 가 지나면 실패로 끝낸다.
+    """
+
+    RETRY_S = 10.0
+    LIMIT_S = 180.0
+
+    activity = pyqtSignal(str)
+    #: (RUNNING · 정상까지 됐는가, 까닭)
+    finished = pyqtSignal(bool, str)
+
+    def __init__(self, send: Callable[[str], object], parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._send = send
+        self._active = False
+        self._connected = False
+        self._mode: int | None = None
+        self._safety: int | None = None
+        self._safety_stop = False
+        self._estop = False
+        self._control: int | None = None
+        self._operation: int | None = None
+        self._sent: dict[str, float] = {}
+        self._started = 0.0
+        self._said = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._step)
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    # ---- 상태 (RosStatusClient 시그널) ------------------------------------
+    def on_connected(self, connected: bool) -> None:
+        self._connected = bool(connected)
+        if not connected:
+            self._mode = None
+        self._step()
+
+    def on_mode(self, code: int, _name: str = "") -> None:
+        self._mode = int(code)
+        self._step()
+
+    def on_safety_mode(self, code: int) -> None:
+        self._safety = None if int(code) < 0 else int(code)
+        self._step()
+
+    def on_safety_stop(self, stopped: bool) -> None:
+        self._safety_stop = bool(stopped)
+
+    def on_estop(self, pressed: bool) -> None:
+        self._estop = bool(pressed)
+
+    def on_control_method(self, code: int, _name: str = "") -> None:
+        self._control = int(code)
+
+    def on_operation_mode(self, code: int, _name: str = "") -> None:
+        self._operation = int(code)
+
+    def on_command_result(self, name: str, ok: bool, message: str) -> None:
+        if self._active and not ok and name in self.COMMAND_NAMES:
+            self._say(f"로봇 리셋 — {self.COMMAND_NAMES[name]} 거절: {message} (다시 보냅니다)")
+
+    COMMAND_NAMES = {"close_safety_dialog": "알람 창 닫기(closeSafetyDialog)",
+                     "unlock_protective_stop": "보호정지 해제(unlockProtectiveStop)",
+                     "safety_reset": "안전 리셋(safety -r)", "power_on": "전원 ON",
+                     "brake_release": "브레이크 해제", "remote_control_on": "원격 모드 켜기"}
+
+    # ---- 시작 · 끝 -------------------------------------------------------
+    def healthy(self) -> bool:
+        """RUNNING 이고 안전 모드가 정상이다(safety_mode 를 모르면 안전정지 표시로 본다)."""
+        if self._mode != MODE_RUNNING or self._estop:
+            return False
+        if self._safety is None:
+            return not self._safety_stop
+        return self._safety in SAFETY_NORMAL_MODES
+
+    def start(self) -> bool:
+        """리셋 — 알람 창을 닫고, 정상이 아니면 되살리기 시작. 되살리는 중이면 True."""
+        if self._active:
+            return True
+        if not self._connected:
+            self.activity.emit("로봇 리셋 — 로봇과 연결이 없어 로봇 알람은 풀지 못했습니다.")
+            return False
+        self._send("close_safety_dialog")
+        if self.healthy():
+            return False
+        self._active = True
+        self._started = time.monotonic()
+        self._sent = {"close_safety_dialog": self._started}
+        self._said = ""
+        self.activity.emit("로봇 리셋 — 로봇 알람을 풀고 RUNNING(정상)까지 되살립니다.")
+        self._timer.start()
+        self._step()
+        return True
+
+    def cancel(self, why: str = "") -> None:
+        if self._active:
+            self._end(False, why or "멈춤")
+
+    def _end(self, ok: bool, why: str) -> None:
+        self._active = False
+        self._timer.stop()
+        if ok:
+            self._send("close_safety_dialog")
+            self.activity.emit("로봇 리셋 완료 — RUNNING · 정상 모드입니다.")
+        else:
+            self.activity.emit(f"로봇 리셋 실패 — {why}")
+        self.finished.emit(ok, why)
+
+    # ---- 한 걸음 -----------------------------------------------------------
+    def _say(self, text: str) -> None:
+        if text != self._said:
+            self._said = text
+            self.activity.emit(text)
+
+    def _send_once(self, name: str, text: str) -> None:
+        now = time.monotonic()
+        if now - self._sent.get(name, -1e9) < self.RETRY_S:
+            return
+        self._sent[name] = now
+        self._send(name)
+        self._say(f"로봇 리셋 — {text}")
+
+    def _step(self) -> None:
+        if not self._active:
+            return
+        if self.healthy():
+            self._end(True, "")
+            return
+        if time.monotonic() - self._started > self.LIMIT_S:
+            self._end(False, f"{int(self.LIMIT_S)}초 안에 RUNNING · 정상 모드가 되지 않았습니다 "
+                             f"(로봇 모드 {self._mode} · 안전 모드 {self._safety})")
+            return
+        if not self._connected:
+            self._say("로봇 리셋 — 로봇 연결을 기다립니다.")
+            return
+        safety, mode = self._safety, self._mode
+        if self._estop or safety in SAFETY_ESTOP_MODES:
+            self._say("로봇 리셋 — 비상정지가 눌려 있습니다. 비상정지 버튼을 풀면 이어서 합니다.")
+            return
+        if self._control != CONTROL_REMOTE:
+            self._send_once("remote_control_on", "원격 모드를 켭니다(알람 해제 명령은 원격 모드에서만 먹습니다).")
+            return
+        if self._operation == OPERATION_MANUAL:
+            self._say("로봇 리셋 — 로봇이 수동 모드입니다. 펜던트에서 자동 모드로 바꾸면 이어서 합니다.")
+            return
+        powered = mode in (MODE_POWER_ON, MODE_IDLE, MODE_RUNNING)
+        if safety in SAFETY_POWER_FAULT_MODES or (
+                mode == MODE_POWER_OFF and safety is not None and safety not in SAFETY_NORMAL_MODES):
+            # 팔 전원이 꺼진 오류 — 안전 시스템을 다시 띄운다(켜져 있던 팔도 꺼진다).
+            self._send_once("safety_reset", f"팔 전원이 꺼진 오류(안전 모드 {safety}) — 안전 리셋(safety -r)을 보냅니다.")
+        elif safety in SAFETY_PROTECTIVE_MODES or (safety is None and self._safety_stop and powered):
+            # 팔은 켜진 채 — 에러만 푼다.
+            self._send_once("unlock_protective_stop", f"보호정지(안전 모드 {safety}) — 보호정지 해제를 보냅니다.")
+        elif safety == SAFETY_RECOVERY:
+            self._say("로봇 리셋 — 관절이 한계를 벗어난 복구 모드입니다. 펜던트에서 관절을 한계 안으로 옮기세요.")
+        elif mode == MODE_CONFIRM_SAFETY:
+            self._say("로봇 리셋 — 안전 설정 확인이 필요합니다. 펜던트에서 확인하면 이어서 합니다.")
+        elif mode == MODE_POWER_OFF:
+            self._send_once("power_on", "팔 전원을 켭니다(전원 ON).")
+        elif mode == MODE_IDLE:
+            self._send_once("brake_release", "브레이크를 풉니다(브레이크 해제).")
+        else:
+            self._say(f"로봇 리셋 — 기다립니다(로봇 모드 {mode} · 안전 모드 {safety}).")
