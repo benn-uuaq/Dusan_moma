@@ -45,3 +45,17 @@ def test_drive_speed_never_drops_below_the_agv_minimum(qtbot) -> None:
     amr.speed_mps = 0.0
     assert amr.effective_speed_mps == 0.0
     window.close()
+
+
+def test_estimate_timings_follow_the_speed_and_vehicle(qtbot) -> None:
+    """if-0.14 예상 시간 값 — 줄 바꿈 · 준비 시간은 속도 비율로 늘고, 이동 속도는 모재 x 기준(궤적 배율로 나눔)."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    window._vehicle_amr.speed_mps = 0.1
+    window._apply_global_speed(100)
+    window._speed_scale_percent = 50
+    out = window._estimate_timings()
+    assert out["line_shift_ms"] == 2 * window.LINE_SHIFT_MS_AT_FULL_SPEED
+    assert out["area_approach_ms"] == 2 * window.AREA_APPROACH_MS_AT_FULL_SPEED
+    assert out["travel_speed_mm_s"] == round(100.0 / window._travel_scale(), 1)
+    window.close()

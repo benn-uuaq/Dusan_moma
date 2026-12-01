@@ -1,14 +1,15 @@
 """팔 받침대(레지스터 360) — 홈 명령은 받침대 길에서 되돌리기 태스크로 간다 (2026-11-26).
 
-받침대 위(④)나 그 길(① 회전 · ② 들기 · ③ 뻗기)에서 스캔 대기 위치를 거치는 홈 이동을 하면 받침대를
+받침대 위(③)나 그 길(① 뻗기 · ② 들기)에서 스캔 대기 위치를 거치는 홈 이동을 하면 받침대를
 끌고 간다. 그래서 받침대 태스크를 거꾸로 돌리는 dusan_v6_unpark.task 를 불러와 튼다.
+회전 자세(Park_turn_joint)는 펜던트에 저장만 해 두고 쓰지 않는다(2026-12-01).
 """
 
 from test_home_watch import FakeParam, FakePrimary, FakeResponse
 from test_pose_publishing import make_node
 
 HOME = [0.1, -1.2, 1.5, -0.3, 1.57, 0.0]
-TURN = [-1.47, -1.2, 1.5, -0.3, 1.57, 0.0]
+TURN = [-1.47, -1.2, 1.5, -0.3, 1.57, 0.0]          # 펜던트에 남은 회전 자세 — 쓰지 않는다
 LIFT = [-1.47, -1.4, 1.3, -0.3, 1.57, 0.0]
 REACH = [-1.47, -1.0, 1.0, -0.5, 1.57, 0.0]
 REST = [-1.47, -0.9, 1.1, -0.6, 1.57, 0.0]
@@ -196,6 +197,14 @@ def test_rest_from_the_wall_or_while_a_task_runs_is_refused():
 
 
 def test_rest_continues_from_a_park_pose():
-    node = _rest_node(TURN, arm_park=1)
+    node = _rest_node(REACH, arm_park=1)
     res = node.cb_move_rest(None, FakeResponse())
     assert res.success and f"task -p {PARK}" in node.robot_dash.sent
+
+
+def test_the_unused_turn_pose_is_not_the_park_path():
+    """펜던트에 Park_turn_joint 가 남아 있어도 받침대 길로 보지 않는다 — 홈은 대기 위치 길로 간다."""
+    node = _node(TURN, arm_park=4)
+    res = node.cb_move_home(None, FakeResponse())
+    assert res.success and node.UNPARK_MARK not in res.message
+    assert f"task -p {UNPARK}" not in node.robot_dash.sent

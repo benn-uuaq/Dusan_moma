@@ -1,7 +1,7 @@
 """곡판(curved_plate) 모재 — if-0.13 geometry · 2026-11-18 결정.
 
-  · 곡판 calibrate = 차량이 한 바퀴 돌지 않고 **판 가운데** QR 마커에 정렬만 한다(MeasureLap ALIGN).
-  · 스캔 때 차량은 움직이지 않는다 — 리프트 · 로봇만. 구역은 판 가운데 기준(erut_session).
+  · 곡판 calibrate = 원통과 같이 영점(x 0)에 붙인 QR 마커에 정렬만 한다(MeasureLap ALIGN, 2026-11-30 Q-55).
+  · 스캔 때 차량이 구역 가로 가운데로 옮겨 간다 — 넓은 곡판도 여러 구역으로 찍는다(예전: 판 가운데 QR · 차량 고정).
   · x 는 판 왼쪽 끝 0 ~ 판 가로, 감기지 않는다. 로봇은 원통과 같은 곡률(geometry.diameter)로 훑는다.
 """
 
@@ -57,9 +57,9 @@ def test_plate_x_is_not_wrapped_for_the_vehicle(qtbot) -> None:
     wrapped = window._vehicle_x(3300) / window._travel_scale()
     assert wrapped == pytest.approx(3300 - 3141.59, abs=1)
     window._set_target_geometry(dict(PLATE))
-    # 차량 위치 0 = 판 가운데 QR(x 500) — 감기지 않는다.
-    assert window._vehicle_x(900) / window._travel_scale() == pytest.approx(400)
-    assert window._vehicle_x(500) == pytest.approx(0)
+    # 차량 위치 0 = 영점(x 0)의 QR — 곡판도 원통처럼(2026-11-30 Q-55). 감기지 않는다.
+    assert window._vehicle_x(900) / window._travel_scale() == pytest.approx(900)
+    assert window._vehicle_x(0) == pytest.approx(0)
     assert window._target_length_mm() == pytest.approx(1000)
     window.close()
 
@@ -150,8 +150,8 @@ def test_plate_calibration_aligns_with_the_simulator(qtbot, tmp_path, monkeypatc
         window.close()
 
 
-def test_plate_scan_does_not_drive_the_vehicle(qtbot) -> None:
-    """곡판 구역 — 차량은 QR 에 정렬한 자리 그대로, 리프트 · 로봇만 움직인다(2026-11-18)."""
+def test_plate_scan_drives_to_the_zone_center(qtbot) -> None:
+    """곡판도 QR 은 영점(x 0) — 차량을 구역 가로 가운데로 옮겨 훑는다(2026-11-30 Q-55, 넓은 판은 여러 구역)."""
     window = _window(qtbot)
     window.erut.publish_event = lambda *a, **k: True
     window._start_robot_scan = lambda: None
@@ -165,12 +165,13 @@ def test_plate_scan_does_not_drive_the_vehicle(qtbot) -> None:
     moves: list[float] = []
     original = window.amr.move_to
     window.amr.move_to = lambda target, *a, **k: moves.append(float(target)) or original(target, *a, **k)
+    responses = []
+    window.erut.publish_response = lambda *a, **k: responses.append((a, k)) or True
     window.erut_session.handle_request("start", {
         "req_id": "s1", "job_id": "jb-plate", "surface": "outer", "geometry": dict(PLATE),
-        # 판 가운데(500) 기준 600 mm — 지름 3000 에서 팔이 한 번에 훑는 가로(약 700) 안
-        "area": {"start": {"x": 200, "y": 0}, "end": {"x": 800, "y": 200}},
+        # 판 가운데가 아닌 구역도 받는다 — 가운데 x 450
+        "area": {"start": {"x": 200, "y": 0}, "end": {"x": 700, "y": 200}},
         "scan": {"pitch_left": 20, "pitch_right": 20, "overlap": 0, "speed_pct": 50}})
     qtbot.waitUntil(lambda: bool(moves), timeout=5000)
-    assert all(m == pytest.approx(0.0) for m in moves), moves
-    assert window.outrigger.position == 0 or window.outrigger.target != 0, "주행이 없으니 아웃트리거도 풀지 않는다"
+    assert moves[-1] == pytest.approx(450 * window._travel_scale())
     window.close()

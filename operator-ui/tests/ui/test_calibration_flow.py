@@ -68,8 +68,8 @@ def test_calibration_aligns_at_the_qr_and_fixes_the_outriggers(qtbot):
     name, action, payload = events[-1]
     assert (name, action) == ("complete", "calibrate")
     assert payload["origin"] == {"x": 0, "y": 0}
-    # 잰 둘레가 없다(한 바퀴는 작업자가 돈다) — π × 지름을 싣는다.
-    assert abs(payload["total_length_mm"] - math.pi * 1690) <= 1
+    # 잰 둘레가 없다(한 바퀴는 작업자가 돈다) — 싣지 않는다(if-0.14 Q-57).
+    assert "total_length_mm" not in payload
     assert payload["calibration_error_mm"] == 0
     # 모재 지름의 절반이 벽 반지름으로 내려간다(로봇이 start 에서 쓴다).
     assert sent and sent[0][4] == 845.0
@@ -141,7 +141,7 @@ def test_pause_during_the_hold_finishes_fixing_and_resume_completes(qtbot):
     qtbot.wait(300)
     completes = [e for e in events if e[1] == "calibrate"]
     assert len(completes) == 1 and completes[0][0] == "complete"
-    assert abs(completes[0][2]["total_length_mm"] - math.pi * 1000) <= 1
+    assert "total_length_mm" not in completes[0][2], "잰 둘레가 없으면 싣지 않는다(if-0.14 Q-57)"
     assert window.outrigger.position == 1, "재개해도 고정을 풀지 않는다(FINISH 를 다시 보내지 않는다)"
     window.close()
 

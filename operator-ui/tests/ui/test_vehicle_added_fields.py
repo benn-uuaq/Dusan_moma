@@ -5,7 +5,6 @@
   MeasureLap.srv(캘리브레이션 한 바퀴) · <ns>/start_request(차량 「작업 시작」 버튼)
 """
 
-import math
 import threading
 import time
 
@@ -185,8 +184,8 @@ def test_calibration_aligns_at_the_qr_then_holds_with_the_simulator(qtbot, tmp_p
         name, action, code, payload = [e for e in events if e[1] == "calibrate"][-1]
         assert code == 200, payload
         assert modes == ["ALIGN"], "LAP 은 쓰지 않는다 — 한 바퀴는 작업자가 돈다"
-        # 잰 둘레가 없으니 π × 바깥 지름.
-        assert payload["total_length_mm"] == pytest.approx(math.pi * 300, abs=2)
+        # 잰 둘레가 없으니 싣지 않는다(계산값은 ERUT 대조를 무력하게 한다 — if-0.14 Q-57).
+        assert "total_length_mm" not in payload
         assert sim.lap_origin_ok is True and sim.odometer == pytest.approx(0.0)
         qtbot.waitUntil(lambda: sim.state == "HOLD" and sim.hold == "SET", timeout=3000)
         assert window.amr.position == pytest.approx(0.0), "QR 자리가 원점"

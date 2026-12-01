@@ -8,8 +8,8 @@
               — RCS 는 20초 넘게 조용하면 브릿지가 없는 것으로 보고 하던 일을 멈춘다(끄고 시험할 수 있다).
   모재        원통(cylinder) · 곡판(curved_plate) — 지름 · 높이 · (곡판) 가로 → geometry
   격자        시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 area{start, end} · scan.overlap
-              순서는 열 우선, 아래에서 위로(A-01 → A-02 → B-01 …). 곡판은 차량이 판 가운데 QR 앞에서
-              움직이지 않으므로 열 1 개 · 판 가운데 기준으로만 만든다(RCS 규칙).
+              순서는 열 우선, 아래에서 위로(A-01 → A-02 → B-01 …). 곡판도 원통처럼 QR 이 영점(x 0)이고
+              차량이 구역 가운데로 옮겨 가므로 열을 나눠 만든다(2026-11-30 ERUT Q-55 답).
   스캔        좌 · 우 끝 이동높이(pitch_left · pitch_right, if-0.12), 속도 %(speed_pct · speed_mm_s),
               홀더 채널 수(holder.channel_count, 비우면 안 실음), Job ID(구역마다 끝 숫자 + 1)
 
@@ -125,19 +125,16 @@ class Plan:
     def sections(self) -> list[Section]:
         """열 우선, 아래에서 위로. 이웃 구역과 겹침만큼 당겨 잡는다(ERUT 화면의 타일 배치).
 
-        곡판은 차량이 판 가운데 QR 앞에서 움직이지 않는다 — 구역 가운데가 판 가운데여야 해서 열은 1 개,
-        x 는 (판 가로 − 구역 가로) / 2 부터다(시작 x · 열 수는 쓰지 않는다).
+        곡판도 원통처럼 시작 x 부터 열을 나눈다 — QR 이 영점(x 0)이고 차량이 구역 가운데로 옮겨 간다
+        (2026-11-30 ERUT Q-55 답). 예전에는 판 가운데 QR 앞에서 차량이 안 움직여 열이 1 개였다.
         """
-        columns = 1 if self.plate else max(1, int(self.columns))
+        columns = max(1, int(self.columns))
         rows = max(1, int(self.rows))
         step_x, step_y = self.cell_w - self.overlap, self.cell_h - self.overlap
         out = []
         for column in range(columns):
             for row in range(rows):
-                if self.plate:
-                    x0 = (self.width - self.cell_w) / 2.0
-                else:
-                    x0 = self.start_x + column * step_x
+                x0 = self.start_x + column * step_x
                 y0 = self.start_y + row * step_y
                 out.append(Section(len(out), column, row, x0, y0, x0 + self.cell_w, y0 + self.cell_h))
         return out
@@ -629,16 +626,15 @@ class ErutSimApp:
                 c.create_text((a + d) / 2, (b + e) / 2, text=s.label, fill="#223",
                               font=("TkDefaultFont", 9 if d - a >= 60 else 7))
         if plan.plate:
-            mid, _ = xy(width / 2.0, 0)
-            c.create_line(mid, y0 + 4, mid, y1 - 4, fill="#999", dash=(3, 3))
-            c.create_text(mid, y0 + 12, text="판 가운데 · QR", fill="#777")
+            qr, _ = xy(0.0, 0)
+            c.create_text(qr + 18, y0 + 12, text="QR (x 0)", fill="#777")
         if current is not None:
             done = "  (끝남)" if plan.job_id(current.index) in self.done_jobs else ""
             self.section_text.set(
                 f"구역 {current.index + 1}/{len(sections)} · {current.label} · job {plan.job_id(current.index)} · "
                 f"x {current.x0:,.0f}~{current.x1:,.0f} · y {current.y0:,.0f}~{current.y1:,.0f} mm{done}")
         problems = plan.problems()
-        notes = [("곡판: 열 1 개 · 판 가운데 기준으로 만듭니다(시작 x · 열은 쓰지 않음)" if plan.plate else "")]
+        notes = [("곡판: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.plate else "")]
         self.problem_text.set("\n".join([n for n in notes if n] + [f"⚠ {p}" for p in problems]))
 
     def _click_canvas(self, event) -> None:  # noqa: ANN001

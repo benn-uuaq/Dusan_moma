@@ -7,11 +7,11 @@ QUAD_STEER_AGV_CONTROLLER:
     plc_slow_period: 0.1
     plc_life_timeout: 3.0
     manual_timeout: 0.4
-    max_lift_height: 4.5
+    max_lift_height: 5.0
     turn_sign: 1  # 원 중심은 차체 왼쪽(+Y)의 레이저 가이드 센서 방향
     jerk_ratio: 1.0
     body_offset: 0.6
     align_x_tolerance: 0.005  # 곡판 중앙 허용 오차 (m)
     align_max_speed: 0.05  # 정렬 속도 상한 (m/s)
     align_marker_timeout: 1.0  # 촬영 시각 기준 (s)
-    align_timeout: 30.0  # 가이드 대기를 포함한 정렬 시간 (s)
+    align_timeout: 120.0  # 가이드 대기를 포함한 정렬 시간 (s)

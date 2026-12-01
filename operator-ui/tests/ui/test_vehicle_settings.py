@@ -5,7 +5,6 @@
 구역이 「로봇 세로 작업 범위」(1600) 안이면 리프트를 올리지 않고 팔을 든다(358).
 """
 
-import math
 
 import pytest
 from PyQt6.QtWidgets import QPushButton
@@ -187,7 +186,7 @@ def test_calibration_does_not_drive_a_lap_and_reports_the_surface(qtbot) -> None
     assert targets == []
     name, action, payload = events[-1]
     assert (name, action) == ("complete", "calibrate")
-    assert abs(payload["total_length_mm"] - math.pi * 1300) <= 1
+    assert "total_length_mm" not in payload, "잰 둘레가 없으면 싣지 않는다(if-0.14 Q-57)"
     window.close()
 
 

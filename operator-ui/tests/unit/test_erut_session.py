@@ -790,7 +790,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.13"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.14"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1342,7 +1342,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.13"
+    assert infos[-1]["interface_version"] == "0.14"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -1834,38 +1834,28 @@ def test_outside_the_material_is_400_before_the_origin_check(session):
     assert _error(client) == (409, "E6104")
 
 
-def test_plate_area_must_stay_on_the_plate(session):
-    """곡판 x 는 0 ~ width, 감기지 않는다 — 넘으면 400 E6001."""
+def test_plate_area_off_the_plate_is_only_noticed(session):
+    """곡판 x 는 0 ~ width, 감기지 않는다. 판 밖으로 나간 구역도 ERUT 계획대로 받고 알리기만 한다(2026-11-26)."""
     s, client, _seq = session
     s._calibrated_geometry = dict(PLATE)
     s.area_diameter = lambda: 3000.0
+    notes = []
+    s.activity.connect(notes.append)
     off = {"start": {"x": 800, "y": 0}, "end": {"x": 1100, "y": 400}}
     _prepare(s, req_id="p1", area=off, **PLATE)
-    assert _error(client) == (400, "E6001")
-    centered = {"start": {"x": 250, "y": 0}, "end": {"x": 750, "y": 400}}
-    _prepare(s, req_id="p2", job_id="jb2", area=centered, **PLATE)
     assert client.res[-1]["status_code"] == 202
-    # geometry 없이 와도 원점을 잡을 때의 판 가로로 본다.
-    _prepare(s, req_id="p3", job_id="jb3", area=off)
-    assert _error(client) == (400, "E6001")
+    assert any("모재 밖" in n for n in notes)
 
 
-def test_plate_area_must_be_centred_on_the_plate(session):
-    """2026-11-18 — 3S 차량은 판 가운데 QR 에 정렬한 뒤 스캔 때 움직이지 않는다. 판 안이어도
-    가운데가 다른 구역은 400 E6001(요청 자체 검사라 원점 판정보다 먼저)."""
+def test_plate_zones_need_not_be_centred(session):
+    """2026-11-30 Q-55 — 곡판도 QR 이 영점(x 0)이고 차량이 구역 가운데로 옮겨 간다. 판 가운데가 아닌 구역도 받는다."""
     s, client, _seq = session
     s._calibrated_geometry = dict(PLATE)
     s.area_diameter = lambda: 3000.0
-    edge = {"start": {"x": 750, "y": 0}, "end": {"x": 1000, "y": 400}}
-    _prepare(s, req_id="p1", area=edge, **PLATE)
-    assert _error(client) == (400, "E6001")
-    assert "판 가운데" in client.res[-1]["error"]["detail"]
-    whole = {"start": {"x": 0, "y": 0}, "end": {"x": 1000, "y": 400}}
-    _prepare(s, req_id="p2", job_id="jb2", area=whole, **PLATE)
-    assert client.res[-1]["status_code"] == 202
-    odd = {"start": {"x": 0, "y": 0}, "end": {"x": 999, "y": 400}}       # 가운데 0.5 mm 어긋남 — 받는다
-    _prepare(s, req_id="p3", job_id="jb3", area=odd, **PLATE)
-    assert client.res[-1]["status_code"] == 202
+    for i, area in enumerate(({"start": {"x": 0, "y": 0}, "end": {"x": 500, "y": 400}},
+                              {"start": {"x": 500, "y": 0}, "end": {"x": 700, "y": 400}})):
+        _prepare(s, req_id=f"p{i}", job_id=f"jb{i}", area=area, **PLATE)
+        assert client.res[-1]["status_code"] == 202
 
 
 def test_changing_the_shape_needs_a_new_origin(session):
@@ -1894,3 +1884,15 @@ def test_start_reports_the_geometry_to_the_rcs(session):
     s.area_diameter = lambda: 3000.0
     _start(s, req_id="s1", area={"start": {"x": 350, "y": 0}, "end": {"x": 650, "y": 400}}, **PLATE)
     assert reported == [{"shape": "curved_plate", "diameter": 3000.0, "height": 2000.0, "width": 1000.0}]
+
+
+def test_info_carries_the_if_0_14_estimate_timings(session):
+    """if-0.14 — evt/info timings 에 예상 시간 계산값 3개(노트북 어림용 대표값)를 싣는다. 판 번호는 0.14."""
+    s, client, _seq = session
+    s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
+    content = s._info_content()
+    assert content["interface_version"] == "0.14"
+    timings = content["timings"]
+    assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
+    s.estimate_timings = lambda: {}
+    assert "line_shift_ms" not in s._info_content()["timings"]

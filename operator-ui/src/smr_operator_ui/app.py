@@ -854,6 +854,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.max_area_width = self._max_area_width
         self.erut_session.max_area_height = lambda: float(MAX_AREA_HEIGHT_MM)
         self.erut_session.home_within_ms = self._home_within_ms
+        self.erut_session.estimate_timings = self._estimate_timings
         self.erut_session.calibrate_within_ms = (
             lambda: int(self.screens["vehicle"].calibration_time_s() * 1000))
         # 차량 배터리 · 충전 — 차량이 알려 줄 때만 ERUT 에 싣는다(2026-11-17).
@@ -1207,14 +1208,9 @@ class OperatorWindow(QMainWindow):
         plan = self.sequencer.plan
         pitch = plan.column_pitch if plan is not None else 0.0
         if plan is not None and plan is getattr(self, "_erut_layout_plan", None):
-            if self.main_screen.orbit_view.target_shape()[0] == SHAPE_PLATE:
-                # 곡판: 차량은 캘리브레이션 때 판 가운데 QR 에 정렬한 자리에 그대로 선다 —
-                # 구역은 판 가운데 기준이라(erut_session) 리프트 · 로봇만 움직인다(2026-11-18).
-                distance = self.amr.position
-            else:
-                # ERUT 구역: 로봇 중심이 구역 가운데에 오게 선다 — 로봇이 거기서 좌우로
-                # 가로/2 씩 훑어 start.x ~ end.x 를 덮는다(0~150 구역이면 차량 75).
-                distance = self._vehicle_x(plan.section_center_x)
+            # ERUT 구역(원통 · 곡판 같음, 2026-11-30): 로봇 중심이 구역 가운데에 오게 선다 — 로봇이 거기서
+            # 좌우로 가로/2 씩 훑어 start.x ~ end.x 를 덮는다(0~150 구역이면 차량 75). 곡판도 QR 이 영점이다.
+            distance = self._vehicle_x(plan.section_center_x)
         else:
             # RCS 격자: 1구역(지금 자리 0)에서 열 간격(가로 - 겹침)씩 간다.
             distance = max(0, int(column) - 1) * pitch
@@ -1241,9 +1237,9 @@ class OperatorWindow(QMainWindow):
         x = float(surface_x)
         shape, width_m = self.main_screen.orbit_view.target_shape()
         if shape == SHAPE_PLATE:
-            # 곡판은 이음매가 없고, 차량이 정렬하는 QR 이 판 가운데(x = 판 가로/2)다 — 차량 위치
-            # 0 이 판 가운데다(2026-11-18). 스캔 때는 차량을 움직이지 않는다(_move_amr_to_column).
-            x -= width_m * 500.0
+            # 곡판은 이음매가 없어 감지 않는다. QR 은 원통처럼 영점(x 0 = 판 왼쪽 끝)에 붙인다 — 차량 위치 0 이
+            # 판의 x 0 이다(2026-11-30, ERUT Q-55 답). 넓은 곡판은 차량을 옮겨 가며 구역 가운데에서 훑는다.
+            pass
         else:
             circumference = math.pi * self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
             if circumference > 0:
@@ -3684,6 +3680,29 @@ class OperatorWindow(QMainWindow):
     #: 속도 비율 100 % 에서 펴진 자세 → home 이 가장 오래 걸릴 때 [ms].
     #: 시험 기록 최대 약 17초(2026-10-02·06)에 여유를 둔 값.
     HOME_WITHIN_MS_AT_FULL_SPEED = 20_000
+    #: 예상 검사 시간 계산값(if-0.14 evt/info timings, 노트북 어림용 대표값 — 실측 전 대략값, 2026-11-30).
+    #: 속도 100 % 기준이며 속도 비율로 늘린다.
+    #:   줄 바꿈 한 번: 줄 끝에서 서고(TPAC 신호 대기 0.25 s × 2) 다음 줄 높이로 올라 다시 출발 · 바닥 근처는 물러섰다 붙음
+    LINE_SHIFT_MS_AT_FULL_SPEED = 2_000
+    #:   구역 시작 전 준비: 거치 풀기 · 아웃트리거 고정 · 리프트 · 대기 위치 → 시작 자세 · 3점 측정 · 원점 · 적심
+    AREA_APPROACH_MS_AT_FULL_SPEED = 90_000
+
+    def _estimate_timings(self) -> dict:
+        """evt/info 의 line_shift_ms · travel_speed_mm_s · area_approach_ms (if-0.14, 대표값).
+
+        travel_speed_mm_s 는 모재 x(바깥면) 기준 — 차량은 모재에서 떨어진 바깥 궤적을 돌아 같은 시간에 모재
+        위로는 1 / 궤적 배율(_travel_scale)만큼만 간다. 정렬 동작 때문에 실제로는 거의 늘 더 걸린다(최소값).
+        """
+        percent = int(getattr(self, "_speed_scale_percent", 0) or 100)
+        percent = max(SPEED_MIN, min(SPEED_MAX, percent))
+        factor = 100.0 / percent
+        out = {"line_shift_ms": int(self.LINE_SHIFT_MS_AT_FULL_SPEED * factor),
+               "area_approach_ms": int(self.AREA_APPROACH_MS_AT_FULL_SPEED * factor)}
+        amr = getattr(self, "_vehicle_amr", None)
+        if amr is not None and amr.effective_speed_mps > 0:
+            scale = self._travel_scale()
+            out["travel_speed_mm_s"] = round(amr.effective_speed_mps * 1000.0 / (scale if scale > 0 else 1.0), 1)
+        return out
 
     def _home_within_ms(self) -> int:
         """지금 속도 비율에서 home 으로 접는 데 가장 오래 걸리는 시간 [ms].
@@ -4426,7 +4445,8 @@ class OperatorWindow(QMainWindow):
 
         그 자리(QR)가 원점이라 차량 위치를 0 으로 맞춘다. 아웃트리거가 이미 고정돼 있으면(차량이 정렬 끝에
         스스로 HOLD 했으면) 바로 끝낸다. 실제 차량은 거리 0 작업 → HOLD 로 고정한다(VehicleOutriggerAdapter).
-        원통의 total_length_mm 는 잰 값이 없으니 π × 바깥 지름, 곡판은 싣지 않는다.
+        total_length_mm 는 싣지 않는다 — 한 바퀴는 작업자가 수동으로 돌아 잰 값이 없다. 계산값(π × 지름)을 실으면
+        ERUT 브릿지의 모재 크기 대조가 늘 맞아 지름을 잘못 등록해도 못 잡는다(if-0.14 Q-57, 2026-11-30).
         고정 중 일시정지되면 고정은 마저 하고(안전 쪽) 결과는 재개 때 낸다(_resume_calibration_lap).
         """
         lap["securing"] = True
@@ -4451,7 +4471,7 @@ class OperatorWindow(QMainWindow):
     def _complete_secured_calibration(self, lap: dict) -> None:
         self._calibration_lap = None
         self._finish_calibration(True, f"{lap.get('detail', 'QR 정렬')} · 아웃트리거 고정", 0.0,
-                                 total_length_mm=lap.get("circumference_mm") or 0.0)
+                                 total_length_mm=None)
 
     def _fail_measured_lap(self, reason: str) -> None:
         self._lap_timer().stop()

@@ -53,12 +53,12 @@ def test_cylinder_grid_goes_column_first_bottom_up_with_overlap():
     assert plan.problems() == []
 
 
-def test_plate_sections_are_one_column_centred_on_the_plate():
-    """곡판은 차량이 판 가운데 QR 앞에서 움직이지 않는다 — 열 1 개, 구역 가운데 = 판 가운데."""
-    plan = sim.Plan(shape="curved_plate", width=1500, columns=3, start_x=999)
+def test_plate_sections_start_at_the_qr_zero_like_a_cylinder():
+    """2026-11-30 Q-55 — 곡판도 QR 이 영점(x 0), 차량이 구역 가운데로 옮겨 간다. 열은 시작 x 부터 나눈다."""
+    plan = sim.Plan(shape="curved_plate", width=1500, columns=3, start_x=0)
     sections = plan.sections()
-    assert len(sections) == 2 and {s.column for s in sections} == {0}
-    assert all((s.x0 + s.x1) / 2 == 750 for s in sections)
+    assert {s.column for s in sections} == {0, 1, 2}
+    assert sections[0].x0 == 0
     assert plan.geometry() == {"shape": "curved_plate", "diameter": 2500, "height": 6000, "width": 1500}
 
 

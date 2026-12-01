@@ -1014,8 +1014,9 @@ class RobotControlNode(Node):
     # ---- 팔 받침대 (레지스터 360, 2026-11-26) -------------------------------------------
     #: 받침대 태스크가 360 에 쓰는 값 — dus6_park.script 머리말과 같다.
     ARM_PARKING, ARM_PARKED, ARM_UNPARKING, ARM_READY, ARM_UNTAUGHT = 1, 2, 3, 4, 9
-    #: 받침대 길의 네 자세(펜던트 전역 변수, 관절 rad) — ① 회전 ② 들기 ③ 뻗기 ④ 받침대 위.
-    PARK_VARIABLES = ("Park_turn_joint", "Park_lift_joint", "Park_reach_joint", "Park_rest_joint")
+    #: 받침대 길의 세 자세(펜던트 전역 변수, 관절 rad) — ① 뻗기 ② 들기(받침대 쪽으로 돌며) ③ 받침대 위.
+    #: 회전 자세 Park_turn_joint 는 펜던트에 남아 있어도 쓰지 않는다(2026-12-01 — 홈과 같은 값이다).
+    PARK_VARIABLES = ("Park_reach_joint", "Park_lift_joint", "Park_rest_joint")
 
     def _settle_arm_park(self):
         """홈에 있으면(태스크가 안 돌 때) 받침대 상태를 4(ready)로 맞춘다.
@@ -1031,7 +1032,7 @@ class RobotControlNode(Node):
             self._last_codes['arm_park'] = self.ARM_READY
 
     def _near_park_pose(self):
-        """지금 관절값이 받침대 길의 네 자세 중 하나 안쪽인가(홈 근처 오차). 모르면 False.
+        """지금 관절값이 받침대 길의 세 자세 중 하나 안쪽인가(홈 근처 오차). 모르면 False.
 
         레지스터 360 은 전원을 내리면 0 이 된다 — 팔이 받침대 위에 있어도 그렇다. 그래서
         관절값으로도 본다. 펜던트에 변수가 없거나(태스크를 안 올림) 비어 있으면(전부 0) 안 본다.
@@ -1048,10 +1049,10 @@ class RobotControlNode(Node):
         return False
 
     def _on_park_path(self):
-        """팔이 받침대 길(① 회전 ~ ④ 받침대 위)에 있는가 — 홈 명령을 되돌리기 태스크로 보낼지.
+        """팔이 받침대 길(① 뻗기 ~ ③ 받침대 위)에 있는가 — 홈 명령을 되돌리기 태스크로 보낼지.
 
         홈이면 아니다. 360 이 1 · 2 · 3(올리는 중 · 받침대 위 · 되돌리는 중, 멈췄으면 그 사이)이거나
-        관절값이 네 자세 중 하나면 받침대 길이다. 9(위치 미저장)는 팔을 움직이지 않은 것이라 아니다.
+        관절값이 세 자세 중 하나면 받침대 길이다. 9(위치 미저장)는 팔을 움직이지 않은 것이라 아니다.
         """
         if self._at_home_now():
             return False
@@ -1236,7 +1237,7 @@ class RobotControlNode(Node):
             res.message = "[move_home] 로봇에 연결되어 있지 않습니다."
             return res
         # 팔이 받침대 길에 있으면 스캔 대기 위치를 거치는 길로 가면 안 된다 — 받침대를 끌고 간다.
-        # 받침대 태스크를 거꾸로 돌려(④ → ③ → ② → ① → 홈) 홈으로 간다(2026-11-26).
+        # 받침대 태스크를 거꾸로 돌려(③ 받침대 위 → ② 들기 → ① 뻗기 → 홈) 홈으로 간다(2026-11-26).
         if self._on_park_path():
             return self._start_unpark("move_home", res)
 

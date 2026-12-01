@@ -73,9 +73,8 @@ class Alignment:
             words[103] = 4
         elif observation is None:
             self.fail("ALIGN marker observation lost or stale")
-        # 주행 테스트 동안 ALIGN 전체 시간 제한을 해제한다. 테스트 후 아래 두 줄을 복원한다.
-        # elif now - self.started >= cfg["align_timeout"]:
-        #     self.fail("ALIGN timed out")
+        elif now - self.started >= cfg["align_timeout"]:
+            self.fail("ALIGN timed out")
         else:
             centered = abs(observation.error_x) <= cfg["align_x_tolerance"]
             stopped = f.state == 0 and all(abs(w.speed_mps) <= cfg["stop_speed_tolerance"] for w in f.wheels)
