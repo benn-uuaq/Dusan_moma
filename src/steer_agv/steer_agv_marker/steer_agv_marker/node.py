@@ -11,6 +11,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Image
+from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformException, TransformListener
 
 if __package__:
@@ -68,6 +69,7 @@ class MarkerLocalizer(Node):
         self.axes_pub = self.create_publisher(Image, cfg["axes_image_topic"], 1)
         self.pose_pub = self.create_publisher(PoseStamped, cfg["pose_topic"], 1)
         self.qr_pub = self.create_publisher(PointStamped, cfg["qr_topic"], 1)
+        self.camera_status_pub = self.create_publisher(Bool, "/vehicle/marker_camera/available", 1)
         self.camera = Camera(cfg["device"], cfg["baudrate"], self.size, self.get_clock(), self.get_logger())
         self.create_timer(1/20, self.tick)
         self.camera.thread.start()
@@ -85,6 +87,7 @@ class MarkerLocalizer(Node):
 
     def tick(self):
         """새 영상을 전달하고 유효한 마커 샘플 10개가 모이면 위치를 발행한다."""
+        self.camera_status_pub.publish(Bool(data=self.camera.available()))
         latest = self.camera.take()
         if latest is None:
             return

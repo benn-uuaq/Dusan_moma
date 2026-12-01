@@ -39,6 +39,7 @@ class Camera:
         self.stop = Event()
         self.lock = Lock()
         self.latest = None
+        self.last_frame_at = None
         self.thread = Thread(target=self.run, daemon=True, name="marker-camera")
 
     def frames(self):
@@ -76,7 +77,9 @@ class Camera:
                     if self.stop.is_set():
                         return
                     with self.lock:
-                        self.latest = (monotonic(), self.clock.now().to_msg(), frame)
+                        acquired = monotonic()
+                        self.latest = (acquired, self.clock.now().to_msg(), frame)
+                        self.last_frame_at = acquired
             except (OSError, ImportError, cv2.error) as exc:
                 with self.lock:
                     self.latest = None
@@ -88,6 +91,12 @@ class Camera:
         with self.lock:
             latest, self.latest = self.latest, None
         return latest
+
+    def available(self, timeout=1.0):
+        """최근에 실제 카메라 프레임을 받은 경우에만 정상으로 보고한다."""
+        with self.lock:
+            last_frame_at = self.last_frame_at
+        return last_frame_at is not None and monotonic() - last_frame_at < timeout
 
     def close(self):
         """캡처 스레드에 종료를 알리고 제한 시간 동안 정리를 기다린다."""

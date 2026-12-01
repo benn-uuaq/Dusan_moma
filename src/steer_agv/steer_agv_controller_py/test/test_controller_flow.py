@@ -324,6 +324,15 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
             (108, 150), (108, 200), (124, 1), (108, 100), (124, 1), (108, 100), (124, 1)]
         server.reject_reset = False
         assert call(RobotControl, "robot_control", reset=1).success
+        server.obstacle = 1
+        until(lambda: controller.sample().slow.obstacle_stop)
+        resets_before = server.writes.count((104, 1))
+        result = call(RobotControl, "robot_control", reset=1)
+        assert not result.success and "fault is still active" in result.message
+        assert server.writes.count((104, 1)) == resets_before + 1
+        server.obstacle = 0
+        until(lambda: not controller.sample().slow.obstacle_stop)
+        assert call(RobotControl, "robot_control", reset=1).success
         server.manual_outrig = True
         until(lambda: controller.sample().fast.outrig)
         assert call(SetMvLift, "lift_control", job_id="disconnect", set_height=0.3).success

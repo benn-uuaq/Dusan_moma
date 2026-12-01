@@ -29,12 +29,39 @@ class StatusPublisher:
         self.start = node.create_publisher(Empty, "/vehicle/start_request", 10)
         self.estop = node.create_publisher(Bool, "/vehicle/robot_estop", 10)
         self.tf = TransformBroadcaster(node)
-        self.points = deque(maxlen=1000)
+        self.points = deque()
         self.previous_ready = None
         self.generation = None
         self.last_path = 0.0
         self.marker_frame = None
         self.demo_lap_result = None
+
+    def clear_path(self, stamp):
+        """새 ALIGN 시작 시 기존 이동 경로를 RViz에서도 즉시 지운다."""
+        self.points.clear()
+        path = Path()
+        path.header.frame_id = "odom"
+        path.header.stamp = stamp
+        self.path.publish(path)
+
+    def rebase_path(self, old_pose, new_pose, stamp):
+        """ALIGN 후 좌표 원점이 바뀌어도 새 ALIGN 경로를 이어서 표시한다."""
+        delta = new_pose[2] - old_pose[2]
+        c, s = cos(delta), sin(delta)
+        half_sin, half_cos = sin(delta / 2), cos(delta / 2)
+        for point in self.points:
+            pose = point.pose
+            x = pose.position.x - old_pose[0]
+            y = pose.position.y - old_pose[1]
+            pose.position.x = new_pose[0] + c * x - s * y
+            pose.position.y = new_pose[1] + s * x + c * y
+            q = pose.orientation
+            q.z, q.w = half_sin * q.w + half_cos * q.z, half_cos * q.w - half_sin * q.z
+        path = Path()
+        path.header.frame_id = "odom"
+        path.header.stamp = stamp
+        path.poses = list(self.points)
+        self.path.publish(path)
 
     def publish_motion(self, sample, estimate, stamp, now):
         """새 PLC 휠 샘플에 대응하는 odom, TF, joint state와 경로를 발행한다."""
@@ -82,6 +109,9 @@ class StatusPublisher:
             point = PoseStamped(header=msg.header, pose=pose)
             if not self.points or self.points[-1].pose != pose:
                 self.points.append(point)
+                if len(self.points) > 2000:
+                    # 오래 주행해도 처음부터의 경로를 남기면서 전송량을 제한한다.
+                    self.points = deque(list(self.points)[::2])
             self.path.publish(Path(header=msg.header, poses=list(self.points)))
             self.last_path = now
 
@@ -139,7 +169,8 @@ ERROR_NAMES = {
     302:"OUTRIGGER_RELEASE_FAILED", 303:"LEVEL_FAILED", 304:"OUTRIGGER_LOST",
     401:"DISTANCE_SENSOR_FAULT", 402:"QR_NOT_FOUND", 403:"IMU_FAULT",
     501:"BATTERY_CRITICAL", 502:"CHARGER_FAULT", 601:"SAFETY_SCANNER_FAULT",
-    602:"SAFETY_CIRCUIT_FAULT", 701:"PLC_COMM_LOST", 702:"DRIVER_COMM_LOST", 901:"NODE_INTERNAL",
+    602:"SAFETY_CIRCUIT_FAULT", 701:"PLC_COMM_LOST", 702:"DRIVER_COMM_LOST",
+    703:"CAMERA_VIDEO_LOST", 901:"NODE_INTERNAL",
 }
 
 

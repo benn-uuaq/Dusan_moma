@@ -2,10 +2,11 @@
 """사용자가 연결하고 버튼을 누를 때만 기존 컨트롤러에 요청하는 조작 패널."""
 
 from time import monotonic
-from math import isfinite
+from math import atan2, degrees, isfinite
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from nav_msgs.msg import Odometry
 from PyQt5 import QtCore, QtWidgets as W
 from vehicle_interfaces.msg import RobotStatus
 from vehicle_interfaces.srv import ManualCommand, RobotControl, SetJob, SetMvLift
@@ -27,6 +28,8 @@ DIAG_FIELDS = {
 }
 STATUS_FIELDS = {"lift_h": "리프트 높이 (m)", "sen1_dist": "센서 1 거리 (m)",
                  "sen2_dist": "센서 2 거리 (m)"}
+ODOM_FIELDS = {"odom_x": "Odom X (m)", "odom_y": "Odom Y (m)",
+               "odom_yaw": "Odom 방향각 (°)"}
 
 
 class Panel(W.QWidget):
@@ -90,7 +93,7 @@ class Panel(W.QWidget):
             self.previous_params = None
         form = W.QGridLayout(feedback)
         self.readouts = {}
-        for index, (key, title) in enumerate({**DIAG_FIELDS, **STATUS_FIELDS}.items()):
+        for index, (key, title) in enumerate({**DIAG_FIELDS, **STATUS_FIELDS, **ODOM_FIELDS}.items()):
             row, column = divmod(index, 2)
             field = W.QLineEdit()
             field.setReadOnly(True)
@@ -172,12 +175,13 @@ class Panel(W.QWidget):
         if enabled:
             self.node = rclpy.create_node("steer_agv_operator_ui", use_global_arguments=self.debug is None)
             self.last_vehicle = self.last_plc = 0.0
-            self.last_dm = 0.0
+            self.last_dm = self.last_odom = 0.0
             topic = self.node.declare_parameter("job_feedback_topic", self.job_feedback_topic,
                                                 ParameterDescriptor(read_only=True)).value
             self.node.create_subscription(DiagnosticStatus, topic, self.received_job, JOB_QOS)
             self.node.create_subscription(DiagnosticArray, "/vehicle/plc_dm", self.dm_feedback, 1)
             self.node.create_subscription(RobotStatus, "/vehicle/robot_status", self.status, 1)
+            self.node.create_subscription(Odometry, "/odom", self.odometry, 10)
             self.node.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostic, 10)
             for kind, name in ((SetJob, "set_job"), (SetMvLift, "lift_control"),
                                (ManualCommand, "manual_command"), (RobotControl, "robot_control")):
@@ -196,6 +200,7 @@ class Panel(W.QWidget):
             self.plc.setText("PLC 진단 —")
             self.feedback_available = False
             self.clear_fields(self.readouts)
+            self.last_odom = 0.0
             self.show_words({})
             self.receipt.setText("최근 작업 요청 · 수신 대기")
             for field in self.job_fields.values():
@@ -212,6 +217,17 @@ class Panel(W.QWidget):
             self.readouts[key].setText(value)
         self.vehicle.setText(f"차량 {msg.state}   |   오류 {msg.error_code} {msg.error_msg}\n"
                              f"작업 {msg.job_id}   목표 {msg.set_dist:.3f} m   이동 {msg.mv_dist:.3f} m   속도 {msg.speed:.3f} mm/s")
+
+    def odometry(self, msg):
+        """odom 좌표계의 위치와 방향을 화면에 표시한다."""
+        q = msg.pose.pose.orientation
+        yaw = atan2(2 * (q.w * q.z + q.x * q.y),
+                    1 - 2 * (q.y * q.y + q.z * q.z))
+        self.last_odom = monotonic()
+        for key, value in (("odom_x", msg.pose.pose.position.x),
+                           ("odom_y", msg.pose.pose.position.y),
+                           ("odom_yaw", degrees(yaw))):
+            self.readouts[key].setText(f"{value:.3f}")
 
     def received_job(self, report):
         """실제 서비스에 도착한 요청값과 결과를 함께 표시한다."""
@@ -307,7 +323,10 @@ class Panel(W.QWidget):
         if now-self.last_plc > 1:
             self.plc.setText("PLC 진단 수신 대기")
             self.feedback_available = False
-            self.clear_fields(self.readouts)
+            self.clear_fields({**DIAG_FIELDS, **STATUS_FIELDS})
+        if self.last_odom and now-self.last_odom > 1:
+            self.clear_fields(ODOM_FIELDS)
+            self.last_odom = 0.0
         for future, (label, sent, client) in list(self.pending.items()):
             if future.done():
                 try:

@@ -24,6 +24,7 @@ def start(context):
                 plc[key] = ParameterValue(LaunchConfiguration(key), value_type=kind)
         plc["debug_ui"] = ParameterValue(LaunchConfiguration("debug_ui"), value_type=bool)
         plc["demo_lap_align"] = ParameterValue(LaunchConfiguration("demo_lap_align"), value_type=bool)
+        plc["camera_required"] = ParameterValue(LaunchConfiguration("marker_camera"), value_type=bool)
         plc["rcs_log_topics"] = ParameterValue(LaunchConfiguration("rcs_log_topics"), value_type=str)
     return [
         Node(package="robot_state_publisher", executable="robot_state_publisher",

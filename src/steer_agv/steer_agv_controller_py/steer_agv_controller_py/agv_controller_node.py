@@ -11,6 +11,7 @@ from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.node import Node
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.task import Future
+from std_msgs.msg import Bool
 from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, RobotControl, SetJob, SetMvLift
 
 from .agv_math import MIN_DRIVE_SPEED_MPS
@@ -35,6 +36,7 @@ class AgvControllerNode(Node):
             plc_fast_period=0.01, plc_slow_period=0.1, plc_response_timeout=0.2,
             plc_retry_period=1.0, plc_feedback_timeout=0.5, plc_life_timeout=3.0,
             startup_grace=3.0, command_timeout=0.25, manual_timeout=0.4, body_offset=0.6,
+            camera_required=False, camera_frame_timeout=1.0,
             turn_sign=1, acceleration=0.1, deceleration=0.1, jerk_ratio=1.0, obstacle_slow_speed=0.05,
             drive_progress_timeout=5.0,
             distance_tolerance=0.005, stop_speed_tolerance=0.005, arrival_hold_time=0.2,
@@ -82,6 +84,8 @@ class AgvControllerNode(Node):
         if cfg["demo_lap_align"]:
             self.get_logger().warning("DEMO: LAP/ALIGN requests report simulated QR completion")
         self.boot = self.last_tick = monotonic()
+        self.camera_last_ok_at = None
+        self.create_subscription(Bool, "/vehicle/marker_camera/available", self.camera_available, 1)
         self.previous = None
         self.pending_reset = None
         self._diagnostics = self.create_publisher(DiagnosticArray, "/diagnostics", 10) #ui에 주는 진단토픽
@@ -109,6 +113,18 @@ class AgvControllerNode(Node):
     def sample(self):
         """통신 스레드가 완성한 최신 불변 PLC(DM 값) 스냅샷을 가져온다."""
         return self._plc.take_latest_snapshot() if self._plc else None
+
+    def camera_available(self, message):
+        """마커 노드가 최근 영상 프레임을 받았는지 기록한다."""
+        if message.data:
+            self.camera_last_ok_at = monotonic()
+
+    def camera_fault(self, now):
+        if not self.config["camera_required"]:
+            return 0
+        if self.camera_last_ok_at is None:
+            return 703 if now - self.boot >= self.config["startup_grace"] else 0
+        return 703 if now - self.camera_last_ok_at >= self.config["camera_frame_timeout"] else 0
         #스냅샷 : PLC에서 읽은 DM값들을 해석하고 연결 상태·수신 시각 같은 정보와 함께 변경할수 없는 하나의 정보로 묶은것 
     def validate_parameters(self, parameters):
         """동적 파라미터가 양의 유한 실수인지 확인한다."""
@@ -248,6 +264,7 @@ class AgvControllerNode(Node):
             jobs.align = align
             jobs.used_ids.add(r.job_id)
             self.feedback.demo_lap_result = None
+            self.feedback.clear_path(self.get_clock().now().to_msg())
             return "ALIGN accepted"
         distance = r.expected_dist if mode == "LAP" and isfinite(r.expected_dist) and r.expected_dist > 0 else 0.0
         self.feedback.demo_lap_result = (r.job_id, distance)
@@ -264,7 +281,8 @@ class AgvControllerNode(Node):
                 if not await ack:
                     raise ValueError("PLC RESET acknowledgment missing")
                 s = self.sample()
-                if self.safety.current_fault(s, monotonic()) or s.fast.estop or s.slow.obstacle_stop:
+                if (self.safety.current_fault(s, monotonic()) or self.camera_fault(monotonic())
+                        or s.fast.estop or s.slow.obstacle_stop):
                     raise ValueError("PLC accepted RESET but fault is still active")
                 self.safety.latched = 0
             response.success, response.message = True, "accepted"
@@ -318,9 +336,9 @@ class AgvControllerNode(Node):
         elif r.state == "PAUSE":
             self.jobs.pause()
         if r.reset:
-            if self.safety.current_fault(s, now) or s.fast.estop or s.slow.obstacle_stop:
-                raise ValueError("reset cause still active")
-            if self.jobs.command == 1 or s.fast.state not in (0, 2, 4) or self.jobs.manual or self.jobs.lift:
+            if (not s or not s.fast or not s.slow or self.jobs.command == 1
+                    or s.fast.state not in (0, 2, 4, 8) or self.jobs.manual or self.jobs.lift
+                    or any(abs(w.speed_mps) > self.config["stop_speed_tolerance"] for w in s.fast.wheels)):
                 raise ValueError("reset requires stationary state")
             event = self._plc.request_reset()
             ack = Future(executor=self.executor)
@@ -346,13 +364,17 @@ class AgvControllerNode(Node):
             raise ValueError("nonfinite pose")
         self.set_odometry((r.x, r.y, r.yaw), None)
 
-    def set_odometry(self, pose, marker_frame):
+    def set_odometry(self, pose, marker_frame, clear_path=True):
         """위치, 엔코더 적분 기준, 이전 경로를 한 번에 재설정한다."""
+        previous_pose = self.odom.pose
         self.jobs.circle_center = None
         self.feedback.marker_frame = marker_frame
         self.odom.pose = pose
         self.odom.previous = None
-        self.feedback.points.clear()
+        if clear_path:
+            self.feedback.clear_path(self.get_clock().now().to_msg())
+        else:
+            self.feedback.rebase_path(previous_pose, pose, self.get_clock().now().to_msg())
 
     def record_drive_fault(self, source, reason, sample, now):
         """정지 처리 전에 작업 진행도와 같은 스캔의 휠 피드백을 복사한다."""
@@ -443,7 +465,7 @@ class AgvControllerNode(Node):
         old = self.previous
         self.previous = s
         dt, self.last_tick = now - self.last_tick, now
-        fault = self.safety.current_fault(s, now)
+        fault = self.safety.current_fault(s, now) or self.camera_fault(now)
         if fault == 103 and s.fast.error_code == 103 and (not old or not old.fast or old.fast.error_code != 103):
             self.record_drive_fault("PLC", "DM004=103", s, now)
         if fault:
@@ -494,7 +516,7 @@ class AgvControllerNode(Node):
                     if align and align.active:
                         words.update(align.outputs(s, self.fresh_marker(), now, self.config))
                         if align.state == "DONE":
-                            self.set_odometry(align.reset_pose, self.config["marker_frame"])
+                            self.set_odometry(align.reset_pose, self.config["marker_frame"], clear_path=False)
                     else:
                         words = self.jobs.outputs(s, self.odom, now, max(1e-6, min(0.05, dt)))
                 except ValueError as exc:
@@ -542,7 +564,11 @@ class AgvControllerNode(Node):
                 status.values.append(KeyValue(key=f"TX/{addr}", value=str(value)))
                 status.values.append(KeyValue(key=f"ACK/{addr}", value=ack))
             self._dm_monitor.publish(message)
-        fault = self.safety.current_fault(s, now) or self.safety.latched
+        fault = self.safety.current_fault(s, now) or self.camera_fault(now) or self.safety.latched
+        align = self.jobs.align
+        if (not fault and align and align.state == "FAILED"
+                and align.error == "ALIGN marker observation lost or stale"):
+            fault = 402
         if fault == 701 and not self.safety.latched and now-self.boot < self.config["startup_grace"]:
             fault = 0
         self.feedback.publish_status(s, self.odom, self.jobs, fault, stamp)
