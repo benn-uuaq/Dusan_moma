@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.13, 2026-11-24 다시 만듦).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.14, 2026-11-24 다시 만듦 · 12-01 0.14).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -19,6 +19,10 @@
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset ·
               home · mark, 구역 앞 · 뒤, 자동 진행(query → calibrate → 구역마다 prepare → start)
+  if-0.14     자동 진행은 이동을 시키는 명령(calibrate · prepare) 직전에 브릿지처럼 query 로 home(이동 안전
+              자세)을 본다. deployed 면 evt/home 이 home 이 되기를 timings.home_within_ms(없으면 30 초)까지
+              기다리고, 그래도 아니면 보내지 않고 멈춘다. 준비가 끝난(ready) 구역의 start 는 확인하지 않는다.
+              home 기능을 선언하지 않았고 evt/home 도 본 적 없는 장비는 확인하지 않는다. evt/info timings 를 로그에 보인다.
   보임        미리보기(펼친 모재 위 구역 — 눌러서 고른다), RCS 상태(evt/status · progress · contact ·
               home), 명령별 마지막 결과, 송수신 로그
 
@@ -369,7 +373,7 @@ class ErutSimApp:
 
         self.tk, self.ttk = tk, ttk
         self.root = root
-        root.title("ERUT 시뮬레이터 — MQTT 브릿지 대역 (if-0.13)")
+        root.title("ERUT 시뮬레이터 — MQTT 브릿지 대역 (if-0.14)")
         root.geometry("1260x960")
         root.minsize(1100, 860)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -380,6 +384,9 @@ class ErutSimApp:
         self._start_jobs: dict[str, str] = {}        # start req_id → job_id
         self.last_status: dict = {}
         self._wait: dict | None = None            # 자동 진행이 기다리는 답
+        #: if-0.14 home 기능 — evt/info capabilities 에 home 이 있거나 evt/home 을 본 장비만 이동 전 확인을 한다.
+        self.home_feature = False
+        self.home_within_s = 30.0                 # evt/info timings.home_within_ms 가 오면 그 값
         self._auto_steps: list[Callable[[], None]] = []
         self._redraw_pending = False
         self._log_lines: dict[str, str] = {}
@@ -722,8 +729,10 @@ class ErutSimApp:
             return
         steps: list[Callable[[], None]] = [self._auto_query]
         if not (self.skip_calibrated.get() and self.last_status.get("calibrated") is True):
+            steps.append(lambda: self._auto_home_check("calibrate"))
             steps.append(self._auto_calibrate)
         for s in plan.sections()[start.index:]:
+            steps.append(lambda: self._auto_home_check("prepare"))
             steps.append(lambda i=s.index: self._auto_prepare(i))
             steps.append(lambda i=s.index: self._auto_start_section(i))
         self._auto_steps = steps
@@ -766,6 +775,33 @@ class ErutSimApp:
 
     def _auto_query(self) -> None:
         self._expect("res", "query", self.send("query"), 20, "query 응답")
+
+    def _auto_home_check(self, before: str) -> None:
+        """if-0.14 — 이동을 시키는 명령 직전에 query 로 home 을 본다(브릿지와 같다)."""
+        if not self.home_feature:
+            self._auto_next()                     # home 기능이 없는 장비 — 확인하지 않는다
+            return
+        req_id = self.send("query")
+        self._expect("res", "query", req_id, 20, f"{before} 전 home 확인(query)")
+        if self._wait is not None:
+            self._wait["gate"] = before
+
+    def _home_gate(self, content: dict) -> None:
+        """home 확인 query 의 답 — home 이면 다음, 아니면 evt/home 이 home 이 되기를 기다린다."""
+        wait = self._wait
+        before = wait.get("gate", "")
+        home = content.get("home")
+        if home == "home":
+            self._wait = None
+            self._auto_next()
+            return
+        self._log("info", f"   home 이 아닙니다({home or '모름'}) — {before} 을(를) 보내기 전에 evt/home 이 home 이 "
+                          f"되기를 {self.home_within_s:g} 초까지 기다립니다.")
+        self._wait = {"tail": "evt/home", "action": "", "req_id": "", "home_wait": before,
+                      "deadline": time.time() + self.home_within_s,
+                      "label": f"{before} 전 home(이동 안전 자세)"}
+        self.status_vars["auto"].set(f"{before} 전 home 기다리는 중")
+        self.root.after(500, self._check_deadline)
 
     def _auto_calibrate(self) -> None:
         # 차량 QR 정렬 + 아웃트리거 고정 — RCS 차량 설정 「정렬 최대 시간」보다 넉넉히.
@@ -835,15 +871,26 @@ class ErutSimApp:
             self._log_once("contact", f"← 접촉 {content.get('state')} · job {content.get('job_id', '-')}")
             return
         if tail == "evt/home":
+            self.home_feature = True
             self.status_vars["home"].set(str(content.get("state", "-")))
             self._log("info", f"← 이동 안전 자세 {content.get('state')}")
+            wait = self._wait
+            if wait is not None and wait.get("home_wait") and content.get("state") == "home":
+                self._wait = None
+                self._auto_next()
             return
         if tail == "evt/info":
             timings = content.get("timings") or {}
             if timings.get("scan_speed_max_mm_s"):
                 self.requests.scan_speed_max = float(timings["scan_speed_max_mm_s"])
+            if timings.get("home_within_ms"):
+                self.home_within_s = float(timings["home_within_ms"]) / 1000.0
+            if "home" in (content.get("capabilities") or []):
+                self.home_feature = True
             self._log("info", f"← 자기소개 {content.get('model', '')} if-{content.get('interface_version', '')} "
                               f"shapes {content.get('shapes', '')}")
+            if timings:
+                self._log("info", "   timings " + " · ".join(f"{k} {v}" for k, v in timings.items()))
             return
         if tail == "evt/motion":
             self._log("info", f"← 이동 방향 {content.get('dir')} · seq {content.get('seq')}"
@@ -891,6 +938,9 @@ class ErutSimApp:
             self._auto_stop(f"{action} 실패 — {text}")
             return
         if tail == wait["tail"]:
+            if wait.get("gate") and tail == "res":
+                self._home_gate(content)          # if-0.14 이동 전 home 확인
+                return
             self._wait = None
             self._auto_next()
 

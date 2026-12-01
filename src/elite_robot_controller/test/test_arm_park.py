@@ -153,6 +153,21 @@ def test_ready_or_away_from_home_leaves_the_state_alone():
     assert not any(addr == 360 for addr, _v in node.robot_modbus.writes)
 
 
+def test_lost_register_on_the_rest_settles_back_to_parked():
+    """컨트롤러를 껐다 켜 360 이 0 — 팔이 받침대 위(Park_rest)에 쉬면 2 로 맞춘다(2026-12-01)."""
+    node = _node(REST, arm_park=0)
+    node._settle_arm_rest()
+    assert (360, 2) in node.robot_modbus.writes and node._last_codes['arm_park'] == 2
+
+
+def test_settle_to_parked_only_on_the_rest_and_with_the_task_stopped():
+    for joints, state, task in ((REACH, 0, 3), (HOME, 4, 3), (REST, 2, 3), (REST, 0, 1)):
+        node = _node(joints, arm_park=state)
+        node._last_codes['task_state'] = task
+        node._settle_arm_rest()
+        assert not any(addr == 360 for addr, _v in node.robot_modbus.writes), (joints, state, task)
+
+
 def test_shipped_map_has_the_arm_park_register():
     from elite_robot_controller import register_map
     registers = register_map.load()

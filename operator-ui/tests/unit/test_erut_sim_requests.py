@@ -154,3 +154,44 @@ def test_sim_follows_the_rcs_device_id() -> None:
     assert any("'3S'" in text for tag, text in logs if tag == "error")
     sim.ErutSimApp._on_message(app, "erut/status", {"state": "online"}, False)
     assert len(matched) == 1, "우리 생존 신호는 보지 않는다"
+
+
+def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
+    """if-0.14 — 이동을 시키는 명령(calibrate · prepare) 직전에 query 로 home 을 보고, deployed 면 evt/home 이
+    home 이 되기를 기다린다. home 기능이 없는 장비는 확인하지 않는다."""
+    import types
+
+    class Var:
+        def __init__(self, value=""):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    sent, advanced, logs = [], [], []
+    app = types.SimpleNamespace(
+        link=types.SimpleNamespace(device="3S"), _wait=None, home_feature=False, home_within_s=30.0,
+        status_vars={k: Var() for k in ("auto", "home")}, conn_text=Var(),
+        root=types.SimpleNamespace(after=lambda *a: None),
+        send=lambda action: sent.append(action) or f"r{len(sent)}",
+        _auto_next=lambda: advanced.append(True), _log=lambda tag, text: logs.append(text),
+        _result=lambda *a: None, _auto_stop=lambda why: logs.append(why), _check_deadline=lambda: None)
+    for name in ("_auto_home_check", "_home_gate", "_expect", "_match_wait", "_on_message"):
+        setattr(app, name, getattr(sim.ErutSimApp, name).__get__(app))
+
+    app._auto_home_check("calibrate")
+    assert sent == [] and advanced == [True], "home 기능이 없는 장비는 바로 보낸다"
+
+    app._on_message("erut/3S/evt/info", {"content": {"capabilities": ["home"],
+                                                     "timings": {"home_within_ms": 110000}}})
+    assert app.home_feature and app.home_within_s == 110.0
+    app._auto_home_check("prepare")
+    assert sent == ["query"] and app._wait["gate"] == "prepare"
+    app._on_message("erut/3S/res", {"status_code": 200, "content": {"req_id": "r1", "action": "query",
+                                                                     "home": "deployed"}})
+    assert app._wait and app._wait.get("home_wait") == "prepare" and len(advanced) == 1, "deployed — 기다린다"
+    app._on_message("erut/3S/evt/home", {"content": {"state": "home"}})
+    assert app._wait is None and len(advanced) == 2, "home 이 되면 prepare 를 보낸다"

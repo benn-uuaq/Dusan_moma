@@ -448,6 +448,7 @@ class RobotControlNode(Node):
         self.publish_code('task_state', self.pub_task_state)
         self.publish_code('arm_park', self.pub_arm_park)
         self._watch_home()
+        self._settle_arm_rest()
         self.publish_code('home_flag', self.pub_home_flag)
         self.publish_code('speed_scale', self.pub_speed_scale)
         self.publish_code('digital_in', self.pub_digital_in)
@@ -1039,6 +1040,32 @@ class RobotControlNode(Node):
         if state in (self.ARM_PARKING, self.ARM_PARKED, self.ARM_UNPARKING, self.ARM_UNTAUGHT):
             self.write_register('arm_park', self.ARM_READY)
             self._last_codes['arm_park'] = self.ARM_READY
+
+    def _settle_arm_rest(self):
+        """받침대 위(Park_rest_joint)에 쉬고 있으면 360 을 2(받침대 위)로 맞춘다(2026-12-01).
+
+        360 은 로봇 컨트롤러를 껐다 켜면(안전 리셋 · 재부팅) 0 이 된다 — 팔은 받침대 위인데 RCS 가
+        「받침대로 오가는 중」으로 보고, 차량을 움직이기 전에 받침대에서 홈으로 되돌리려다(차량 고정을
+        기다리는 되돌리기) 멈췄다. 홈에서 4 로 맞추는 _settle_arm_park 와 짝이다. 태스크가 돌 때는 두지
+        않는다(받침대 태스크가 직접 쓴다).
+        """
+        if getattr(self, '_last_codes', {}).get('task_state') in (1, 2):
+            return
+        if not self.registers.write_entry('arm_park').available:
+            return
+        state = getattr(self, '_last_codes', {}).get('arm_park')
+        if state == self.ARM_PARKED:
+            return
+        joints = getattr(self, '_last_joint_mrad', None)
+        if not joints or len(joints) != 6:
+            return
+        target = self._robot_joint_variable('Park_rest_joint')
+        if not target or not any(target):
+            return
+        tol = self._home_near_tol()
+        if all(abs(q / 1000.0 - t) <= tol for q, t in zip(joints, target)):
+            self.write_register('arm_park', self.ARM_PARKED)
+            self._last_codes['arm_park'] = self.ARM_PARKED
 
     def _near_park_pose(self):
         """지금 관절값이 받침대 길의 세 자세 중 하나 안쪽인가(홈 근처 오차). 모르면 False.

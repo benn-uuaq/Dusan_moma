@@ -95,12 +95,15 @@ def test_manual_screen_locks_only_the_lift_on_the_rest(window) -> None:
     assert "리프트 이동을 잠갔습니다" in manual.notice.text()
 
 
-def test_erut_sees_the_rest_as_home_but_home_request_goes_home(window) -> None:
-    """거치는 RCS 안에서만 다룬다 — ERUT 에는 home 이고, ERUT 가 홈을 요청하면 받침대에서 홈으로 간다."""
+def test_erut_home_request_on_the_rest_stays_parked(window) -> None:
+    """ERUT home = 이동 안전 자세 — 받침대 위(파킹)가 그 자세라 되돌리지 않고 끝낸다(2026-12-01).
+    홈은 스캔 전에만 간다."""
     _parked(window)
     assert window._erut_at_home() is True
+    finished: list = []
+    window.erut_session.finish_home = lambda ok, reason="": finished.append(ok)
     window._send_home_for_erut()
-    assert window.commands == ["home"] and window._unpark_sent
+    assert window.commands == [] and finished == [True]
 
 
 def test_operator_home_on_the_rest_unparks(window) -> None:
@@ -110,13 +113,27 @@ def test_operator_home_on_the_rest_unparks(window) -> None:
     assert "받침대에서" in window.main_screen.activity_label.text()
 
 
-def test_abort_on_the_rest_goes_home(window, qtbot) -> None:
+def test_abort_on_the_rest_stays_parked(window, qtbot) -> None:
+    """정지(abort) 뒤에도 받침대 위면 그대로 — 이동 안전 자세는 파킹이다(2026-12-01)."""
     _parked(window)
     said: list[str] = []
     window.main_screen.activity_shown.connect(said.append)
     window._abort_job()
-    assert any("받침대에서 들어 홈으로" in text for text in said), said
-    qtbot.waitUntil(lambda: "home" in window.commands, timeout=3000)
+    assert any("받침대 위(파킹)에 그대로" in text for text in said), said
+    qtbot.wait(800)
+    assert "home" not in window.commands
+
+
+def test_drive_never_unparks_an_arm_found_on_the_park_path(window) -> None:
+    """360 이 지워졌어도(0) 관절값이 받침대 길이면, 주행을 위해 홈으로 되돌리지 않는다(2026-12-01 —
+    되돌리기가 차량 고정을 기다려 캘리브레이션이 E2002 로 멈췄다)."""
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(True)
+    window._on_robot_at_home(False)
+    window._on_arm_park(0)
+    window._arm_on_park_path = lambda: True
+    window._defer_until_robot_idle("캘리브레이션 QR 정렬", lambda: None, kind="drive")
+    assert "home" not in window.commands and "rest" not in window.commands
 
 
 def test_arm_leaving_the_rest_while_driving_stops_the_vehicle(window) -> None:
@@ -273,3 +290,25 @@ def test_scan_start_after_parking_reloads_the_scan_task(window) -> None:
     window.commands.clear()
     window._start_robot_scan()                      # 다음 셀 — 이미 스캔 태스크다
     assert "load_scan_task" not in window.commands
+
+
+def test_calibration_from_the_rest_starts_there(window) -> None:
+    """캘리브레이션을 받침대 위(파킹)에서 시작하면 홈에 갔다 다시 파킹하지 않는다(2026-12-01)."""
+    _parked(window)
+    ran: list[str] = []
+    window._rest_before_drive(lambda: ran.append("drive"))
+    assert ran == ["drive"] and window.commands == []
+
+
+def test_calibration_waits_for_the_node_to_restore_the_parked_state(window) -> None:
+    """컨트롤러를 껐다 켜 360 이 0 — 홈으로 되돌리지 않고 노드가 2 로 맞추기를 기다렸다가 그 자리에서 간다."""
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(True)
+    window._on_robot_at_home(False)
+    window._on_arm_park(0)
+    window._arm_on_park_path = lambda: True
+    ran: list[str] = []
+    window._rest_before_drive(lambda: ran.append("drive"))
+    assert ran == [] and "home" not in window.commands and "rest" not in window.commands
+    window._on_arm_park(PARKED)                  # 노드 _settle_arm_rest
+    assert ran == ["drive"] and "home" not in window.commands and "rest" not in window.commands

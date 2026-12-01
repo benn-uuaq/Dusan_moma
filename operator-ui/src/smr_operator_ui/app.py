@@ -1081,12 +1081,13 @@ class OperatorWindow(QMainWindow):
         # 원점 대기 표시를 푼다. 로봇은 290 = 7 을 들고 멈추므로 표시가 남아
         # query 가 계속 ready 로 답했다.
         self._origin_waiting = False
-        # 팔이 받침대 위여도 홈으로 간다(2026-11-26 — 받침대에서 되돌린다. 차량이 고정돼야 움직인다).
-        self.main_screen.show_activity("작업을 중단했습니다 — 팔을 받침대에서 들어 홈으로 갑니다."
-                                       if self._arm_on_rest() else
-                                       "작업을 중단했습니다 — 벽에서 물러나 홈으로 갑니다.")
-        # 정지·태스크 교체가 먼저 처리되도록 잠깐 뒤에 홈을 보낸다.
-        _call_later(self, ABORT_HOME_DELAY_MS, self._send_home)
+        if self._arm_on_rest():
+            # 받침대 위(파킹)는 이동 안전 자세다 — 되돌리지 않는다(2026-12-01). 홈은 스캔 전에만 간다.
+            self.main_screen.show_activity("작업을 중단했습니다 — 팔은 받침대 위(파킹)에 그대로 둡니다.")
+        else:
+            self.main_screen.show_activity("작업을 중단했습니다 — 벽에서 물러나 홈으로 갑니다.")
+            # 정지·태스크 교체가 먼저 처리되도록 잠깐 뒤에 홈을 보낸다.
+            _call_later(self, ABORT_HOME_DELAY_MS, self._send_home)
         # 로봇이 홈에 들어간 뒤 리프트를 0 으로(2026-11-24 — ERUT 정지). 홈은 위에서 보냈다.
         if self.lift.position > self.DRIVE_TOLERANCE_MM:
             self._auto_home_sent = True
@@ -1976,8 +1977,11 @@ class OperatorWindow(QMainWindow):
                 if self._motion_wait_timer.isActive():
                     self._motion_wait_timer.start(self._robot_wait_ms())
             return
-        if kind == "rest" and self._arm_on_park_path() and getattr(self, "_arm_park", 0) != self.ARM_PARKED:
-            return                                   # 받침대로 오가다 멈췄다 — 손으로 맞춰야 한다
+        if kind in ("rest", "drive") and self._arm_on_park_path():
+            # 차량이 움직이기 전의 안전 자세는 파킹(받침대 위)이다 — 받침대 길에 있는 팔을 홈으로 되돌리지
+            # 않는다(2026-12-01). 되돌리기는 차량 고정(309)을 기다려 주행 · QR 정렬 전에는 멈춰 버렸다.
+            # 받침대 위인데 360 이 지워졌으면 노드가 2 로 맞춘다(_settle_arm_rest). 오가다 멈췄으면 손으로.
+            return
         if not getattr(self, "_auto_home_sent", False) and not getattr(self, "_robot_at_home", False):
             self._auto_home_sent = True
             if self._arm_on_park_path():
@@ -2015,11 +2019,14 @@ class OperatorWindow(QMainWindow):
             self._auto_home_sent = False
             self._auto_rest_sent = False
             labels = ", ".join(label for label, _run, _kind in pending)
+            # 차량 주행 전에는 파킹(받침대 위), 리프트 · 로봇 작업 전에는 홈이어야 한다(2026-12-01).
+            drive = all(kind in ("rest", "drive") for _l, _r, kind in pending)
+            pose = "파킹(받침대 위)" if drive else "홈"
             self.main_screen.show_activity(
-                f"로봇이 홈 자세가 아니라 {labels}을(를) 하지 않습니다.")
-            # 먼저 홈으로 보냈는데도 안 왔다 — 표준 E2002 HOME_FAILED(if-0.8).
+                f"로봇 팔이 {pose} 자세가 아니라 {labels}을(를) 하지 않습니다.")
+            # 먼저 보냈는데도 그 자세가 안 됐다 — 표준 E2002 HOME_FAILED(if-0.8, 이동 안전 자세 실패).
             self._raise_home_failed(
-                f"로봇 팔이 이동 안전 자세(홈)가 아니라 이동을 멈췄습니다 — {labels}")
+                f"로봇 팔이 {pose} 자세가 아니라 이동을 멈췄습니다 — {labels}")
             return
         pending, self._pending_motions = self._pending_motions, []
         self._auto_home_sent = False
@@ -2568,12 +2575,17 @@ class OperatorWindow(QMainWindow):
         return bool(getattr(self, "_robot_link_up", False))
 
     def _send_home_for_erut(self) -> None:
-        """ERUT 홈 요청 — 보내고, 로봇이 실제로 홈에 닿으면 완료를 낸다.
+        """ERUT 홈 요청(이동 안전 자세로 거두기) — 보내고, 로봇이 실제로 홈에 닿으면 완료를 낸다.
 
-        팔이 받침대 위여도 홈으로 간다(2026-11-26) — 노드가 받침대 되돌리기 태스크를 돌린다. 거치는 RCS 가
-        안에서만 다룬다(차량 이동 전에 스스로 올린다).
+        팔이 받침대 위(파킹)면 그 자세가 이동 안전 자세라 그대로 끝낸다(2026-12-01 — 예전에는 받침대에서
+        홈으로 되돌렸다). 홈은 스캔 전에만 필요하다 — 스캔 시작 때 RCS 가 스스로 되돌린다.
         """
         self._erut_home_armed = False
+        if self._arm_on_rest():
+            # ERUT home = 이동 안전 자세 — 받침대 위(파킹)가 그 자세다(2026-12-01). 되돌리지 않고 바로 끝낸다.
+            self.main_screen.show_activity("ERUT 홈 요청 — 팔이 받침대 위(파킹, 이동 안전 자세)라 그대로 둡니다.")
+            self.erut_session.finish_home(True)
+            return
         self._send_home()
 
     def _clear_home_pending_on_failure(self, name: str, ok: bool, message: str) -> None:
@@ -2750,11 +2762,14 @@ class OperatorWindow(QMainWindow):
             self._home_fold_done()
             return
         within_s = self._home_within_ms() / 1000.0
-        if getattr(self, "_unpark_sent", False):
+        unpark = getattr(self, "_unpark_sent", False)
+        if unpark:
             within_s += self._unpark_extra_ms() / 1000.0     # 받침대에서 되돌리기는 더 오래 걸린다
         if now - getattr(self, "_home_sent_at", now) > within_s:
+            # 무엇에 실패했는지 그대로 적는다(2026-12-01 — 이동 안전 자세는 파킹, 홈은 스캔 전 자세다).
             self._raise_home_failed(
-                f"{within_s:.0f}초 안에 이동 안전 자세(home)로 거두지 못했습니다")
+                f"{within_s:.0f}초 안에 팔을 받침대에서 홈으로 되돌리지 못했습니다(되돌리기는 차량 고정 확인 309 를 "
+                "기다립니다)" if unpark else f"{within_s:.0f}초 안에 로봇을 홈으로 거두지 못했습니다")
 
     def _home_fold_done(self) -> None:
         self._home_move_pending = False
