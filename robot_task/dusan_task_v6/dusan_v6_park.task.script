@@ -6,22 +6,22 @@ def dusan_v6_park():
   # Configuration variables.
   # 홈(접힌 자세) 관절값 [rad]. RCS 「홈 위치 저장」(레지스터 322~327, 328 = 1)이 있으면 그 값으로 덮어쓰고, 없으면 펜던트에서 티칭한 이 값을 쓴다. 작업 시작·끝에 언제나 스캔 대기 위치(Standby_joint)를 거쳐 movej 로 오간다. 로봇이 여기 있으면 276 = 1(차량·리프트 이동 허가). 처음 값은 예전 홈(= 지금 스캔 대기 위치)과 같으니 새로 티칭할 것
   global Home_joint
-  Home_joint = [-2.94901, -1.64798, -2.66401, -1.95001, -1.37799, -0.00099]
+  Home_joint = [-2.949, -1.648, -2.664, -1.95, -1.378, -0.001]
   # [계산값] 홈의 툴 플랜지 pose. dus6_init 이 Home_joint 로 매번 다시 계산한다 — 직접 바꾸지 말 것
   global Home_pose
-  Home_pose = [-0.41517, 0.12035, 0.15412, 1.55, -0.00307, -1.571]
+  Home_pose = [-0.41518, 0.12034, 0.15412, 1.55, -0.00306, -1.57098]
   # [v6: 새 설치 방향의 대기 위치를 아직 티칭하지 않아 홈과 같은 값 — 티칭할 것] 스캔 대기 위치 관절값 [rad] (예전의 홈). 홈과 작업 자리 사이는 언제나 여기를 거친다: 홈 -movej-> 여기 -> 시작 위치 / 스캔 끝 -> 물러나고(여기보다 뒤로는 안 감) 이 높이로 상승 -movej-> 여기 -movej-> 홈. RCS 「스캔 대기 위치 저장」(레지스터 310~315, 308 = 1)이 있으면 그 값으로 덮어쓴다
   global Standby_joint
-  Standby_joint = [-2.801, -1.93, -2.266, -2.04201, -1.231, -0.009]
+  Standby_joint = [-2.801, -1.93, -2.266, -2.042, -1.231, -0.009]
   # [계산값] 스캔 대기 위치의 툴 플랜지 pose. dus6_init 이 Standby_joint 로 매번 다시 계산한다 — 직접 바꾸지 말 것
   global Standby_pose
-  Standby_pose = [-0.64721, -0.00273, 0.14874, 1.52821, -0.00606, -1.57006]
+  Standby_pose = [-0.64721, -0.00273, 0.14874, 1.5282, -0.00606, -1.57006]
   # [v6] 그리퍼와 ERUT 홀더를 달고 **툴 플랜지 TCP [0,0,0,0,0,0]** 로 벽 중앙에 그리퍼를 붙여 티칭한 플랜지 pose (입력레지스터 316~321, RCS 「그리퍼 접촉 위치 저장」 — 저장할 때 TCP 를 플랜지로 맞춘다). 장착 홀더(5축 · 8축 · 노그리퍼)와 무관하다. dus6_init 이 여기서 probe_dist 만큼 물러난 자리를 start_pose 로 쓴다
   global gripper_target_pose
-  gripper_target_pose = [-0.90054, -0.0237, -0.34356, 1.507, -0.005, -1.568]
+  gripper_target_pose = [-0.85001, 0, -0.34398, 1.49301, -0.00001, -1.5708]
   # 실제 movej 목표(툴플랜지 기준, 그리퍼가 작업면에서 probe_dist 만큼 물러난 대기 자세). dus_init이 매 작업마다 gripper_target_pose 로부터 다시 계산한다 — 여기 직접 값을 넣어도 다음 작업 시작 시 덮어써진다
   global start_pose
-  start_pose = [-0.80074, -0.02345, 0.50207, 1.507, -0.005, -1.568]
+  start_pose = [-0.75031, 0, -0.35175, 1.49301, -0.00001, -1.5708]
   # 0=이 변수값 사용, 1=Modbus 310~321 사용 (레지스터 308)
   global pose_src
   pose_src = 0
@@ -66,7 +66,7 @@ def dusan_v6_park():
   app_thick = 0
   # 격자 가로 = 호 길이 [mm] (레지스터 256). 로봇이 실제로 지나는 거리. 현이 아니다. 좌우 끝도 가운데 프로브 중심 기준이라 TCP 가 이 길이를 그대로 오간다. 좌우 끝점 사이 실제 현(app_width)이 충돌 여유 700mm 를 넘지 않는 최대 정수값(699.31mm)
   global app_arc
-  app_arc = 400
+  app_arc = 199
   # 프로브 유효 가로 커버 [mm]. 레지스터 262. 5축 홀더 30(가운데 프로브 지름) / 8축 홀더 75(좌우합). 경로에는 안 쓴다 — 좌우 끝도 프로브 중심 기준이다
   global eoat_w
   eoat_w = 30
@@ -75,25 +75,25 @@ def dusan_v6_park():
   eoat_h = 30
   # TCP 가 실제로 움직일 호 길이 [mm] = app_arc 그대로. dus6_init 이 계산
   global arc_run
-  arc_run = 400
+  arc_run = 199
   # 곡률 중심 X [m]. probe_l 이 계산
   global arc_ox
-  arc_ox = -3.14506
+  arc_ox = -3.09433
   # 곡률 중심 Y [m]. probe_l 이 계산
   global arc_oy
-  arc_oy = -0.02919
+  arc_oy = 0.00005
   # 원점(zero_pose)이 곡률 중심에서 보이는 각 [rad]
   global arc_phi0
-  arc_phi0 = -0.09755
+  arc_phi0 = -0.04977
   # 호 기준이 잡혔는지. True 여야 호 위치를 발행한다
   global arc_ok
   arc_ok = True
   # 원점부터 지금까지의 호 위 거리 [mm]. 레지스터 286 으로 발행
   global arc_s
-  arc_s = 0.93953
+  arc_s = 13.69999
   # 호 반각 [rad] = arc_run/(2*app_radius). dus6_init 이 계산
   global arc_half
-  arc_half = 0.1
+  arc_half = 0.04975
   # 센서로 잰 적정 눌림 보정량 [m]. 계산한 3점을 TCP +Z 로 이만큼 더 민다
   global press_off
   press_off = 0.18755
@@ -156,13 +156,13 @@ def dusan_v6_park():
   wet_i = 3
   # 원점 로컬에서 본 호 중앙(p_c_pose). X 성분 부호로 적심 방향을 정한다
   global wet_ref
-  wet_ref = [-0.22408, 0.0004, 0.01119, 0.00082, 0.09979, 0.00642]
+  wet_ref = [-0.11161, -0.00021, 0.00277, 0.0001, 0.0496, 0.00387]
   # 작업 영역 좌우 너비 [mm](= 좌우 끝점 사이 실제 현). 충돌 여유로 700mm 를 넘지 않게 app_arc 를 잡는다
   global app_width
-  app_width = 399.33368
+  app_width = 198.91792
   # 작업 영역 높이 [mm] (입력레지스터 257)
   global app_height
-  app_height = 446
+  app_height = 442
   # 프로브 유효 세로 커버 [mm] (입력레지스터 258). 한 줄이 덮는 밴드 높이이자 up 동작의 최대 상승량
   global scan_h
   scan_h = 30
@@ -189,7 +189,7 @@ def dusan_v6_park():
   pitch_lr = 1
   # [계산값] 지금 줄 높이 [mm] (구역 아래 끝 0 기준). 좌·우 이동높이일 때 dus6_up 이 상승마다 쌓고 위 끝(app_height)에서 자른다
   global row_y
-  row_y = 120
+  row_y = 360
   # [계산값] dus6_up 의 이번 상승 [mm]. 레지스터 296 에 0.1 mm 로 쓴다
   global up_rise
   up_rise = 30
@@ -201,10 +201,10 @@ def dusan_v6_park():
   up_clear_d = 20
   # [계산값] 이번 구역 아래 끝 높이 — 모재 아래 끝에서 [mm]. 레지스터 359(266 = 1 일 때, RCS 가 구역마다 씀). 펜던트로 돌리면 0(구역이 모재 아래 끝에서 시작한다고 본다). dus6_up 이 up_clear_h 와 비교한다
   global scan_y_base
-  scan_y_base = 852
+  scan_y_base = 0
   # [계산값] dus6_init 이 좌·우 이동높이로 줄 수를 셀 때 쓰는 높이 [mm]
   global lr_y
-  lr_y = 446
+  lr_y = 442
   # [계산값] dus6_init 이 줄 수를 셀 때 지금 오른쪽 끝인가(1) 왼쪽 끝인가(0)
   global lr_right
   lr_right = 0
@@ -213,16 +213,16 @@ def dusan_v6_park():
   lr_rise = 30
   # [계산값] 팔을 들어 스캔할 높이 [mm] — 레지스터 358(266 = 1 일 때). 리프트를 올리지 않고 시작 자세를 이만큼 위로 올려 3점 측정 · 원점 · ㄹ자를 한다(발행 좌표는 영점부터). 펜던트로 돌리면 0
   global scan_z_ofs
-  scan_z_ofs = 852
+  scan_z_ofs = 0
   # 완료한 가로 패스 수
   global row_idx
-  row_idx = 4
+  row_idx = 12
   # 1=오른쪽(Y-) 차례, -1=왼쪽(Y+) 차례
   global dir_sign
   dir_sign = 1
   # 
   global pass_done
-  pass_done = 1
+  pass_done = 0
   # 측정 완료한 점 수 (0~3)
   global n_probe
   n_probe = 3
@@ -231,16 +231,16 @@ def dusan_v6_park():
   n_hit = 0
   # 중앙 측정 X [m]
   global p_cx
-  p_cx = -0.90057
+  p_cx = -0.85007
   # Y+ 끝 측정 X [m]
   global p_lx
-  p_lx = -0.91123
+  p_lx = -0.85285
   # Y- 끝 측정 X [m]
   global p_rx
-  p_rx = -0.91233
+  p_rx = -0.85284
   # 중앙 Y [m]
   global y_c
-  y_c = -0.02343
+  y_c = 0
   # 
   global y_l
   y_l = 0.30185
@@ -264,25 +264,25 @@ def dusan_v6_park():
   zero_ok = True
   # 
   global x_start
-  x_start = [-0.80075, -0.02343, 0.50206, 1.50701, -0.00499, -1.56802]
+  x_start = [-0.75034, 0, -0.35175, 1.49296, -0.00002, -1.57081]
   # 
   global z_base
-  z_base = 0.50206
+  z_base = -0.35175
   # 원점 = Y+ 끝 측정 위치
   global zero_pose
-  zero_pose = [-0.91123, -0.24778, 0.50842, 1.50702, -0.00498, -1.66803]
+  zero_pose = [-0.85285, -0.11161, -0.34397, 1.49291, -0.00003, -1.62057]
   # pose_inv(zero_pose)
   global zero_inv
-  zero_inv = [-0.3376, -0.44945, -0.91338, 0.99039, 1.45431, 2.55931]
+  zero_inv = [-0.15389, 0.40878, -0.81691, 0.56754, 1.47839, 2.14025]
   # 현재 절대 TCP (260~265 로 발행)
   global cur_pose
-  cur_pose = [-0.91139, -0.24884, 0.6213, 1.507, -0.00505, -1.66854]
+  cur_pose = [-0.85197, -0.09637, 0.01602, 1.49342, 0.00015, -1.61418]
   # 원점 기준 상대 pose (280~285 로 발행)
   global rel_pose
-  rel_pose = [-0.00014, -0.00093, 0.11288, -0.00002, -0.00007, -0.00051]
+  rel_pose = [0.00079, 0.01368, 0.35986, 0.00051, 0.00017, 0.00639]
   # 현재 구간 목표 pose
   global tgt_pose
-  tgt_pose = [-0.9114, -0.24886, 0.62842, 1.5071, -0.00497, -1.66853]
+  tgt_pose = [-0.85276, -0.11261, 0.01603, 1.49336, 0.00011, -1.62124]
   # 
   global dy
   dy = 0.3
@@ -300,19 +300,19 @@ def dusan_v6_park():
   i_seg = 13
   # 누적 이동거리 [mm]
   global path_len
-  path_len = 1692.6095
+  path_len = 2758.07544
   # 워치독 카운터
   global alive
-  alive = 14482
+  alive = 20216
   # 이동 스레드 핸들
   global mv_h
   mv_h = 0
   # 발행 스레드 핸들
   global pub_h
-  pub_h = 1772090464
+  pub_h = 1783055456
   # 정렬 전 기준 자세. 측정점 사이를 이동할 때 여기로 되돌린다 (probe_c 가 채운다)
   global probe_rot
-  probe_rot = [-0.80075, -0.02343, 0.50206, 1.50701, -0.00499, -1.56802]
+  probe_rot = [-0.75034, 0, -0.35175, 1.49296, -0.00002, -1.57081]
   # [v5] servoj 한 번의 제어 시간 [s] = 스캔 루프 주기. 매뉴얼 기본 0.004
   global sv_dt
   sv_dt = 0.004
@@ -330,16 +330,16 @@ def dusan_v6_park():
   press_max = 5
   # [v5] 방금 지난 한 줄의 실제 호 길이 [mm]. dus6_pass_r/l 이 채운다
   global pass_len
-  pass_len = 400.88
+  pass_len = 199.90672
   # [v5 에서는 안 쓴다] v4 movec 의 mode. 0 = 자세 고정
   global arc_mode
   arc_mode = 1
   # 중앙 측정 pose — movec 의 경유점 (330~335 로 발행)
   global p_c_pose
-  p_c_pose = [-0.90057, -0.02368, 0.50842, 1.50702, -0.00498, -1.56802]
+  p_c_pose = [-0.85007, 0, -0.34397, 1.49291, -0.00003, -1.57082]
   # Y- 끝 측정 pose — movec 의 도착점 (340~345 로 발행)
   global p_r_pose
-  p_r_pose = [-0.91233, 0.20037, 0.50842, 1.50702, -0.00498, -1.46802]
+  p_r_pose = [-0.85284, 0.11161, -0.34397, 1.49291, -0.00003, -1.52107]
   # movec 경유점 (현재 높이로 갈아끼운 것)
   global via_pose
   via_pose = [0.63172, -0.00006, 0.76877, -1.57143, -0.00019, -1.57084]
@@ -411,13 +411,13 @@ def dusan_v6_park():
   Park_turn_joint = [-2.94904, -1.64798, -2.66401, -1.95001, -1.37799, -0.00099]
   # [받침대 ②] 든 자세 관절값 [rad] — ① 에서 TCP 를 위로 든 자세. ① -movel-> 여기(툴 플랜지 직선)
   global Park_lift_joint
-  Park_lift_joint = [-1.72706, -2.07525, -2.16255, -2.02434, -1.75303, 0.00686]
+  Park_lift_joint = [-1.77872, -2.10872, -2.0915, -2.06173, -1.80467, 0.00798]
   # [받침대 ③] 뻗은 자세 관절값 [rad] — ② 에서 앞(베이스 +Y)으로 뻗어 받침대 바로 위에 온 자세. ② -movel-> 여기
   global Park_reach_joint
   Park_reach_joint = [-3.11771, -1.59139, -2.1866, -2.48416, -1.74944, 0.00678]
   # [받침대 ④] 내려놓은 자세 관절값 [rad] — ③ 에서 내려 받침대 위에 올려놓은 자세(차량 이동 중 대기). ③ -movel(park_v_touch)-> 여기. 되돌아갈 때(dus6_unpark)는 ④ -> ③ -> ② -> ① -movej-> 홈
   global Park_rest_joint
-  Park_rest_joint = [-1.72706, -2.1906, -2.1615, -1.91005, -1.75303, 0.00686]
+  Park_rest_joint = [-1.77872, -2.36959, -2.06785, -1.82451, -1.80467, 0.00798]
   # [받침대] 직선 구간(① ↔ ② ↔ ③) movel 속도 [m/s]. 상한 0.25. 0 이하면 0.1
   global park_v_l
   park_v_l = 0.1

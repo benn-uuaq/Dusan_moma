@@ -6,11 +6,11 @@
 #  로봇이 움직이거나 리프트가 0 mm 에서 올라가기 전에 펜던트에서 이 태스크를 불러와 돌린다.
 #  dus6_park.script 를 거꾸로 간다:
 #
-#    ③ 받침대 위 (Park_rest_joint)
-#       --movel--> ② 든 자세   (Park_lift_joint, 받침대에서 위로 — park_v_l)
-#       --movej--> ① 뻗은 자세 (Park_reach_joint, 받침대에서 돌아 나옴)
+#    ④ 받침대 위 (Park_rest_joint)
+#       --movel--> ③ 뻗은 자세 (Park_reach_joint, 받침대에서 위로 — park_v_touch 로 천천히)
+#       --movel--> ② 든 자세   (Park_lift_joint,  베이스 -Y 로 물러남)
+#       --movel--> ① 회전 자세 (Park_turn_joint,  TCP 를 아래로)
 #       --movej--> 홈           (Home_joint — 홈에 닿으면 276 = 1, 360 = 4 = 로봇팔 ready)
-#  회전 자세 Park_turn_joint 는 쓰지 않는다(2026-12-01).
 #
 #  중간에 멈췄으면(어느 자세에 서 있으면) 그 다음 자세부터 이어 간다. 이미 홈이면 움직이지 않고
 #  ready 만 알린다. 저장한 자세 어디에도 있지 않으면 움직이지 않는다.
@@ -80,19 +80,22 @@ end
 
 
 def uk_stage():
-  # 지금 서 있는 자세(홈에서 먼 순서): 0 홈 · 1 뻗은 자세 · 2 든 자세 · 3 받침대 위 · -1 어디도 아님.
+  # 지금 서 있는 자세: 0 홈 · 1 회전 자세 · 2 든 자세 · 3 뻗은 자세 · 4 받침대 위 · -1 어디도 아님.
   # 홈 쪽부터 본다 — 이미 홈이면 아무것도 하지 않는다.
   if (uk_near(Home_joint)):
     return 0
   end
-  if (uk_near(Park_reach_joint)):
+  if (uk_near(Park_turn_joint)):
     return 1
   end
   if (uk_near(Park_lift_joint)):
     return 2
   end
-  if (uk_near(Park_rest_joint)):
+  if (uk_near(Park_reach_joint)):
     return 3
+  end
+  if (uk_near(Park_rest_joint)):
+    return 4
   end
   return -1
 end
@@ -140,9 +143,9 @@ if (read_port_register(328, True) == 1):
   end
 end
 
-# ---- 저장한 세 자세가 다 있어야 움직인다 ------------------------------------
-if (uk_set(Park_reach_joint) == False or uk_set(Park_lift_joint) == False or uk_set(Park_rest_joint) == False):
-  uk_stop("UNPARK: TEACH Park_reach/lift/rest_joint FIRST", True)
+# ---- 저장한 네 자세가 다 있어야 움직인다 ------------------------------------
+if (uk_set(Park_turn_joint) == False or uk_set(Park_lift_joint) == False or uk_set(Park_reach_joint) == False or uk_set(Park_rest_joint) == False):
+  uk_stop("UNPARK: TEACH Park_turn/lift/reach/rest_joint FIRST", True)
 end
 
 # ---- 속도 : 기준값에서 매번 새로 정한다(dus6_init 과 같은 상한) -----------------
@@ -177,11 +180,17 @@ if (uk_s > 0):
   write_port_register(360, 3)
   write_port_register(276, 0)
 end
-if (uk_s == 3):
+if (uk_s == 4):
+  #movel(get_forward_kin(Park_reach_joint), a = uk_al, v = uk_vt)
   movel(get_forward_kin(Park_lift_joint), a = uk_al, v = uk_vl)
 end
-if (uk_s >= 2):
+if (uk_s >= 3):
+  #movel(get_forward_kin(Park_lift_joint), a = uk_al, v = uk_vl)
   movej(Park_reach_joint, a = uk_aj, v = uk_vj)
+end
+if (uk_s >= 2):
+  #movel(get_forward_kin(Park_turn_joint), a = uk_al, v = uk_vl)
+  sleep(0.05)
 end
 if (uk_s >= 1):
   movej(Home_joint, a = uk_aj, v = uk_vj)

@@ -1,12 +1,12 @@
-<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-11-27 15:26:01">
+<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-12-02 15:20:35">
   <versionInfo>
     <lastSavedVersion project="RT ROBOT" major="2" minor="16" bugfix="1" commitHashInfo="49efb41A" additionalInfo="" buildDate="2026-08-13 07:47:09"/>
     <createdVersion project="RT ROBOT" major="2" minor="15" bugfix="0" commitHashInfo="00cb5e6" additionalInfo="" buildDate="2026-01-16 06:45:14"/>
   </versionInfo>
-  <ToolIoConfig enabled="false" baudRate="BAUD_115200" parity="NONE" stopBits="ONE" usageMode="SCRIPT" modbusRTUMode="false" rxIdleChars="1.5" txIdleChars="3.5" toolAnalogInputDomain="0" toolAnalogOutputDomain="0" toolAnalogWorkMode="3" toolDigitalWorkMode="0" toolOutputVoltage="TOOL_VOLTAGE_0V">
-    <digitalIO index="0" enabled="false" output="false" outputMode="0"/>
-    <digitalIO index="1" enabled="false" output="false" outputMode="0"/>
-    <digitalIO index="2" enabled="false" output="false" outputMode="0"/>
+  <ToolIoConfig enabled="false" baudRate="BAUD_115200" parity="NONE" stopBits="ONE" usageMode="SCRIPT" modbusRTUMode="false" rxIdleChars="1.5" txIdleChars="3.5" toolAnalogInputDomain="0" toolAnalogOutputDomain="0" toolAnalogWorkMode="3" toolDigitalWorkMode="0" toolOutputVoltage="TOOL_VOLTAGE_24V">
+    <digitalIO index="0" enabled="true" output="false" outputMode="0"/>
+    <digitalIO index="1" enabled="true" output="false" outputMode="0"/>
+    <digitalIO index="2" enabled="true" output="false" outputMode="0"/>
     <digitalIO index="3" enabled="false" output="false" outputMode="0"/>
   </ToolIoConfig>
   <ControlConfig/>
@@ -99,18 +99,18 @@
     </Conveyor>
   </ConveyorConfig>
   <SafetyConfigurationSettings>
-[MiscConfiguration]
-teachPendant = 1
-
-[SafetyHome]
-sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
-homePosition = [NaN,NaN,NaN,NaN,NaN,NaN]
-
 [Safety Tool 0]
 name = \ud234
 sourceToolId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
 radius = 0.0
 toolPosition = [0.0,0.0,0.0]
+
+[SafetyHome]
+sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
+homePosition = [NaN,NaN,NaN,NaN,NaN,NaN]
+
+[MiscConfiguration]
+teachPendant = 1
 
 [NormalModeSafetyLimits]
 maxTcpSpeed = 0.25
@@ -142,14 +142,8 @@ maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,
 minJointRevolutions = [-2,-2,-2,-2,-2,-2]
 maxJointRevolutions = [1,1,1,1,1,1]
 
-[ToolOrientation]
-sourceFrameId = a18fa869-44e6-4446-904b-9265d7edf270
-planeNormal = [0.0,0.0,0.0]
-deviation = 181.0
-sourceTcpId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
-inclination = 0.0
-azimuth = 0.0
-mode = DISABLED
+[ThreePositionEnabling]
+allowManualHighSpeed = 1
 
 [SafetyIOConfigurationInputs]
 emergencyStopInputA = 255
@@ -185,8 +179,14 @@ configOut2and3_OSSD = 0
 configOut4and5_OSSD = 0
 configOut6and7_OSSD = 0
 
-[ThreePositionEnabling]
-allowManualHighSpeed = 1
+[ToolOrientation]
+sourceFrameId = a18fa869-44e6-4446-904b-9265d7edf270
+planeNormal = [0.0,0.0,0.0]
+deviation = 181.0
+sourceTcpId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
+inclination = 0.0
+azimuth = 0.0
+mode = DISABLED
 
 [Checksum]
 robotType = 6212

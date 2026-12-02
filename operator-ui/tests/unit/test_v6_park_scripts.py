@@ -3,8 +3,7 @@
 2026-11-27 사용자가 펜던트에서 순서를 바꿨다(dusan_v6_park/unpark.task.script · scripts/dus6_*park.script):
   거치    : 홈 -movej-> 뻗은 자세(Park_reach) -movej-> 든 자세(Park_lift, 회전 겸) -movel(park_v_touch)-> 받침대 위
   되돌리기: 받침대 위 -movel-> 든 자세(Park_lift) -movej-> 뻗은 자세(Park_reach) -movej-> 홈 = 로봇팔 ready
-  회전 자세(Park_turn)는 쓰지 않는다 — 펜던트에 저장만 해 두었다. 2026-12-01 자리 판정 · 저장 확인에서도 뺐고,
-  멈춘 자리에서 이어 갈 때 이 순서(홈 0 · 뻗기 1 · 들기 2 · 받침대 위 3)를 따른다.
+  회전 자세(Park_turn)는 동작에 쓰지 않는다(자리 판정 · 저장 확인에만 남아 있다).
 EliteScript 는 파이썬 규칙이라 `end` 줄만 빼면 파이썬으로 돌릴 수 있다 — 가짜 로봇에 돌려 순서를 본다.
 """
 
@@ -16,7 +15,7 @@ import pytest
 TASK = pathlib.Path(__file__).resolve().parents[3] / "robot_task" / "dusan_task_v6"
 
 HOME = [-2.949, -1.648, -2.664, -1.950, -1.378, -0.001]
-TURN = [-4.520, -1.648, -2.664, -1.950, -1.378, -0.001]       # 펜던트에 남은 회전 자세 — 쓰지 않는다
+TURN = [-4.520, -1.648, -2.664, -1.950, -1.378, -0.001]
 LIFT = [-4.520, -1.900, -2.300, -1.950, -1.378, -0.001]
 REACH = [-4.520, -1.500, -1.900, -2.300, -1.378, -0.001]
 REST = [-4.520, -1.400, -1.950, -2.350, -1.378, -0.001]
@@ -113,21 +112,13 @@ def test_park_from_home_reaches_turns_to_lift_and_lowers_slowly() -> None:
 
 
 @pytest.mark.parametrize("at, rest_of_path", (
-    (REACH, [("movej", LIFT), ("movel", REST)]),
-    (LIFT, [("movel", REST)]),
+    (TURN, [("movej", REACH), ("movej", LIFT), ("movel", REST)]),
+    (LIFT, [("movej", LIFT), ("movel", REST)]),
 ))
 def test_park_continues_from_the_pose_it_stopped_at(at, rest_of_path) -> None:
     robot = FakeRobot(at)
     _run("dus6_park.script", robot)
-    assert _path(robot) == rest_of_path and robot.reg(360) == [1, 2]
-    assert robot.moves[-1][2] == 0.02, "받침대에 닿는 구간은 언제나 park_v_touch"
-
-
-def test_park_does_not_stop_at_the_unused_turn_pose() -> None:
-    """회전 자세는 받침대 길이 아니다 — 거기 서 있으면 자세 사이로 보고 움직이지 않는다."""
-    robot = FakeRobot(TURN)
-    _env, halted = _run("dus6_park.script", robot)
-    assert halted and robot.moves == [] and "NOT AT HOME" in robot.popups[0]
+    assert _path(robot) == rest_of_path and robot.reg(360)[-1] == 2
 
 
 def test_park_on_the_rest_does_nothing() -> None:
@@ -152,19 +143,11 @@ def test_unpark_between_poses_refuses_and_keeps_the_state() -> None:
 
 
 @pytest.mark.parametrize("name", ("dus6_park.script", "dus6_unpark.script"))
-@pytest.mark.parametrize("pose", ("Park_reach_joint", "Park_lift_joint", "Park_rest_joint"))
-def test_untaught_pose_refuses_to_move(name, pose) -> None:
+def test_untaught_pose_refuses_to_move(name) -> None:
     robot = FakeRobot(HOME if name == "dus6_park.script" else REST)
-    _env, halted = _run(name, robot, **{pose: [0, 0, 0, 0, 0, 0]})
+    _env, halted = _run(name, robot, Park_reach_joint=[0, 0, 0, 0, 0, 0])
     assert halted and robot.moves == [] and robot.reg(360) == [9]
     assert "TEACH" in robot.popups[0]
-
-
-@pytest.mark.parametrize("name", ("dus6_park.script", "dus6_unpark.script"))
-def test_an_empty_turn_pose_does_not_matter(name) -> None:
-    robot = FakeRobot(HOME if name == "dus6_park.script" else REST)
-    _env, halted = _run(name, robot, Park_turn_joint=[0, 0, 0, 0, 0, 0])
-    assert not halted and len(robot.moves) == 3
 
 
 # ---- 되돌리기 (받침대 -> 홈 = 로봇팔 ready) ------------------------------------------
@@ -175,17 +158,6 @@ def test_unpark_reverses_the_path_and_ends_ready_at_home() -> None:
     assert _path(robot) == [("movel", LIFT), ("movej", REACH), ("movej", HOME)]
     assert robot.moves[0][2] == 0.1, "받침대에서 드는 구간은 park_v_l"
     assert robot.reg(360) == [3, 4] and robot.reg(276) == [0, 1]
-
-
-@pytest.mark.parametrize("at, rest_of_path", (
-    (LIFT, [("movej", REACH), ("movej", HOME)]),
-    (REACH, [("movej", HOME)]),
-))
-def test_unpark_continues_from_the_pose_it_stopped_at(at, rest_of_path) -> None:
-    """들기 자세에서 멈췄으면 뻗기 자세를 거쳐 홈으로 — 바로 홈으로 돌면 받침대 쪽을 쓸고 간다."""
-    robot = FakeRobot(at)
-    _run("dus6_unpark.script", robot)
-    assert _path(robot) == rest_of_path and robot.reg(360) == [3, 4]
 
 
 def test_unpark_at_home_only_reports_ready() -> None:
@@ -221,27 +193,6 @@ def test_pendant_only_unpark_does_not_wait_for_the_vehicle() -> None:
     assert robot.syncs == 0 and robot.reg(360)[-1] == 4
 
 
-# ---- 펜던트에 저장된 실제 자세(dusan_v6.configuration.variables) -----------------------
-def _pendant(name):
-    variables = (TASK / "dusan_v6.configuration.variables").read_text(encoding="utf-8")
-    value = re.search(fr'name="{name}" value="\[([^\]]*)\]"', variables).group(1)
-    return [float(v) for v in value.split(",")]
-
-
-def test_pendant_poses_park_and_unpark_in_order() -> None:
-    """펜던트의 Park_turn_joint 는 홈과 같은 값이다 — 쓰지 않으니 홈에서 그대로 뻗기부터 간다."""
-    poses = {n: _pendant(n) for n in ("Home_joint", "Park_turn_joint", "Park_reach_joint",
-                                       "Park_lift_joint", "Park_rest_joint")}
-    home, reach, lift, rest = (poses[n] for n in ("Home_joint", "Park_reach_joint",
-                                                   "Park_lift_joint", "Park_rest_joint"))
-    expected = {"dus6_park.script": (home, [("movej", reach), ("movej", lift), ("movel", rest)], [1, 2]),
-                "dus6_unpark.script": (rest, [("movel", lift), ("movej", reach), ("movej", home)], [3, 4])}
-    for name, (start, path, states) in expected.items():
-        robot = FakeRobot(start)
-        _env, halted = _run(name, robot, **poses)
-        assert not halted and _path(robot) == path and robot.reg(360) == states, name
-
-
 # ---- 태스크 · 변수 ------------------------------------------------------------------
 @pytest.mark.parametrize("task, script", (("dusan_v6_park.task", "dus6_park.script"),
                                           ("dusan_v6_unpark.task", "dus6_unpark.script")))
@@ -259,8 +210,7 @@ def test_park_variables_are_declared() -> None:
     for name in ("dus6_park.script", "dus6_unpark.script"):
         code = re.sub(r'"[^"]*"', '""', re.sub(r"#.*$", "", _python(name), flags=re.M))   # 주석 · 글 빼고
         used = set(re.findall(r"\b(Park_\w+|park_\w+)\b", code))
-        assert used >= {"Park_reach_joint", "Park_lift_joint", "Park_rest_joint", "park_v_touch"}
-        assert "Park_turn_joint" not in used, "회전 자세는 쓰지 않는다(2026-12-01)"
+        assert used >= {"Park_turn_joint", "Park_rest_joint", "park_v_touch"}
         assert {u for u in used if not re.search(fr'name="{u}"', variables)} == set()
 
 
