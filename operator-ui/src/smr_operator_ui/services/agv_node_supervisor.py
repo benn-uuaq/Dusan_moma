@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -76,6 +77,8 @@ class AgvNodeSupervisor(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._process: subprocess.Popen | None = None
+        #: 우리가 컨트롤러를 띄운 시각(monotonic). 안 띄웠으면 None — 앱이 시작 직후 카메라 703 을 리셋하는 데 쓴다.
+        self.started_at: float | None = None
         self._log = None
         self.plc_host = "192.168.11.10"
         self.plc_port = 8501
@@ -306,6 +309,9 @@ class AgvNodeSupervisor(QObject):
             self.activity.emit("AGV 제어 노드(steer_agv_controller_py)를 찾지 못했습니다 — 워크스페이스를 빌드 · "
                                "소싱했는지 확인하세요(colcon build · source install/setup.bash).")
             return False
+        # 마커 노드(카메라)를 먼저 띄운다(2026-12-02) — 컨트롤러는 camera_required 면 뜬 뒤 startup_grace(3 s)
+        # 안에 카메라 영상 신호가 없으면 703 을 걸어 리셋 전까지 둔다. 카메라를 여는 데 몇 초 걸린다.
+        problems = self._start_helpers()
         try:
             LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             DEBUG_LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -315,11 +321,12 @@ class AgvNodeSupervisor(QObject):
                 start_new_session=True, preexec_fn=_die_with_parent, env=os.environ.copy())
         except OSError as exc:
             self._process = None
+            self._stop_helpers(2.0)
             self._set_state(f"못 띄움 — {exc}")
             self.activity.emit(f"AGV 제어 노드 실행 실패: {exc}")
             return False
+        self.started_at = time.monotonic()
         writes = "읽기 · 쓰기" if self.writes else "읽기만"
-        problems = self._start_helpers()
         marker = (f" · 마커 카메라 {self.marker_device}" if self.marker_running
                   else " · 마커 노드 꺼짐(ALIGN 불가)" if self.marker_enabled else "")
         self._set_state(f"RCS 가 실행 중 — PLC {self.endpoint()} ({writes}){marker}")
@@ -334,6 +341,7 @@ class AgvNodeSupervisor(QObject):
         """우리가 띄운 노드만 거둔다(카메라 TF · 마커 노드 포함)."""
         self._watch.stop()
         self._stop_helpers(timeout)
+        self.started_at = None
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
             process.terminate()

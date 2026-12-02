@@ -4792,6 +4792,47 @@ class OperatorWindow(QMainWindow):
             self.erut_session.clear_error("E1002")
         self.main_screen.show_activity("비상정지가 모두 풀렸습니다 — 확인 뒤 다시 시작하세요.")
 
+    #: 카메라 영상 끊김 — AGV 노드 camera_required(마커 노드를 RCS 가 함께 띄울 때, 2026-12-02).
+    CAMERA_FAULT = 703
+    #: RCS 가 AGV 노드를 띄운 뒤 이 안에 생긴 703 은 카메라가 켜지는 중이라 보고 리셋한다 [s].
+    STARTUP_CAMERA_RESET_S = 60.0
+    #: 리셋을 다시 보내기까지 [s].
+    CAMERA_RESET_RETRY_S = 3.0
+
+    def _reset_startup_camera_fault(self, status: dict) -> None:
+        """AGV 노드 시작 직후 걸린 카메라 703 을 리셋으로 푼다(2026-12-02 현장 — 캘리브레이션이 703 으로 멈췄다).
+
+        AGV 노드는 camera_required 면 뜬 뒤 startup_grace(3 s) 안에 마커 노드의 카메라 영상 신호가 없으면 703 을
+        걸고 **리셋 전까지 둔다**. 카메라를 열어 첫 영상을 받기까지 그보다 오래 걸려 RCS 가 노드를 띄우자마자
+        703 이 남았다. RCS 가 띄운 노드이고 띄운 지 STARTUP_CAMERA_RESET_S 안이면 리셋을 보낸다 — 카메라가 정말
+        안 들어오면 AGV 노드가 리셋을 거절해 703 이 남고, 그때는 카메라를 확인하라고 한 번 알린다. 운전 중
+        (시작 뒤 한참 지나)의 703 은 진짜 카메라 끊김이라 건드리지 않는다.
+        """
+        code = int(status.get("error_code", 0) or 0)
+        if code != self.CAMERA_FAULT:
+            self._camera_reset_told = False
+            return
+        started = getattr(getattr(self, "agv_node", None), "started_at", None)
+        if started is None:
+            return                                   # RCS 가 띄운 노드가 아니다(외부 PC · 따로 띄움)
+        now = time.monotonic()
+        if now - started > self.STARTUP_CAMERA_RESET_S:
+            if not getattr(self, "_camera_reset_told", False) and getattr(self, "_camera_reset_at", None):
+                self._camera_reset_told = True
+                self.main_screen.show_activity(
+                    f"AGV 노드를 띄운 뒤 {int(self.STARTUP_CAMERA_RESET_S)}초가 지나도 카메라 영상이 들어오지 않습니다"
+                    f"(차량 오류 703) — 마커 카메라 장치(연결 설정 「마커 카메라」 {self.agv_node.marker_device})와 "
+                    "~/.ros/log/smr_agv_marker.log 를 확인하세요.")
+            return
+        if now - getattr(self, "_camera_reset_at", -1e9) < self.CAMERA_RESET_RETRY_S:
+            return
+        if any(m.moving for m in (self.amr, self.lift, self.outrigger)):
+            return
+        self._camera_reset_at = now
+        self.vehicle.control(reset=True)
+        self.main_screen.show_activity(
+            "AGV 노드 시작 직후 카메라 영상 끊김(703) — 마커 카메라가 켜지는 중이라 차량에 리셋을 보냅니다.")
+
     def _on_vehicle_error(self, status: dict) -> None:
         """차량 오류(error_code ≠ 0)가 생기거나 풀렸다 — RCS_AGV 인터페이스 「차량 오류 번호」(2026-11-19).
 
@@ -5581,6 +5622,8 @@ class OperatorWindow(QMainWindow):
         self.vehicle.start_requested.connect(self._on_vehicle_start_button)
         # PLC 연결 — 차량 상태로 본다(상단 PLC · 연결 설정), 끊기면 「PLC 다시 연결」 = 차량 리셋(2026-11-20).
         self.vehicle.status_changed.connect(self._show_plc_status)
+        # RCS 가 띄운 AGV 노드가 시작 직후 걸어 둔 카메라 703 을 푼다(2026-12-02).
+        self.vehicle.status_changed.connect(self._reset_startup_camera_fault)
         self.vehicle.online_changed.connect(lambda online: None if online else self._show_plc_status(None))
         self.vehicle.command_result.connect(self._on_plc_reconnect_result)
         self.screens["connection"].plc_reconnect_requested.connect(self._request_plc_reconnect)

@@ -158,6 +158,8 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
     ("FINISH requires stationary automatic mode and idle lift",
      "작업 끝(FINISH)은 자동 모드에서 차량이 서 있고 리프트가 쉬고 있을 때만 됩니다"),
     ("reset cause still active", "리셋할 원인(오류 · 비상정지 · 접근 감지)이 아직 남아 있습니다"),
+    ("PLC accepted RESET but fault is still active",
+     "리셋은 받았지만 오류 원인이 아직 남아 있습니다(카메라 703 이면 마커 카메라 영상이 아직 안 들어옵니다)"),
     ("reset requires stationary state", "리셋은 차량이 서 있을 때만 됩니다"),
     ("busy, missing or duplicate job_id", "작업 번호가 비었거나 이미 쓴 번호입니다(또는 다른 작업 중)"),
     ("QR origin and alignment completion feedback unavailable",

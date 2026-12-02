@@ -63,8 +63,10 @@ def test_start_stop_and_state(supervisor, tmp_path, monkeypatch):
     # 마커 노드를 못 띄우면(보정 파일 없음) 컨트롤러는 그대로 돌고 곡판 ALIGN 이 안 된다고 알린다.
     assert "마커 노드 꺼짐" in node.state and "곡판 ALIGN 준비 못 함" in said[-1]
     assert not node.start(), "이미 돌면 또 띄우지 않는다"
+    assert node.started_at is not None, "앱이 시작 직후 카메라 703 을 가리는 데 쓴다"
     node.stop()
     assert not node.running and node.state == "꺼짐" and states[-1] == "꺼짐"
+    assert node.started_at is None
 
 
 def test_does_not_start_when_another_vehicle_node_is_there(supervisor, tmp_path, monkeypatch):
