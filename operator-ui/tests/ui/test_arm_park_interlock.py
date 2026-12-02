@@ -312,3 +312,62 @@ def test_calibration_waits_for_the_node_to_restore_the_parked_state(window) -> N
     assert ran == [] and "home" not in window.commands and "rest" not in window.commands
     window._on_arm_park(PARKED)                  # 노드 _settle_arm_rest
     assert ran == ["drive"] and "home" not in window.commands and "rest" not in window.commands
+
+
+# ---- 파킹을 보냈다는 표시가 남아 다음 구역부터 파킹이 안 나가던 문제 (2026-12-02) -----------------
+def _at_home(w) -> None:
+    w._on_robot_task_state(3)
+    w._on_arm_park(READY)
+    w._on_robot_at_home(True)
+
+
+def test_park_task_that_stops_off_the_rest_is_reported_and_parking_is_sent_again(window, qtbot) -> None:
+    """받침대 태스크가 펜던트 팝업 등으로 360 = 2 전에 멈췄다 — E9206 으로 알리고 표시를 푼다. 다음 주행 때
+    파킹을 다시 보낸다(예전에는 「팔을 받침대에 올린 뒤 주행합니다」만 뜨고 아무것도 안 나갔다)."""
+    window.REST_END_GRACE_MS = 50
+    _at_home(window)
+    window._rest_before_drive(lambda: None)
+    assert window.commands.count("rest") == 1 and window._rest_sent
+    window._on_robot_task_state(1)              # 받침대 태스크가 돈다
+    window._on_robot_at_home(False)
+    window._on_arm_park(1)
+    window._on_robot_task_state(3)              # 자세 사이에서 멈춤 — 360 은 1
+    qtbot.waitUntil(lambda: not window._rest_sent, timeout=2000)
+    assert "E9206" in window.main_screen.activity_label.text() or window._pending_motions == []
+
+    _at_home(window)                            # 작업자가 홈으로 되돌렸다
+    window._rest_before_drive(lambda: None)
+    assert window.commands.count("rest") == 2, "다음 주행 때 파킹을 다시 보낸다"
+
+
+def test_park_that_never_starts_times_out(window, qtbot) -> None:
+    window.REST_START_TIMEOUT_MS = 100
+    _at_home(window)
+    window._rest_before_drive(lambda: None)
+    assert window._rest_sent
+    qtbot.waitUntil(lambda: not window._rest_sent, timeout=2000)
+    window._rest_before_drive(lambda: None)
+    assert window.commands.count("rest") == 2
+
+
+def test_stop_forgets_a_pending_park(window) -> None:
+    _at_home(window)
+    window._rest_before_drive(lambda: None)
+    assert window._rest_sent
+    window._stop_job_locally()
+    assert not window._rest_sent and not window._auto_rest_sent
+
+
+def test_normal_home_reply_clears_the_unpark_flag(window) -> None:
+    window._unpark_sent = True
+    window._note_unpark_reply("home", True, "[move_home] 홈으로 갑니다")
+    assert not window._unpark_sent
+
+
+def test_unpark_that_stops_away_from_home_clears_the_flag(window, qtbot) -> None:
+    window.REST_END_GRACE_MS = 50
+    _parked(window)
+    window._unpark_sent = True
+    window._on_robot_task_state(1)
+    window._on_robot_task_state(3)              # 차량 미고정으로 멈춤 — 홈이 아니다
+    qtbot.waitUntil(lambda: not window._unpark_sent, timeout=2000)

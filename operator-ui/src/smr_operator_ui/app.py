@@ -1066,6 +1066,7 @@ class OperatorWindow(QMainWindow):
         self._pending_motions.clear()       # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []           # 일시정지로 세워 둔 이동의 목표도 버린다
         self._auto_home_sent = False
+        self._forget_rest()                 # 파킹을 기다리던 표시도 — 다음 주행 때 다시 보낸다
         self._motion_wait_timer.stop()
         self._zero_scan_outputs("ERUT 정지")
         self._cancel_measured_lap()          # 먼저 — 아래가 한 바퀴 기록을 지운다
@@ -1865,12 +1866,68 @@ class OperatorWindow(QMainWindow):
     def _lift_at_zero(self) -> bool:
         return self.lift.position <= self.REST_LIFT_TOLERANCE_MM
 
+    #: 파킹 명령을 보낸 뒤 받침대 태스크가 이 안에 돌기 시작해야 한다 [ms] — 노드는 remoteControl -on ·
+    #: stop · task -p · play 를 차례로 보낸다(몇 초). 넘으면 E9206 으로 알리고 표시를 푼다(2026-12-02).
+    REST_START_TIMEOUT_MS = 20_000
+    #: 받침대 태스크가 멈춘 뒤 360 = 2 가 들어오기를 기다리는 시간 [ms].
+    REST_END_GRACE_MS = 1500
+
     def _send_rest(self) -> None:
-        """팔을 홈에서 받침대 위로 — 노드가 받침대 태스크(dusan_v6_park)를 튼다."""
+        """팔을 홈에서 받침대 위로 — 노드가 받침대 태스크(dusan_v6_park)를 튼다.
+
+        보낸 뒤 실제로 받침대 태스크가 돌고(태스크 실행 중) 360 = 2 로 끝나는지 지켜본다(2026-12-02). 예전에는
+        「보냈다」 표시(_rest_sent)가 360 = 2 가 되거나 노드가 거절할 때만 풀려, 노드 응답이 없거나 태스크가
+        펜던트 팝업 · 정지로 중간에 멈추면 표시가 남았다 — 그 뒤 구역마다 「팔을 받침대에 올린 뒤 주행합니다」만
+        뜨고 파킹 명령은 다시 나가지 않았다(자동 진행 몇 구역 뒤 현장).
+        """
         self._rest_sent = True
+        self._rest_task_seen = False
+        self._rest_end_check = False
         self._scan_task_loaded = False             # 노드가 받침대 태스크(dusan_v6_park)로 바꿔 끼운다
         self.main_screen.show_activity("로봇 팔을 받침대에 올립니다(파킹).")
+        self._rest_watch_id = getattr(self, "_rest_watch_id", 0) + 1
+        watch_id = self._rest_watch_id
+        _call_later(self, self.REST_START_TIMEOUT_MS, lambda: self._check_rest_started(watch_id))
         self.ros_status.call_command("rest")
+
+    def _forget_rest(self) -> None:
+        """파킹을 기다리는 표시를 푼다 — 정지 · 실패 · 끝났을 때. 걸어 둔 감시도 버린다."""
+        self._rest_sent = False
+        self._auto_rest_sent = False
+        self._rest_task_seen = False
+        self._rest_end_check = False
+        self._rest_watch_id = getattr(self, "_rest_watch_id", 0) + 1
+
+    def _check_rest_started(self, watch_id: int) -> None:
+        """파킹을 보냈는데 받침대 태스크가 끝내 돌지 않았다 — 노드 응답 없음 · 태스크를 못 틂."""
+        if watch_id != getattr(self, "_rest_watch_id", 0) or not getattr(self, "_rest_sent", False):
+            return
+        if getattr(self, "_rest_task_seen", False) or getattr(self, "_arm_park", 0) == self.ARM_PARKED:
+            return
+        self._rest_failed(f"파킹 명령을 보냈지만 {self.REST_START_TIMEOUT_MS // 1000}초 안에 받침대 태스크가 "
+                          "시작되지 않았습니다 — 로봇 노드 응답 · 펜던트(태스크 파일 · 원격 모드)를 확인하세요")
+
+    def _watch_rest_task(self) -> None:
+        """파킹 중 태스크 상태 — 받침대 태스크가 돈 것을 보고, 멈췄는데 받침대 위(2)가 아니면 실패로 푼다."""
+        if not getattr(self, "_rest_sent", False):
+            return
+        if self._robot_task_running():
+            self._rest_task_seen = True
+            return
+        if (getattr(self, "_rest_task_seen", False) and getattr(self, "_arm_park", 0) != self.ARM_PARKED
+                and not getattr(self, "_rest_end_check", False)):
+            self._rest_end_check = True
+            watch_id = getattr(self, "_rest_watch_id", 0)
+            _call_later(self, self.REST_END_GRACE_MS, lambda: self._check_rest_finished(watch_id))
+
+    def _check_rest_finished(self, watch_id: int) -> None:
+        self._rest_end_check = False
+        if watch_id != getattr(self, "_rest_watch_id", 0) or not getattr(self, "_rest_sent", False):
+            return
+        if self._robot_task_running() or getattr(self, "_arm_park", 0) == self.ARM_PARKED:
+            return
+        self._rest_failed("받침대 태스크가 멈췄지만 팔이 받침대 위(360 = 2)가 아닙니다 — 펜던트 알림창"
+                          "(자세 사이 · 위치 미저장)이나 정지를 확인하세요")
 
     def _request_rest(self) -> None:
         """메인 화면 「로봇 거치」 — 로봇이 쉬고 있을 때만 받침대로 보낸다(홈 · 받침대 길에서)."""
@@ -1890,18 +1947,27 @@ class OperatorWindow(QMainWindow):
         self._send_rest()
 
     def _on_rest_command_result(self, name: str, ok: bool, message: str) -> None:
-        """거치 명령을 노드가 거절했다(태스크 없음 등) — 차량을 움직이지 않는다."""
-        if name != "rest" or ok:
+        """거치 명령의 노드 답. 거절이면 차량을 움직이지 않는다(태스크 없음 등).
+
+        받아들였으면 노드 답을 알림에 남긴다(2026-12-02 — 명령이 노드에 닿았는지 기록으로 가리려고). 노드가
+        「이미 받침대 위」라 아무것도 안 했으면 기다리던 표시를 푼다 — 360 은 바뀌지 않아 그 소식이 다시 안 온다.
+        """
+        if name != "rest":
             return
-        self._rest_failed(f"받침대 파킹를 못 했습니다 — {message}")
+        if not ok:
+            self._rest_failed(f"받침대 파킹를 못 했습니다 — {message}")
+            return
+        self.main_screen.show_activity(f"로봇 노드: {message}")
+        if "이미" in str(message) and getattr(self, "_arm_park", 0) == self.ARM_PARKED:
+            self._forget_rest()
+            self._run_pending_motions()
 
     def _rest_failed(self, text: str) -> None:
         """거치 실패 — 주행 전 거치를 기다리던 이동은 버리고 E2002(이동 안전 자세 실패)로 멈춘다.
 
         받침대 위가 아니면 차량을 움직이지 않는다(2026-11-26 「무조건 거치」) — 예전처럼 홈 자세로 달리지 않는다.
         """
-        self._rest_sent = False
-        self._auto_rest_sent = False
+        self._forget_rest()
         self._add_alarm("E9206", text)
         waiting = [entry for entry in self._pending_motions if entry[2] == "rest"]
         if not waiting:
@@ -2085,7 +2151,7 @@ class OperatorWindow(QMainWindow):
         before = getattr(self, "_arm_park", 0)
         self._arm_park = int(state)
         if self._arm_park == self.ARM_PARKED:
-            self._rest_sent = False
+            self._forget_rest()
         elif self._arm_park == self.ARM_UNTAUGHT and getattr(self, "_rest_sent", False):
             self._rest_failed("받침대 자세(Park_*_joint)가 펜던트에 저장되어 있지 않아 파킹을 못 했습니다")
         if (before == self.ARM_PARKED and self._arm_park != self.ARM_PARKED
@@ -2100,11 +2166,46 @@ class OperatorWindow(QMainWindow):
 
         360 이 0(전원을 껐다 켬)이어도 노드는 관절값으로 받침대 자세를 알아본다 — 응답으로도 본다.
         """
-        if name == "home" and ok and self.UNPARK_MARK in str(message):
+        if name != "home":
+            return
+        if ok and self.UNPARK_MARK in str(message):
             self._unpark_sent = True
             self._scan_task_loaded = False
             if self._motion_wait_timer.isActive():
                 self._motion_wait_timer.start(self._robot_wait_ms())
+        else:
+            # 보통 홈(받침대 길이 아니었다)이거나 거절 — 되돌리기를 기다리는 표시를 남기지 않는다(2026-12-02).
+            self._unpark_sent = False
+
+    def _watch_unpark_task(self) -> None:
+        """되돌리기 태스크가 홈에 닿기 전에 멈췄으면(차량 미고정 · 자세 사이 · 정지) 기다리는 표시를 푼다(2026-12-02).
+
+        표시가 남으면 주행 전 거치 · 홈 보내기가 「받침대로 오가는 중」으로 보고 아무것도 보내지 않고, 스캔
+        태스크가 도는 것도 받침대 태스크로 보고 지나쳐 E9203 이 났다.
+        """
+        if not getattr(self, "_unpark_sent", False):
+            self._unpark_task_seen = False
+            return
+        if self._robot_task_running():
+            self._unpark_task_seen = True
+            return
+        if (getattr(self, "_unpark_task_seen", False) and not getattr(self, "_robot_at_home", False)
+                and not getattr(self, "_unpark_end_check", False)):
+            # 태스크 멈춤과 홈 플래그는 따로 온다 — 잠시 뒤에도 홈이 아니면 멈춘 것으로 본다.
+            self._unpark_end_check = True
+            _call_later(self, self.REST_END_GRACE_MS, self._check_unpark_finished)
+
+    def _check_unpark_finished(self) -> None:
+        self._unpark_end_check = False
+        if (not getattr(self, "_unpark_sent", False) or self._robot_task_running()
+                or getattr(self, "_robot_at_home", False)):
+            return
+        self._unpark_task_seen = False
+        self._unpark_sent = False
+        self._auto_home_sent = False
+        self.main_screen.show_activity(
+            "받침대 되돌리기 태스크가 홈에 닿기 전에 멈췄습니다 — 펜던트 알림창(차량 고정 309 · 자세 사이)을 "
+            "확인하세요.")
 
     def _reload_scan_after_unpark(self) -> None:
         """되돌리기 태스크가 홈에서 끝났다 — 펜던트에 그 태스크가 올라가 있으니 스캔 태스크를 다시 불러 둔다."""
@@ -2121,6 +2222,8 @@ class OperatorWindow(QMainWindow):
         # 태스크가 돌면 팔은 홈이 아니다 — ERUT evt/home 을 바로 맞춘다.
         self.erut_session.refresh_status()
         self._watch_scan_task(self._robot_task_state)
+        self._watch_rest_task()
+        self._watch_unpark_task()
         if not self._robot_task_running():
             # 태스크가 끝났다 — 홈 이동까지 마친 시점이다. 미뤄 둔 것을 한다.
             self._reload_scan_after_unpark()
@@ -2666,6 +2769,7 @@ class OperatorWindow(QMainWindow):
         self._pending_motions.clear()          # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []              # 일시정지로 세워 둔 이동의 목표도 버린다
         self._auto_home_sent = False
+        self._forget_rest()                    # 파킹을 기다리던 표시도 — 다음 주행 때 다시 보낸다
         self._motion_wait_timer.stop()
         if self._job_running():
             self._zero_scan_outputs("RCS 정지")
@@ -4395,7 +4499,8 @@ class OperatorWindow(QMainWindow):
         def aligned() -> None:
             if getattr(self, "_calibration_lap", None) is lap and self._calibration_active():
                 self._secure_after_align(lap, "놓인 자리를 원점(QR)으로 잡았습니다(차량 없음 · 모의)")
-        QTimer.singleShot(self.DUMMY_ALIGN_MS, aligned)
+        # 창에 딸린 타이머로 건다 — QTimer.singleShot 은 창이 닫힌 뒤에도 불려 사라진 객체를 만졌다.
+        _call_later(self, self.DUMMY_ALIGN_MS, aligned)
 
     #: 더미 차량의 QR 정렬 흉내 시간 [ms].
     DUMMY_ALIGN_MS = 1000
