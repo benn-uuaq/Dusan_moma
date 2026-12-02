@@ -340,14 +340,43 @@ def test_park_task_that_stops_off_the_rest_is_reported_and_parking_is_sent_again
     assert window.commands.count("rest") == 2, "다음 주행 때 파킹을 다시 보낸다"
 
 
-def test_park_that_never_starts_times_out(window, qtbot) -> None:
-    window.REST_START_TIMEOUT_MS = 100
+def test_park_without_a_node_reply_times_out(window, qtbot) -> None:
+    """노드가 끝내 답하지 않으면(태스크도 안 돎) E9206 으로 풀고 다음 주행 때 다시 보낸다."""
+    window.REST_REPLY_TIMEOUT_MS = 100
     _at_home(window)
     window._rest_before_drive(lambda: None)
     assert window._rest_sent
     qtbot.waitUntil(lambda: not window._rest_sent, timeout=2000)
     window._rest_before_drive(lambda: None)
     assert window.commands.count("rest") == 2
+
+
+def test_slow_node_reply_is_not_a_failure(window, qtbot) -> None:
+    """노드는 task -p · play 를 다 보낸 뒤에 답한다 — 늦게 답해도(앞 명령 처리 중) 실패로 끊지 않는다(2026-12-02)."""
+    window.REST_START_TIMEOUT_MS = 100            # 예전 감시(보낸 때부터 20 초)라면 여기서 끊겼다
+    _at_home(window)
+    window._rest_before_drive(lambda: None)
+    qtbot.wait(300)
+    assert window._rest_sent, "답을 받기 전에는 태스크 시작 감시를 걸지 않는다"
+    said: list[str] = []
+    window.main_screen.activity_shown.connect(said.append)
+    window.ros_status.command_result.emit("rest", True, "[move_rest] 받침대 파킹 — 팔을 올립니다")
+    assert any("로봇 노드:" in t and "응답" in t for t in said), said
+    window._on_robot_task_state(1)
+    window._on_robot_at_home(False)
+    window._on_arm_park(1)
+    window._on_arm_park(PARKED)
+    window._on_robot_task_state(3)
+    assert not window._rest_sent, "받침대 위(2)가 되면 끝난다"
+
+
+def test_replied_park_that_never_runs_is_reported(window, qtbot) -> None:
+    """노드는 틀었다고 답했는데 태스크가 끝내 돌지 않았다 — E9206 으로 푼다."""
+    window.REST_START_TIMEOUT_MS = 100
+    _at_home(window)
+    window._rest_before_drive(lambda: None)
+    window.ros_status.command_result.emit("rest", True, "[move_rest] 받침대 파킹 — 팔을 올립니다")
+    qtbot.waitUntil(lambda: not window._rest_sent, timeout=2000)
 
 
 def test_stop_forgets_a_pending_park(window) -> None:

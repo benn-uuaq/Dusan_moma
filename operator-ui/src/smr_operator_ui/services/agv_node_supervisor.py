@@ -8,6 +8,7 @@
            --params-file <share>/steer_agv_bringup/config/controller.yaml
            -p plc_enabled:=true -p plc_host:=<PLC 주소> -p plc_port:=<포트>
            -p plc_writes_enabled:=<쓰기> -p debug_ui:=<조작 패널> -p debug_log_dir:=~/.ros/log/steer_agv_debug
+           -p camera_required:=<마커 노드를 함께 띄우면 true>
            -p max_lift_height:=<차량 설정 「리프트 한계 높이」 m>
          AGV 담당 실행 커맨드(src/steer_agv/command — ros2 launch steer_agv_bringup controller.launch.py …)의
          agv_controller 와 같다. 런치가 같이 띄우는 robot_state_publisher(TF · RViz 용)는 RCS 에 필요 없어 안 띄운다.
@@ -19,6 +20,9 @@
          robot_state_publisher(URDF robot_3.xacro — 카메라 장착 TF, cam_mount_rpy)와
          steer_agv_marker/marker_localizer(웹캠 · 보정 파일 · 마커 ID)도 띄운다 — 런치(controller.launch.py
          marker_camera:=true)가 띄우는 것과 같다. 둘이 못 떠도 컨트롤러는 그대로 돈다(ALIGN 만 안 된다).
+         런치의 marker_camera:=true 는 컨트롤러에 camera_required:=true 도 넘긴다(AGV 12-01 판 — 마커 노드의
+         /vehicle/marker_camera/available 가 camera_frame_timeout 넘게 안 오면 오류 703 CAMERA_VIDEO_LOST).
+         RCS 도 마커 노드를 띄울 때 같이 넘긴다(2026-12-02 — 예전에는 빠져 카메라가 끊겨도 703 이 안 났다).
          기록은 ~/.ros/log/smr_agv_marker.log · smr_agv_rsp.log.
 
 외부 PC 에서 시험할 때: 이 노드는 RCS 와 같은 ROS_DOMAIN_ID 로 네트워크에 열린다(ROS_LOCALHOST_ONLY 가 1 이
@@ -144,6 +148,10 @@ class AgvNodeSupervisor(QObject):
                             ("plc_writes_enabled", flag(self.writes)), ("debug_ui", flag(self.panel)),
                             ("debug_log_dir", str(DEBUG_LOG_DIR))):
             args += ["-p", f"{name}:={value}"]
+        # 마커 노드를 함께 띄우면 카메라 감시도 켠다 — 런치 marker_camera:=true 와 같다(2026-12-02).
+        # 마커 노드를 못 띄우는 구성(보정 파일 없음 · 미설치 · 끔)이면 켜지 않는다 — 켜면 703 으로 차량이 선다.
+        camera = self.marker_enabled and self.marker_command() is not None
+        args += ["-p", f"camera_required:={flag(camera)}"]
         if self.max_lift_m is not None and self.max_lift_m > 0:
             # 실수로 넘겨야 한다 — 노드가 1.5(float)로 선언해 "5" 처럼 정수로 주면 타입이 달라 뜨지 않는다.
             args += ["-p", f"max_lift_height:={float(self.max_lift_m):.3f}"]

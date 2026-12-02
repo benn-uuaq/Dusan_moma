@@ -42,6 +42,8 @@ def test_command_passes_the_plc_endpoint_after_the_params_file(supervisor, tmp_p
     # AGV 노드 기본 기록 폴더는 AGV 개발자 PC 경로(/home/rnd08/…) — 이 PC 경로로 바꿔 넘긴다.
     assert pairs[5].startswith("debug_log_dir:=") and pairs[5].endswith("steer_agv_debug")
     assert not any(p.startswith("max_lift_height") for p in pairs), "모르면 노드 기본값"
+    # 마커 노드를 못 띄우는 구성(여기서는 마커 실행 파일이 없다) — 카메라 감시를 켜지 않는다(켜면 703).
+    assert "camera_required:=false" in pairs
     node.max_lift_m = 5
     assert node.command()[-2:] == ["-p", "max_lift_height:=5.000"], "실수로 — 노드가 float 로 선언했다"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path / "없음"))
@@ -114,8 +116,18 @@ def test_marker_and_camera_tf_commands(tmp_path, monkeypatch) -> None:
     assert command[0] == str(exe)
     assert "device:=/dev/video2" in command and f"calibration_file:={calibration}" in command
     assert "marker_id:=0" in command
+    # 마커 노드를 함께 띄우면 컨트롤러에 camera_required:=true — 런치 marker_camera:=true 와 같다(2026-12-02).
+    controller = marker_prefix / "lib" / "steer_agv_controller_py" / "agv_controller"
+    controller.parent.mkdir(parents=True)
+    controller.write_text("#!/bin/sh\n")
+    controller.chmod(0o755)
+    assert "camera_required:=true" in node.command()
+    node.marker_enabled = False
+    assert "camera_required:=false" in node.command(), "마커 노드를 끄면 카메라 감시도 끈다"
+    node.marker_enabled = True
     node.marker_calibration = str(tmp_path / "없는.yaml")
     assert node.marker_command() is None, "보정 파일이 없으면 띄우지 않는다"
+    assert "camera_required:=false" in node.command(), "마커 노드를 못 띄우면 카메라 감시도 끈다"
 
 
 def test_connection_screen_marker_fields_reach_the_supervisor(qtbot) -> None:

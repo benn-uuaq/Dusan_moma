@@ -1866,9 +1866,13 @@ class OperatorWindow(QMainWindow):
     def _lift_at_zero(self) -> bool:
         return self.lift.position <= self.REST_LIFT_TOLERANCE_MM
 
-    #: 파킹 명령을 보낸 뒤 받침대 태스크가 이 안에 돌기 시작해야 한다 [ms] — 노드는 remoteControl -on ·
-    #: stop · task -p · play 를 차례로 보낸다(몇 초). 넘으면 E9206 으로 알리고 표시를 푼다(2026-12-02).
-    REST_START_TIMEOUT_MS = 20_000
+    #: 파킹 명령에 노드가 이 안에 답해야 한다 [ms]. 노드는 remoteControl -on · stop · task -p · play 를 다
+    #: 보낸 **뒤에** 답하고, 명령을 한 줄로 처리해 앞선 명령(구역 시작의 스캔 태스크 불러오기 등)이 끝나야
+    #: 시작한다 — 컨트롤러의 task -p 가 느리면 20 초를 넘긴다(2026-12-02 현장: 20 초 감시가 늦게 시작한
+    #: 정상 파킹을 끊었다). 넘으면 E9206 으로 알리고 표시를 푼다.
+    REST_REPLY_TIMEOUT_MS = 60_000
+    #: 노드가 받침대 태스크를 틀었다고 답한 뒤 이 안에 태스크가 돌거나 받침대 위(2)가 돼야 한다 [ms].
+    REST_START_TIMEOUT_MS = 15_000
     #: 받침대 태스크가 멈춘 뒤 360 = 2 가 들어오기를 기다리는 시간 [ms].
     REST_END_GRACE_MS = 1500
 
@@ -1883,11 +1887,13 @@ class OperatorWindow(QMainWindow):
         self._rest_sent = True
         self._rest_task_seen = False
         self._rest_end_check = False
+        self._rest_replied = False
+        self._rest_sent_at = time.monotonic()
         self._scan_task_loaded = False             # 노드가 받침대 태스크(dusan_v6_park)로 바꿔 끼운다
         self.main_screen.show_activity("로봇 팔을 받침대에 올립니다(파킹).")
         self._rest_watch_id = getattr(self, "_rest_watch_id", 0) + 1
         watch_id = self._rest_watch_id
-        _call_later(self, self.REST_START_TIMEOUT_MS, lambda: self._check_rest_started(watch_id))
+        _call_later(self, self.REST_REPLY_TIMEOUT_MS, lambda: self._check_rest_replied(watch_id))
         self.ros_status.call_command("rest")
 
     def _forget_rest(self) -> None:
@@ -1896,16 +1902,29 @@ class OperatorWindow(QMainWindow):
         self._auto_rest_sent = False
         self._rest_task_seen = False
         self._rest_end_check = False
+        self._rest_replied = False
         self._rest_watch_id = getattr(self, "_rest_watch_id", 0) + 1
 
-    def _check_rest_started(self, watch_id: int) -> None:
-        """파킹을 보냈는데 받침대 태스크가 끝내 돌지 않았다 — 노드 응답 없음 · 태스크를 못 틂."""
+    def _rest_progressed(self) -> bool:
+        return getattr(self, "_rest_task_seen", False) or getattr(self, "_arm_park", 0) == self.ARM_PARKED
+
+    def _check_rest_replied(self, watch_id: int) -> None:
+        """파킹을 보냈는데 노드가 끝내 답하지 않았다(받침대 태스크도 안 돌았다)."""
         if watch_id != getattr(self, "_rest_watch_id", 0) or not getattr(self, "_rest_sent", False):
             return
-        if getattr(self, "_rest_task_seen", False) or getattr(self, "_arm_park", 0) == self.ARM_PARKED:
+        if getattr(self, "_rest_replied", False) or self._rest_progressed():
             return
-        self._rest_failed(f"파킹 명령을 보냈지만 {self.REST_START_TIMEOUT_MS // 1000}초 안에 받침대 태스크가 "
-                          "시작되지 않았습니다 — 로봇 노드 응답 · 펜던트(태스크 파일 · 원격 모드)를 확인하세요")
+        self._rest_failed(f"파킹 명령에 로봇 노드가 {self.REST_REPLY_TIMEOUT_MS // 1000}초 안에 답하지 않았습니다 — "
+                          "로봇 노드 · 대시보드(29999) 연결을 확인하세요")
+
+    def _check_rest_started(self, watch_id: int) -> None:
+        """노드가 받침대 태스크를 틀었다고 답했는데 태스크가 끝내 돌지 않았다."""
+        if watch_id != getattr(self, "_rest_watch_id", 0) or not getattr(self, "_rest_sent", False):
+            return
+        if self._rest_progressed():
+            return
+        self._rest_failed(f"로봇 노드는 받침대 태스크를 틀었다고 답했지만 {self.REST_START_TIMEOUT_MS // 1000}초 안에 "
+                          "태스크가 돌지 않았습니다 — 펜던트(태스크 파일 · 알림창 · 원격 모드)를 확인하세요")
 
     def _watch_rest_task(self) -> None:
         """파킹 중 태스크 상태 — 받침대 태스크가 돈 것을 보고, 멈췄는데 받침대 위(2)가 아니면 실패로 푼다."""
@@ -1957,10 +1976,20 @@ class OperatorWindow(QMainWindow):
         if not ok:
             self._rest_failed(f"받침대 파킹를 못 했습니다 — {message}")
             return
-        self.main_screen.show_activity(f"로봇 노드: {message}")
+        sent_at = getattr(self, "_rest_sent_at", None)
+        took = f" (응답 {time.monotonic() - sent_at:.1f} s)" if sent_at is not None else ""
+        self.main_screen.show_activity(f"로봇 노드: {message}{took}")
+        if not getattr(self, "_rest_sent", False):
+            return
         if "이미" in str(message) and getattr(self, "_arm_park", 0) == self.ARM_PARKED:
             self._forget_rest()
             self._run_pending_motions()
+            return
+        # 노드가 태스크를 틀었다 — 이제부터 태스크가 도는지 본다.
+        self._rest_replied = True
+        if not self._rest_progressed():
+            watch_id = getattr(self, "_rest_watch_id", 0)
+            _call_later(self, self.REST_START_TIMEOUT_MS, lambda: self._check_rest_started(watch_id))
 
     def _rest_failed(self, text: str) -> None:
         """거치 실패 — 주행 전 거치를 기다리던 이동은 버리고 E2002(이동 안전 자세 실패)로 멈춘다.

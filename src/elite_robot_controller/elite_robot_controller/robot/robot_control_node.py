@@ -1114,8 +1114,20 @@ class RobotControlNode(Node):
             res.success = False
             res.message = f"[{name}] 받침대 태스크 경로({param})가 비어 있습니다."
             return res
-        self.robot_dash.robot_remote_control_on()
-        stop_reply = self.robot_dash.robot_stop()
+        # 단계마다 걸린 시간을 남긴다(2026-12-02 — 현장에서 파킹이 안 나갈 때 어디서 막혔는지 가리려고).
+        started = time.monotonic()
+        steps = []
+
+        def step(label, call):
+            t0 = time.monotonic()
+            reply = call()
+            steps.append(f"{label} {time.monotonic() - t0:.1f}s")
+            self.get_logger().info(f"[{name}] {label} -> {reply!r} ({time.monotonic() - t0:.1f}s)")
+            return reply
+
+        self.get_logger().info(f"[{name}] 받침대 태스크 시작 — {path}")
+        step("remoteControl -on", self.robot_dash.robot_remote_control_on)
+        stop_reply = step("stop", self.robot_dash.robot_stop)
         if stop_reply is None:
             self.get_logger().warn(f"[{name}] 태스크 정지 응답 없음 — {self.robot_dash.last_error}")
         time.sleep(self._HOME_AFTER_STOP_S)
@@ -1123,19 +1135,21 @@ class RobotControlNode(Node):
         load = f"task -p {path}"
         for label, call in ((load, lambda: self.robot_dash.send_command_29999(load)),
                             ("play", self.robot_dash.robot_play)):
-            reply = call()
+            reply = step(label, call)
             if reply is None or any(word in reply.lower() for word in self._DASH_REFUSALS):
                 why = reply if reply is not None else (
                     getattr(self.robot_dash, "last_error", "") or "응답 없음")
                 res.success = False
-                res.message = f"[{name}] 받침대 태스크 {label} 실패 — {why}"
+                res.message = (f"[{name}] 받침대 태스크 {label} 실패 — {why} "
+                               f"({', '.join(steps)})")
                 self.get_logger().warn(res.message)
                 return res
             if label != "play":
                 time.sleep(self._HOME_AFTER_STOP_S)
         res.success = True
-        res.message = f"[{name}] {mark} — {what}({path})."
-        self.get_logger().info(res.message)
+        res.message = (f"[{name}] {mark} — {what}({path}). "
+                       f"노드 처리 {time.monotonic() - started:.1f}s")
+        self.get_logger().info(f"{res.message} [{', '.join(steps)}]")
         return res
 
     #: 거치 명령이 받침대 태스크로 갔다는 표시.
@@ -1151,6 +1165,9 @@ class RobotControlNode(Node):
             res.success = False
             res.message = "[move_rest] 로봇에 연결되어 있지 않습니다."
             return res
+        self.get_logger().info(
+            f"[move_rest] 받음 — 태스크 {getattr(self, '_last_codes', {}).get('task_state')} · "
+            f"360 {getattr(self, '_last_codes', {}).get('arm_park')} · 홈 {self._at_home_now()}")
         if getattr(self, '_last_codes', {}).get('task_state') in (1, 2):
             res.success = False
             res.message = "[move_rest] 로봇 태스크가 도는 중이라 받침대로 보내지 않습니다."
