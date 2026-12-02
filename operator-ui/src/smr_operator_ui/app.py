@@ -4821,7 +4821,7 @@ class OperatorWindow(QMainWindow):
                 self._camera_reset_told = True
                 self.main_screen.show_activity(
                     f"AGV 노드를 띄운 뒤 {int(self.STARTUP_CAMERA_RESET_S)}초가 지나도 카메라 영상이 들어오지 않습니다"
-                    f"(차량 오류 703) — 마커 카메라 장치(연결 설정 「마커 카메라」 {self.agv_node.marker_device})와 "
+                    f"(차량 오류 703) — 마커 카메라 장치(연결 설정 「마커 카메라」 — 지금 {self.agv_node.camera_device()})와 "
                     "~/.ros/log/smr_agv_marker.log 를 확인하세요.")
             return
         if now - getattr(self, "_camera_reset_at", -1e9) < self.CAMERA_RESET_RETRY_S:

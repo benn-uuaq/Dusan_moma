@@ -58,8 +58,11 @@ RSP_LOG = Path.home() / ".ros" / "log" / "smr_agv_rsp.log"
 RSP_PARAMS = Path.home() / ".ros" / "smr_agv_rsp_params.yaml"
 #: 카메라 장착 각도(rad, 차체 왼쪽을 본다) — controller.launch.py 기본값.
 CAM_MOUNT_RPY = "0 0 1.5707963267948966"
-#: 마커 카메라 장치 기본값 — marker_localizer 기본(USB 웹캠).
-MARKER_DEVICE = "/dev/video2"
+#: 마커 카메라 장치 기본값 — 현장 PC 의 udev 고정 이름(AGV 담당 실행 명령 device:=/dev/camera_qr, 2026-12-02).
+#: /dev/videoN 번호는 꽂는 순서로 바뀌어 다른 카메라를 열 수 있다.
+MARKER_DEVICE = "/dev/camera_qr"
+#: 예전 기본값 — 저장값이 이것이고 /dev/camera_qr 가 있으면 그쪽을 쓴다(예전 기본값이 남은 PC 에서 703).
+OLD_MARKER_DEVICE = "/dev/video2"
 #: 보정 파일을 비워 두면 찾는 자리 — AGV 담당이 ChArUco 로 잰 1152×864 웹캠 보정값(설치본에 안 들어간다).
 MARKER_CALIBRATION = Path("src") / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
 
@@ -194,12 +197,23 @@ class AgvNodeSupervisor(QObject):
             return None
         return [str(exe), "--ros-args", "--params-file", str(RSP_PARAMS)]
 
+    def camera_device(self) -> str:
+        """마커 노드에 넘길 카메라 장치. 예전 기본값(/dev/video2)이 남아 있고 /dev/camera_qr 가 있으면 그쪽.
+
+        2026-12-02 현장 — AGV 담당 명령(device:=/dev/camera_qr)으로는 되고 RCS(/dev/video2)로는 카메라 영상이
+        안 들어와 703 이 났다. 일부러 다른 장치를 적었으면 그대로 쓴다.
+        """
+        device = (self.marker_device or "").strip() or MARKER_DEVICE
+        if device == OLD_MARKER_DEVICE and Path(MARKER_DEVICE).exists():
+            return MARKER_DEVICE
+        return device
+
     def marker_command(self) -> list[str] | None:
         exe = self._find(f"lib/{MARKER_PACKAGE}/{MARKER_EXECUTABLE}")
         calibration = self.marker_calibration_path()
         if exe is None or calibration is None:
             return None
-        return [str(exe), "--ros-args", "-p", f"device:={self.marker_device or MARKER_DEVICE}",
+        return [str(exe), "--ros-args", "-p", f"device:={self.camera_device()}",
                 "-p", f"calibration_file:={calibration}", "-p", f"marker_id:={int(self.marker_id)}"]
 
     def _start_helpers(self) -> list[str]:
@@ -327,7 +341,7 @@ class AgvNodeSupervisor(QObject):
             return False
         self.started_at = time.monotonic()
         writes = "읽기 · 쓰기" if self.writes else "읽기만"
-        marker = (f" · 마커 카메라 {self.marker_device}" if self.marker_running
+        marker = (f" · 마커 카메라 {self.camera_device()}" if self.marker_running
                   else " · 마커 노드 꺼짐(ALIGN 불가)" if self.marker_enabled else "")
         self._set_state(f"RCS 가 실행 중 — PLC {self.endpoint()} ({writes}){marker}")
         self.activity.emit(f"AGV 제어 노드를 시작했습니다 — PLC {self.endpoint()} ({writes}), "

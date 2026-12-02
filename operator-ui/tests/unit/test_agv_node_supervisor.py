@@ -116,7 +116,7 @@ def test_marker_and_camera_tf_commands(tmp_path, monkeypatch) -> None:
     assert node.marker_calibration_path() == calibration, "보정 파일을 비우면 워크스페이스에서 찾는다"
     command = node.marker_command()
     assert command[0] == str(exe)
-    assert "device:=/dev/video2" in command and f"calibration_file:={calibration}" in command
+    assert "device:=/dev/camera_qr" in command and f"calibration_file:={calibration}" in command
     assert "marker_id:=0" in command
     # 마커 노드를 함께 띄우면 컨트롤러에 camera_required:=true — 런치 marker_camera:=true 와 같다(2026-12-02).
     controller = marker_prefix / "lib" / "steer_agv_controller_py" / "agv_controller"
@@ -143,3 +143,21 @@ def test_connection_screen_marker_fields_reach_the_supervisor(qtbot) -> None:
     window._apply_agv_node()
     assert (window.agv_node.marker_device, window.agv_node.marker_calibration) == ("/dev/video4", "/tmp/cam.yaml")
     window.close()
+
+
+def test_old_default_camera_device_follows_the_udev_name(tmp_path, monkeypatch) -> None:
+    """예전 기본값(/dev/video2)이 저장돼 있어도 /dev/camera_qr 가 있으면 그쪽을 연다(2026-12-02 현장 703).
+    일부러 다른 장치를 적었으면 그대로 쓴다."""
+    from smr_operator_ui.services import agv_node_supervisor as mod
+
+    qr = tmp_path / "camera_qr"
+    monkeypatch.setattr(mod, "MARKER_DEVICE", str(qr))
+    node = mod.AgvNodeSupervisor()
+    node.marker_device = "/dev/video2"
+    assert node.camera_device() == "/dev/video2", "고정 이름이 없는 PC 는 적힌 그대로"
+    qr.write_text("")
+    assert node.camera_device() == str(qr)
+    node.marker_device = "/dev/video4"
+    assert node.camera_device() == "/dev/video4"
+    node.marker_device = ""
+    assert node.camera_device() == str(qr)

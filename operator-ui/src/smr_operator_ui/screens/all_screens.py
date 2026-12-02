@@ -1660,8 +1660,9 @@ class ConnectionSettingsScreen(FormScreen):
                 ("PLC 명령 쓰기",combo(self.PLC_WRITE_MODES)),
                 ("AGV 조작 패널",combo(self.AGV_PANEL_MODES)),
                 # 곡판 ALIGN 용 마커 노드(2026-11-30) — RCS 가 AGV 노드와 함께 띄운다. 보정 파일을 비우면
-                # 워크스페이스 src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml.
-                ("마커 카메라",line("/dev/video2")),
+                # 워크스페이스 src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml. 카메라는 현장 PC 의
+                # udev 고정 이름 /dev/camera_qr(AGV 담당 실행 명령과 같다, 2026-12-02 — 예전 /dev/video2).
+                ("마커 카메라",line("/dev/camera_qr")),
                 ("마커 보정 파일",marker_calibration),
                 ("AGV 노드 상태",self.agv_state_label),
                 ("ROS 도메인 ID",ros_domain),
@@ -1816,7 +1817,7 @@ class ConnectionSettingsScreen(FormScreen):
     def marker_settings(self) -> tuple[str, str]:
         """(마커 카메라 장치, 마커 보정 파일 — 비면 워크스페이스에서 찾음)."""
         values = self.values()
-        return (str(values.get("마커 카메라", "") or "").strip() or "/dev/video2",
+        return (str(values.get("마커 카메라", "") or "").strip() or "/dev/camera_qr",
                 str(values.get("마커 보정 파일", "") or "").strip())
 
     def set_ros_domain_state(self, pending: bool = False) -> None:
