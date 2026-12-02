@@ -1,6 +1,6 @@
 # 차량(AGV) 개발 쪽에 요청하는 값 — 캘리브레이션 한 바퀴 거리 · 배터리
 
-> **2026-11-24 변경 — 한 바퀴 요청은 접는다.** 모재를 따라 한 바퀴 도는 것은 작업자가 수동으로 한다. calibrate 때 차량은 QR 마커에 맞춰 정렬만 하고(`MeasureLap` mode `ALIGN`), RCS 가 이어서 HOLD(아웃트리거 고정)한다. `LAP` · 아래 1장의 「한 바퀴 거리」는 더 쓰지 않는다 — `total_length_mm` 는 RCS 가 π × 바깥 지름으로 낸다. ALIGN 의 완료(`lap_state` DONE · `lap_origin_ok`)는 여전히 차량 쪽에 필요하다.
+> **2026-11-24 변경 — 한 바퀴 요청은 접는다.** 모재를 따라 한 바퀴 도는 것은 작업자가 수동으로 한다. calibrate 때 차량은 QR 마커에 맞춰 정렬만 하고(`MeasureLap` mode `ALIGN`), 정렬 뒤 HOLD 는 하지 않는다(2026-12-01 — 다음 start 에서 구역 가운데로 옮겨 간 뒤 고정). `LAP` · 아래 1장의 「한 바퀴 거리」는 더 쓰지 않는다 — `total_length_mm` 는 RCS 가 π × 바깥 지름으로 낸다. ALIGN 의 완료(`lap_state` DONE · `lap_origin_ok`)는 여전히 차량 쪽에 필요하다.
 
 작성 2026-09-30 · 3S RCS · 근거 규격: ERUT 검사로봇 MQTT 표준 인터페이스 **if-0.4**
 

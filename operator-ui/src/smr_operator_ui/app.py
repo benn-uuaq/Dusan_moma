@@ -4331,19 +4331,20 @@ class OperatorWindow(QMainWindow):
         """접촉 자세(330~355)를 들고 있는다."""
         self._probe_poses = [int(v) for v in values]
 
-    # ---- ERUT 캘리브레이션 = 차량 QR 정렬 + 아웃트리거 고정 (2026-11-24) -------------------------
+    # ---- ERUT 캘리브레이션 = 차량 QR 정렬 (2026-11-24 · 12-01 끝의 아웃트리거 고정은 뺐다) ----------
     def _run_calibration(self, geometry: dict) -> None:
         """ERUT 캘리브레이션: 차량이 QR 마커에서 좌표계 원점을 잡는다 — geometry{shape, diameter, height[, width]} [mm].
 
         한 바퀴는 **작업자가 수동으로** 돈다(2026-11-24). 그 뒤 차량을 QR 앞에 가져다 두면 기다린다. calibrate 가
-        오면 RCS 는 차량에 QR 정렬만 시키고(measure_lap mode ALIGN — 방향 · 거리), 끝나면 HOLD(아웃트리거 고정)한 뒤
-        결과(evt/complete)를 낸다 — 그다음 prepare 를 받는다. 한 바퀴 측정(LAP)은 쓰지 않는다. 원통 · 곡판 같다
+        오면 RCS 는 차량에 QR 정렬만 시키고(measure_lap mode ALIGN — 방향 · 거리), 끝나면 바로 결과(evt/complete)를
+        낸다 — 그다음 prepare 를 받는다. 아웃트리거는 고정하지 않는다(2026-12-01) — 다음 start 에서 차량이 구역
+        가운데로 옮겨 가 그 자리에서 고정한다(예전에는 고정했다가 start 의 FINISH 로 바로 풀었다). 한 바퀴 측정(LAP)은 쓰지 않는다. 원통 · 곡판 같다
         (곡판은 QR 이 판 가운데이고 스캔 때 차량이 더 움직이지 않는다). 좌표 x 는 규격대로 원통은 QR(원점),
         곡판은 판 왼쪽 끝이 0 이다.
 
         로봇의 3점 측정은 여기서 하지 않는다 — 구간 검사(start) 안에서 한다.
         순서: 모재 지름으로 작업 영역 반지름을 고친다 → 리프트를 내리고 작업 끝(FINISH) → 로봇이 홈인지 확인
-        → QR 정렬 → 아웃트리거 고정 → 결과. 한도는 차량 설정 「정렬 최대 시간」(ERUT 에 알리는 calibrate 시간도
+        → QR 정렬 → 결과. 한도는 차량 설정 「정렬 최대 시간」(ERUT 에 알리는 calibrate 시간도
         같다). 캘리브레이션 중에는 일시정지 · 정지가 차량을 맡는다.
         """
         # 좌표계를 새로 잡는다 — 앞서 끝낸 구간 표시는 지운다.
@@ -4362,7 +4363,7 @@ class OperatorWindow(QMainWindow):
                                  "circumference_mm": 0.0 if plate else math.pi * diameter_mm}
         self.main_screen.show_activity(
             f"캘리브레이션: {'곡판' if plate else '원통'}(지름 {diameter_mm:g} mm) — 차량이 "
-            f"{'판 가운데 QR' if plate else 'QR'} 마커에 맞춰 정렬한 뒤 아웃트리거를 고정합니다"
+            "영점(x 0)의 QR 마커에 맞춰 정렬합니다"
             f"(한 바퀴는 작업자가 미리 돕니다 · 최대 {limit_s} s).")
         self._drive_calibration_lap()
 
@@ -4389,8 +4390,15 @@ class OperatorWindow(QMainWindow):
             self._finish_calibration(
                 False, "차량 노드에 QR 정렬(measure_lap ALIGN)이 없어 원점을 잡지 못했습니다")
             return
-        # 차량 없는 모의(더미 차량) — 놓인 자리를 원점(QR)으로 치고 아웃트리거를 고정한다.
-        self._secure_after_align(lap, "놓인 자리를 원점(QR)으로 잡았습니다(차량 없음 · 모의)")
+        # 차량 없는 모의(더미 차량) — 정렬하는 셈 치고 잠깐 뒤 놓인 자리를 원점(QR)으로 잡는다. 그 사이
+        # 일시정지 · 정지가 먹는다(예전에는 아웃트리거 고정 시간이 그 틈이었다 — 2026-12-01 고정을 뺐다).
+        def aligned() -> None:
+            if getattr(self, "_calibration_lap", None) is lap and self._calibration_active():
+                self._secure_after_align(lap, "놓인 자리를 원점(QR)으로 잡았습니다(차량 없음 · 모의)")
+        QTimer.singleShot(self.DUMMY_ALIGN_MS, aligned)
+
+    #: 더미 차량의 QR 정렬 흉내 시간 [ms].
+    DUMMY_ALIGN_MS = 1000
 
     # ---- QR 정렬 (MeasureLap mode ALIGN) ------------------------------------------------
     def _lap_timer(self) -> QTimer:
@@ -4519,10 +4527,10 @@ class OperatorWindow(QMainWindow):
         self._secure_after_align(lap, f"QR 마커에 맞춰 정렬했습니다(정렬하며 {moved_mm:.0f} mm 움직임)")
 
     def _secure_after_align(self, lap: dict, detail: str) -> None:
-        """QR 정렬이 끝났다 — HOLD(아웃트리거 고정) 뒤 결과를 낸다. 그다음 prepare 를 받는다(2026-11-24).
+        """QR 정렬이 끝났다 — 차량 위치를 0(원점)으로 맞추고 결과를 낸다. 그다음 prepare 를 받는다(2026-11-24).
 
-        그 자리(QR)가 원점이라 차량 위치를 0 으로 맞춘다. 아웃트리거가 이미 고정돼 있으면(차량이 정렬 끝에
-        스스로 HOLD 했으면) 바로 끝낸다. 실제 차량은 거리 0 작업 → HOLD 로 고정한다(VehicleOutriggerAdapter).
+        아웃트리거는 고정하지 않는다(2026-12-01 사용자 결정) — 캘리브레이션 뒤에는 차량이 검사 구역 가운데로
+        옮겨 가므로 여기서 고정하면 start 의 FINISH 로 곧바로 푼다. 고정은 구역에 선 뒤 시퀀서가 한다.
         total_length_mm 는 싣지 않는다 — 한 바퀴는 작업자가 수동으로 돌아 잰 값이 없다. 계산값(π × 지름)을 실으면
         ERUT 브릿지의 모재 크기 대조가 늘 맞아 지름을 잘못 등록해도 못 잡는다(if-0.14 Q-57, 2026-11-30).
         고정 중 일시정지되면 고정은 마저 하고(안전 쪽) 결과는 재개 때 낸다(_resume_calibration_lap).
@@ -4530,25 +4538,15 @@ class OperatorWindow(QMainWindow):
         lap["securing"] = True
         lap["detail"] = detail
         self.amr.reset(0.0)
-
-        def done() -> None:
-            if getattr(self, "_calibration_lap", None) is not lap:
-                return
-            lap["secured"] = True
-            if self._calibration_active():
-                self._complete_secured_calibration(lap)
-
-        if self.outrigger.position >= 1 and not self.outrigger.moving:
-            done()
+        if getattr(self, "_calibration_lap", None) is not lap:
             return
-        self.main_screen.show_activity("캘리브레이션 — 아웃트리거를 고정합니다(HOLD).")
-        self._once(self.outrigger.arrived, done)
-        if not self.outrigger.moving:
-            self.outrigger.move_to(1, " 고정")
+        lap["secured"] = True
+        if self._calibration_active():
+            self._complete_secured_calibration(lap)
 
     def _complete_secured_calibration(self, lap: dict) -> None:
         self._calibration_lap = None
-        self._finish_calibration(True, f"{lap.get('detail', 'QR 정렬')} · 아웃트리거 고정", 0.0,
+        self._finish_calibration(True, f"{lap.get('detail', 'QR 정렬')}", 0.0,
                                  total_length_mm=None)
 
     def _fail_measured_lap(self, reason: str) -> None:
@@ -4751,10 +4749,10 @@ class OperatorWindow(QMainWindow):
         self._pause_calibration_lap()
 
     def _start_local_calibration(self) -> None:
-        """주요 제어 「계측 시작」 — 캘리브레이션(QR 정렬 + 아웃트리거 고정)만 RCS 에서 따로 한다(2026-11-12).
+        """주요 제어 「계측 시작」 — 캘리브레이션(QR 정렬)만 RCS 에서 따로 한다(2026-11-12).
 
-        ERUT calibrate 와 같은 순서다: 리프트를 내리고 작업 끝(FINISH), 로봇이 홈에 선 뒤 차량이 QR 마커에
-        맞춰 정렬하고 아웃트리거를 고정한다(2026-11-24 — 한 바퀴는 작업자가 미리 돈다). 검사는 하지 않는다. ERUT 에는 calibrating 으로 보이고 끝날 때까지 이동 명령을 받지 않지만, 결과
+        ERUT calibrate 와 같은 순서다: 리프트를 내리고 팔을 받침대에 올린 뒤 작업 끝(FINISH), 차량이 QR 마커에
+        맞춰 정렬한다(2026-11-24 — 한 바퀴는 작업자가 미리 돈다. 12-01 — 끝의 아웃트리거 고정은 뺐다). 검사는 하지 않는다. ERUT 에는 calibrating 으로 보이고 끝날 때까지 이동 명령을 받지 않지만, 결과
         (evt/complete)는 내지 않고 ERUT 의 원점(calibrated)도 바꾸지 않는다 — ERUT 가 시킨 일이 아니다.
         「정지」로 멈춘다.
         """
@@ -4780,7 +4778,7 @@ class OperatorWindow(QMainWindow):
         self._local_calibration = True
         self.erut_session.begin_local_calibration()
         self.main_screen.show_activity(
-            f"계측 시작 — 차량이 {'판 가운데 QR' if plate else 'QR'} 마커에 맞춰 정렬하고 아웃트리거를 고정합니다"
+            "계측 시작 — 차량이 영점(x 0)의 QR 마커에 맞춰 정렬합니다"
             "(한 바퀴는 작업자가 미리 돕니다). 멈추려면 「정지」.")
         self._run_calibration(geometry)
 

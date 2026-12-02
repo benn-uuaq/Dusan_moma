@@ -49,7 +49,7 @@ def _tap(window):
     return events
 
 
-def test_calibration_aligns_at_the_qr_and_fixes_the_outriggers(qtbot):
+def test_calibration_aligns_at_the_qr_without_fixing_the_outriggers(qtbot):
     window = _window(qtbot)
     events = _tap(window)
     robot: list[str] = []
@@ -62,7 +62,7 @@ def test_calibration_aligns_at_the_qr_and_fixes_the_outriggers(qtbot):
 
     window.erut_session.handle_request(
         "calibrate", {"req_id": "cal-1", "geometry": {"shape": "cylinder", "diameter": 1690, "height": 6000}})
-    assert events == [], "정렬 · 고정이 끝나기 전에는 완료를 내지 않는다"
+    assert events == [], "정렬이 끝나기 전에는 완료를 내지 않는다"
 
     qtbot.waitUntil(lambda: bool(events), timeout=10000)
     name, action, payload = events[-1]
@@ -73,8 +73,9 @@ def test_calibration_aligns_at_the_qr_and_fixes_the_outriggers(qtbot):
     assert payload["calibration_error_mm"] == 0
     # 모재 지름의 절반이 벽 반지름으로 내려간다(로봇이 start 에서 쓴다).
     assert sent and sent[0][4] == 845.0
-    # 차량은 한 바퀴 돌지 않는다. 정렬 뒤 아웃트리거를 고정한 채 prepare 를 기다린다.
-    assert moves == [] and window.outrigger.position == 1
+    # 차량은 한 바퀴 돌지 않는다. 정렬 뒤 아웃트리거는 고정하지 않는다(2026-12-01) — 다음 start 에서
+    # 차량이 구역 가운데로 옮겨 가 그 자리에서 고정한다.
+    assert moves == [] and window.outrigger.position == 0
     assert robot == []
     assert window.amr.position == 0.0, "QR 자리가 원점"
     window.close()
@@ -115,25 +116,26 @@ def test_calibration_waits_for_the_robot_to_be_home(qtbot):
         "calibrate", {"req_id": "cal-2", "geometry": {"shape": "cylinder", "diameter": 1690, "height": 6000}})
 
     assert homes == [1]
-    assert not window.outrigger.moving, "홈에 닿기 전엔 정렬 · 고정을 하지 않는다"
+    events = _tap(window)
+    qtbot.wait(1300)
+    assert events == [], "홈에 닿기 전엔 정렬하지 않는다"
     window._on_robot_at_home(True)
-    # 홈에 닿으면 받침대에 올린 뒤(주행 전 거치) 정렬 · 고정한다.
-    qtbot.waitUntil(lambda: window.outrigger.moving, timeout=3000)
+    # 홈에 닿으면 받침대에 올린 뒤(주행 전 거치) 정렬한다.
+    qtbot.waitUntil(lambda: any(e[1] == "calibrate" for e in events), timeout=5000)
     assert window._arm_park == 2, "정렬(차량 주행) 전에 팔을 받침대에 올렸다"
     window.close()
 
 
-def test_pause_during_the_hold_finishes_fixing_and_resume_completes(qtbot):
-    """고정(HOLD) 중 일시정지 — 고정은 마저 한다(안전 쪽). 선 뒤(paused) 재개하면 다시 정렬하지 않고 결과를 낸다."""
+def test_pause_during_the_alignment_redoes_it_on_resume(qtbot):
+    """정렬 중 일시정지 — 결과를 내지 않고, 재개하면 정렬부터 다시 해 결과를 한 번만 낸다(고정은 없다)."""
     window = _window(qtbot)
     events = _tap(window)
     window.outrigger.reset(0)
     window.erut_session.handle_request(
         "calibrate", {"req_id": "cal-3", "geometry": {"shape": "cylinder", "diameter": 1000, "height": 6000}})
-    assert window.outrigger.moving
     window.erut_session.handle_request("pause", {"req_id": "pz"})
     qtbot.waitUntil(lambda: window.erut_session.activity_state() == "paused", timeout=10000)
-    assert window.outrigger.position == 1, "멈춰도 고정은 끝낸다"
+    qtbot.wait(1300)
     assert [e for e in events if e[1] == "calibrate"] == [], "일시정지 중에는 결과를 내지 않는다"
 
     window.erut_session.handle_request("resume", {"req_id": "rz"})
@@ -142,7 +144,7 @@ def test_pause_during_the_hold_finishes_fixing_and_resume_completes(qtbot):
     completes = [e for e in events if e[1] == "calibrate"]
     assert len(completes) == 1 and completes[0][0] == "complete"
     assert "total_length_mm" not in completes[0][2], "잰 둘레가 없으면 싣지 않는다(if-0.14 Q-57)"
-    assert window.outrigger.position == 1, "재개해도 고정을 풀지 않는다(FINISH 를 다시 보내지 않는다)"
+    assert window.outrigger.position == 0, "정렬 뒤 아웃트리거를 고정하지 않는다"
     window.close()
 
 
@@ -161,11 +163,12 @@ def test_pause_before_the_hold_redoes_the_alignment_on_resume(qtbot):
     window.erut_session.handle_request("pause", {"req_id": "pz"})
     qtbot.waitUntil(lambda: window.erut_session.activity_state() == "paused", timeout=5000)
     window._on_robot_at_home(True)
-    assert not window.outrigger.moving, "멈춘 동안에는 정렬 · 고정을 시작하지 않는다"
+    qtbot.wait(1300)
+    assert [e for e in events if e[1] == "calibrate"] == [], "멈춘 동안에는 정렬하지 않는다"
     window.erut_session.handle_request("resume", {"req_id": "rz"})
     qtbot.waitUntil(lambda: any(e[1] == "calibrate" for e in events), timeout=10000)
     assert [e[0] for e in events if e[1] == "calibrate"] == ["complete"]
-    assert window.outrigger.position == 1
+    assert window.outrigger.position == 0
     window.close()
 
 

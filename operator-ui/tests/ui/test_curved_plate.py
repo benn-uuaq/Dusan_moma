@@ -101,7 +101,7 @@ def test_one_align_time_covers_cylinder_and_plate(qtbot) -> None:
 
 
 def test_plate_calibration_aligns_with_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
-    """차량 노드(모의기)에 measure_lap mode=ALIGN 을 보내고, DONE · lap_origin_ok 뒤 HOLD(아웃트리거 고정)로 끝낸다."""
+    """차량 노드(모의기)에 measure_lap mode=ALIGN 을 보내고, DONE · lap_origin_ok 면 끝낸다(정렬 뒤 고정 없음, 2026-12-01)."""
     pytest.importorskip("rclpy")
     vehicle_sim_node = pytest.importorskip("vehicle_sim.vehicle_sim_node")
     from vehicle_interfaces.srv import MeasureLap
@@ -139,9 +139,9 @@ def test_plate_calibration_aligns_with_the_simulator(qtbot, tmp_path, monkeypatc
                         timeout=15000)
         _name, _action, code, payload = [e for e in events if e[1] == "calibrate"][-1]
         assert code == 200 and "total_length_mm" not in payload, payload
-        # 정렬(ALIGN) 뒤 RCS 가 HOLD(거리 0 작업 → 도착 HOLD)로 아웃트리거를 고정했다 — 그다음 prepare.
-        qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
-        assert window.vehicle.last_status.get("hold") == "SET" and window.outrigger.position == 1
+        # 정렬(ALIGN) 뒤 아웃트리거는 고정하지 않는다 — 다음 start 에서 구역 가운데로 옮겨 간 뒤 고정한다.
+        qtbot.wait(1000)
+        assert window.vehicle.last_status.get("hold") != "SET" and window.outrigger.position == 0
         assert sim.lap_origin_ok is True and sim.odometer == pytest.approx(0.0)
     finally:
         executor.shutdown()

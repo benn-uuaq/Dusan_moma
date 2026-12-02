@@ -161,8 +161,9 @@ def _sim_window(qtbot, tmp_path, monkeypatch, prefix, **params):
     return window, sim, events, close
 
 
-def test_calibration_aligns_at_the_qr_then_holds_with_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
-    """calibrate = measure_lap ALIGN(한 바퀴 없음) → HOLD(거리 0 작업 → 도착 HOLD) → 결과 (2026-11-24)."""
+def test_calibration_aligns_at_the_qr_with_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
+    """calibrate = measure_lap ALIGN(한 바퀴 없음) → 결과 (2026-11-24). 정렬 뒤 HOLD 는 하지 않는다(2026-12-01 —
+    다음 start 에서 차량이 구역 가운데로 옮겨 가 그 자리에서 고정한다)."""
     window, sim, events, close = _sim_window(qtbot, tmp_path, monkeypatch, "vl")
     try:
         qtbot.waitUntil(lambda: window.vehicle.online, timeout=5000)
@@ -187,7 +188,8 @@ def test_calibration_aligns_at_the_qr_then_holds_with_the_simulator(qtbot, tmp_p
         # 잰 둘레가 없으니 싣지 않는다(계산값은 ERUT 대조를 무력하게 한다 — if-0.14 Q-57).
         assert "total_length_mm" not in payload
         assert sim.lap_origin_ok is True and sim.odometer == pytest.approx(0.0)
-        qtbot.waitUntil(lambda: sim.state == "HOLD" and sim.hold == "SET", timeout=3000)
+        qtbot.wait(1000)
+        assert sim.hold != "SET" and window.outrigger.position == 0, "정렬 뒤 아웃트리거를 고정하지 않는다"
         assert window.amr.position == pytest.approx(0.0), "QR 자리가 원점"
     finally:
         close()

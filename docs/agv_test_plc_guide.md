@@ -173,7 +173,7 @@ RCS 를 이 규칙에 맞췄다(2026-11-23). `vehicle_sim` 도 같다.
 
 | 항목 | 내용 |
 |---|---|
-| 캘리브레이션(`measure_lap`) | 2026-11-24부터 calibrate = **QR 정렬(`measure_lap` mode `ALIGN`) → HOLD(아웃트리거 고정) → 결과**다. 한 바퀴는 작업자가 수동으로 돈 뒤 차량을 QR 앞에 세워 둔다(RCS 는 `LAP` 을 쓰지 않는다). HOLD 명령이 따로 없어 RCS 는 거리 0 작업(SetJob 0 m + RUNNING → 도착 HOLD)으로 고정한다. 제어 노드는 QR 피드백이 정해질 때까지 `measure_lap` 을 거절하므로 지금은 **캘리브레이션이 실패**(E1004)로 끝난다 — 예전의 「SetJob 한 바퀴」 대신은 없앴다. 한도는 RCS 차량 설정 「정렬 최대 시간」(ERUT `complete_within_ms.calibrate` 도 같은 값) |
+| 캘리브레이션(`measure_lap`) | 2026-11-24부터 calibrate = **QR 정렬(`measure_lap` mode `ALIGN`) → 결과**다(2026-12-01 정렬 뒤 HOLD 는 뺐다 — 다음 start 에서 차량이 구역 가운데로 옮겨 가 그 자리에서 고정한다). 한 바퀴는 작업자가 수동으로 돈 뒤 차량을 QR 앞에 세워 둔다(RCS 는 `LAP` 을 쓰지 않는다). 제어 노드는 QR 피드백이 정해질 때까지 `measure_lap` 을 거절하므로 지금은 **캘리브레이션이 실패**(E1004)로 끝난다 — 예전의 「SetJob 한 바퀴」 대신은 없앴다. 한도는 RCS 차량 설정 「정렬 최대 시간」(ERUT `complete_within_ms.calibrate` 도 같은 값) |
 | 리프트 상태(`lift_state`) | `RobotStatus.msg` 에 `string lift_state`(STOP · RUNNING · PAUSE · FINISH — AGV 측과 정함)를 더했다(2026-11-24). RCS 는 리프트 명령 뒤 **FINISH 를 받고 나서 높이를 비교**해 도착을 확인한다(목표 ±5 mm, 다르면 두 높이와 함께 실패 · 움직이다 STOP 이면 실패). AGV 제어 노드는 아직 이 칸을 채우지 않는다 — 빈 값이면 RCS 는 예전처럼 높이만 본다. **메시지가 바뀌었으니 외부 PC 의 AGV 쪽도 같은 `RobotStatus.msg` 로 다시 빌드해야 한다**(안 맞으면 RCS 가 차량 상태를 못 받는다). 차량 모의기는 채운다(`lift_stop_error` 로 목표 옆에 서는 것 흉내) |
 | 리프트 높이 상한 | 제어 노드 `max_lift_height` 기본 **1.5 m**(읽기 전용 파라미터). 실제 리프트는 **5000 mm** 라, RCS 가 내부 프로그램을 띄울 때 차량 설정 「리프트 한계 높이」(기본 5000 mm)를 `-p max_lift_height:=5.000` 으로 넘기고, 그 값을 바꿔 저장하면 노드를 다시 띄운다(작업 중이면 멈춘 뒤). 외부 PC 에서 띄우는 노드는 그 실행 명령에 같은 값을 붙여야 한다 |
 | 수동 제어 화면 | 자동 모드(DM001 = 2)에서는 "manual mode required" 로 거절. 조그는 주행 수동(1) · 아웃트리거 해제에서만. 「원점(cmd_init)」은 거절(DM105 규약 미정) |
