@@ -193,8 +193,9 @@ class ScanTaskSim(threading.Thread):
       300~305 / 330~355 : 3점 측정 결과와 접촉 자세(캘리브레이션이 읽는다)
 
     ㄹ자 경로를 실제로 그리지는 않고 단계·줄 수·구간 신호만 흉내 낸다.
-    접촉점은 입력한 반지름(260 + 261)에 `wall_error_mm` 만큼 어긋난 원 위에
-    올려 둔다 — 캘리브레이션이 그 차이를 잡아내는지 볼 수 있다.
+    접촉점은 입력한 반지름(261 [m] x 1000 + 260 [0.1 mm], 2026-12-04)에 `wall_error_mm` 만큼
+    어긋난 원 위에 올려 둔다 — 캘리브레이션이 그 차이를 잡아내는지 볼 수 있다. 반지름 0 은
+    태스크처럼 평면(1 km 호)이다.
     """
 
     # 레지스터 290~299. 로봇 태스크의 dus_*.script 와 같은 뜻이다.
@@ -203,7 +204,12 @@ class ScanTaskSim(threading.Thread):
     PROBE_ERROR = 299
     # 작업 영역(256~264). 태스크가 읽어 ㄹ자 줄 수와 호를 계산한다.
     APP_WIDTH, APP_HEIGHT, SCAN_H, OVERLAP = 256, 257, 258, 259
-    RADIUS, THICKNESS, PARAM_SRC = 260, 261, 266
+    # 반지름 = 261 [m] x 1000 + 260 [0.1 mm] (2026-12-04 — 261 은 예전 두께 자리).
+    RADIUS, RADIUS_M, PARAM_SRC = 260, 261, 266
+    #: 반지름 0(평면)일 때 태스크가 쓰는 호 반지름 [mm] (dus6_init).
+    FLAT_RADIUS_MM = 1_000_000.0
+    #: 로봇 베이스에서 벽(가운데 접점)까지 [mm] — 접점 좌표가 16bit 에 담기게 벽을 여기 둔다.
+    WALL_MM = 845.0
     # 오가는 신호들.
     SCAN_GO, SEGMENT, HOME_FLAG, VEHICLE_READY, TASK_STATE = 267, 277, 276, 309, 500
     ARC_POS, ARC_TOTAL = 286, 287
@@ -394,17 +400,17 @@ class ScanTaskSim(threading.Thread):
     def _measure_wall(self) -> None:
         """3점 측정 결과를 레지스터에 남긴다(300~305 · 330~355).
 
-        입력 반지름 + 두께 + wall_error_mm 인 원 위에 세 점을 올린다.
-        단위는 실제 태스크와 같은 0.1 mm 다.
+        입력 반지름 + wall_error_mm 인 원 위에 세 점을 올린다. 가운데 접점이 베이스에서
+        WALL_MM 앞이다(원 중심은 그 뒤 반지름만큼). 단위는 실제 태스크와 같은 0.1 mm 다.
         """
-        radius_mm = (self._get(self.RADIUS) + self._get(self.THICKNESS)) / 10.0
-        radius_mm = (radius_mm or 845.0) + self.wall_error_mm
+        radius_mm = self._get(self.RADIUS_M) * 1000.0 + self._get(self.RADIUS) / 10.0
+        radius_mm = (radius_mm or self.FLAT_RADIUS_MM) + self.wall_error_mm
         arc_mm = self._get(self.APP_WIDTH) or 700
         half = min(arc_mm / (2 * radius_mm), 0.6) if radius_mm else 0.3
         for base, angle in ((self.POSE_CENTER, 0.0), (self.POSE_RIGHT, half),
                             (self.POSE_ZERO, -half)):
             x = radius_mm * math.sin(angle)
-            y = radius_mm * math.cos(angle)
+            y = self.WALL_MM - radius_mm * (1.0 - math.cos(angle))
             self.bank.write_many(base, [round(x * 10), round(y * 10), 0, 0, 0, 0])
         # 프로브 중심 오프셋(347~349)은 0 — 시뮬레이터는 플랜지가 곧 프로브다.
         self.bank.write_many(self.POSE_EOAT, [0, 0, 0])

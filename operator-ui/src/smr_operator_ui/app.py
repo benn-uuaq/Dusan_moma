@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from importlib.resources import files
-from math import ceil, pi
+from math import ceil
 from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, Qt
@@ -131,6 +131,24 @@ def robot_task_paths(version: str, nosensor: bool) -> tuple[str, str]:
         return (f"{folder}/{version}_nosensor_seq.task",
                 f"{folder}/{version}_nosensor_mark.task")
     return f"{folder}/{version}.task", f"{folder}/{version}_mark.task"
+
+
+#: 로봇에 보낼 수 있는 가장 큰 벽 바깥 반지름 [mm] — 261 이 16bit(32767 m)라 넉넉하다. 화면 · ERUT 의
+#: 지름 한계(100 m)보다 크게 둔다.
+MAX_ROBOT_RADIUS_MM = 1_000_000.0
+
+
+def radius_registers(radius_mm: float) -> tuple[int, int]:
+    """벽 바깥 반지름 [mm] → (260, 261) 레지스터 값(2026-12-04).
+
+    16bit 한 칸(0.1 mm)으로는 3276.7 mm(지름 6.55 m)까지라 큰 모재를 못 받았다. 261 에 m 자리,
+    260 에 나머지 0.1 mm(0~9999)를 쓴다 — 태스크가 261 x 1000 + 260 x 0.1 [mm] 로 합친다(dus6_init).
+    261 은 예전 두께 칸으로 RCS 가 늘 0 을 보내던 자리다. 0 이하(평면)면 (0, 0).
+    """
+    tenths = round(min(max(float(radius_mm), 0.0), MAX_ROBOT_RADIUS_MM) * 10)
+    return tenths % 10000, tenths // 10000
+
+
 # abort 뒤 홈을 보내기까지 [ms]. 정지·태스크 교체가 먼저 처리되게 둔다.
 ABORT_HOME_DELAY_MS = 500
 # 저장된 연결 설정이 끝내 안 오면 이만큼 기다린 뒤 기본값으로 ERUT 에 붙는다 [ms].
@@ -1102,8 +1120,8 @@ class OperatorWindow(QMainWindow):
         changes = {}
         if plan.radius <= 0:
             # 벽 반지름은 검사 대상 **바깥 지름**의 절반 하나뿐이다(2026-10-19 — 두께는
-            # 쓰지 않는다). 0 으로 보내면 로봇 태스크가 "ARC IS ZERO" 로 멈춘다 —
-            # 평면 스캔은 없다.
+            # 쓰지 않는다). 검사 대상 지름도 0 이면 평면으로 훑는다(2026-12-04 — 태스크가
+            # 1 km 호로 훑는다. 예전에는 "ARC IS ZERO" 로 멈췄다).
             radius = self._outer_radius_mm()
             if radius > 0:
                 changes["radius"] = radius
@@ -1478,7 +1496,7 @@ class OperatorWindow(QMainWindow):
         }
 
     def _on_target_dimensions(self, diameter_m: float, height_m: float) -> None:
-        """검사 대상 바깥 지름 · 높이가 바뀌었다 — 저장하고 로봇 반지름(260)도 맞춘다.
+        """검사 대상 바깥 지름 · 높이가 바뀌었다 — 저장하고 로봇 반지름(260 · 261)도 맞춘다.
 
         로봇 반지름은 바깥 지름의 절반 하나뿐이라(2026-10-19), 지름을 고치면 작업
         영역을 다시 보낸다. 로봇과 끊겨 있거나 태스크가 돌면 붙은 뒤 · 끝난 뒤에 보낸다.
@@ -1596,8 +1614,8 @@ class OperatorWindow(QMainWindow):
         두께는 쓰지 않는다 — 로봇 261 에는 늘 0 이 간다(2026-10-19).
 
         반지름은 0.1mm 단위로 보낸다. 반지름이 834.6 처럼 소수라
-        정수 mm 로는 호 모양이 눈에 띄게 틀어지기 때문이다. 레지스터는
-        16bit 라 3276.7mm 까지 담긴다.
+        정수 mm 로는 호 모양이 눈에 띄게 틀어지기 때문이다. 260 · 261 두 칸에 나눠 써
+        지름 100 m 도 담긴다(radius_registers). 반지름 0 은 평면이다.
         """
         if radius_mm <= 0:
             radius_mm = self._outer_radius_mm()
@@ -1686,9 +1704,9 @@ class OperatorWindow(QMainWindow):
         """작업 영역을 로봇 레지스터(256~264)에 쓰고 param_src(266)를 세운다.
 
         값은 **아홉 개**여야 한다 — 하나라도 모자라면 노드가 통째로
-        거부한다(레지스터 264 = EOAT 종류). 260 은 벽 바깥 반지름, 261(두께)은
-        늘 0 이다 — 로봇 태스크가 반지름에 두께를 더하므로 0 이어야 바깥
-        반지름 그대로 훑는다(2026-10-19, 바깥 지름만 쓴다).
+        거부한다(레지스터 264 = EOAT 종류). 벽 바깥 반지름은 260 · 261 두 칸에 나눠 쓴다
+        (`radius_registers`, 2026-12-04 — 지름 100 m 까지). 반지름 0 은 평면이다 — 로봇
+        태스크가 아주 큰 반지름(1 km)의 호로 훑는다.
 
         보낼 수 없는 상황이면(태스크 실행 중·연결 없음) 조용히 넘어가지 않고
         사유를 알린다. 안 그러면 화면 값과 로봇 값이 말없이 어긋난다.
@@ -1696,9 +1714,9 @@ class OperatorWindow(QMainWindow):
         # 소수가 나오는 자리(스캐너 높이·반지름·EOAT)는 0.1mm 단위로
         # 보낸다 — 커버 167.5, 반지름 834.6 처럼 정수 mm 로 반올림하면
         # 호 모양과 줄 간격이 눈에 띄게 틀어진다. 로봇 쪽 dus_init 이 같은
-        # 자리에 0.1 을 곱해 되돌린다. 16bit 라 3276.7mm 까지 담긴다.
+        # 자리에 0.1 을 곱해 되돌린다.
         values = [width_mm, height_mm, round(scan_h_mm * 10), overlap_mm,
-                  round(radius_mm * 10), 0,
+                  *radius_registers(radius_mm),
                   round(eoat_w_mm * 10), round(eoat_h_mm * 10), eoat_type]
         # ERUT 좌·우 끝 이동높이 [0.1 mm] → 356 · 357 (if-0.12). 없으면 0 · 0 이고 로봇은
         # 예전처럼 상승 제한(263)으로 구역 세로를 고르게 나눈다. 구역 높이보다 큰
@@ -2435,23 +2453,19 @@ class OperatorWindow(QMainWindow):
             self.sequencer.stop()
 
     def _work_area_ready_for_scan(self) -> bool:
-        """호 길이(256)·반지름(260)이 0 이면 스캔 태스크를 틀지 않는다.
+        """호 길이(256)가 0 이면 스캔 태스크를 틀지 않는다.
 
-        태스크는 둘 중 하나라도 0 이면 펜던트에 "ARC IS ZERO" 팝업을 띄우고
-        멈춘다(dus5_init → dus5_probe_l). 반지름은 캘리브레이션(모재 지름)이나
-        작업 지시가 와야 정해지고, 프로그램을 막 켰을 때는 0 이다. 로봇까지
-        가서 멈추게 두지 말고 여기서 사유를 알리고 작업을 접는다.
+        태스크는 호 길이가 0 이면 펜던트에 "ARC IS ZERO" 팝업을 띄우고 멈춘다(dus6_probe_l).
+        로봇까지 가서 멈추게 두지 말고 여기서 사유를 알리고 작업을 접는다. 반지름(260 · 261)이
+        0 인 것은 막지 않는다 — 평면이다(2026-12-04, 태스크가 1 km 호로 훑는다).
         """
         values = getattr(self, "_robot_work_area", None)
         if values is None:
             return True
-        missing = [name for name, value in (("호 길이(가로)", values[0]),
-                                            ("반지름", values[4]))
-                   if float(value) <= 0]
-        if not missing:
+        if float(values[0]) > 0:
             return True
-        text = (f"작업 영역의 {'·'.join(missing)}이(가) 0 이라 스캔을 시작하지 않습니다"
-                " — 캘리브레이션(모재 지름)과 구간 설정을 먼저 받아야 합니다.")
+        text = ("작업 영역의 호 길이(가로)가 0 이라 스캔을 시작하지 않습니다"
+                " — 구간 설정을 먼저 받아야 합니다.")
         self.main_screen.show_activity(text)
         self._add_alarm("E9304", text)
         self.erut_session.raise_error({
@@ -3801,10 +3815,12 @@ class OperatorWindow(QMainWindow):
                 self.main_screen.show_activity(text)
                 self._add_alarm("E9404", text)
                 return
-        diameter_m, target_h_m = self.main_screen.orbit_view.target_dimensions()
+        _diameter_m, target_h_m = self.main_screen.orbit_view.target_dimensions()
         column_pitch = max(width - overlap, 1.0)
         row_pitch = max(height - overlap, 1.0)
-        columns = int(ceil(pi * diameter_m * 1000.0 / column_pitch))
+        # 검사면 가로 — 원통은 둘레, 곡판 · 평판(지름 0)은 판 가로(2026-12-04 — 예전에는 곡판도 둘레로 셌다).
+        # 지름 0 인 원통은 가로를 모르므로 한 열이다.
+        columns = int(ceil(self._target_length_mm() / column_pitch))
         rows = int(ceil(target_h_m * 1000.0 / row_pitch))
         columns = min(max(columns, 1), self._MAX_COLUMNS)
         rows = min(max(rows, 1), self._MAX_ROWS)
@@ -4479,7 +4495,7 @@ class OperatorWindow(QMainWindow):
         1: ("E3001", "PROBE_CONTACT_FAILED", "센터 프로브 벽 접촉 실패", {"probe": "center"}),
         2: ("E3001", "PROBE_CONTACT_FAILED", "좌측(원점) 프로브 벽 접촉 실패", {"probe": "left"}),
         3: ("E3001", "PROBE_CONTACT_FAILED", "우측 프로브 벽 접촉 실패", {"probe": "right"}),
-        4: ("E9104", "ARC_ZERO", "호 길이/반지름이 0 — 작업 영역 값을 확인하세요", {}),
+        4: ("E9104", "ARC_ZERO", "호 길이가 0 — 작업 영역 값을 확인하세요", {}),
         5: ("E3003", "MARKER_CONTACT_FAILED", "마킹 자리에서 벽 접촉을 찾지 못했습니다",
             {"probe": "center"}),
         # v5 (servoj 스캔) — 호를 도는 동안 눌림을 계속 확인한다.

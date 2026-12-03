@@ -805,7 +805,7 @@ def test_work_area_edited_on_screen_reaches_the_robot(qtbot) -> None:
 
 
 def test_zero_arc_probe_error_is_reported(qtbot) -> None:
-    """호가 0 이면(반지름/호 길이 0) 로봇이 남기는 코드 4 를 알려야 한다.
+    """호가 0 이면(호 길이 0 — 반지름 0 은 평면이라 멈추지 않는다) 로봇이 남기는 코드 4 를 알려야 한다.
 
     그 상태로 진행하면 movec 이 "Target pose ... coincident with auxiliary
     pose" 로 죽는데, 그 문구만으로는 원인을 알 수 없다.
@@ -821,7 +821,7 @@ def test_zero_arc_probe_error_is_reported(qtbot) -> None:
     assert raised[-1]["code"] == "E9104"
     alarms = [window.cobot_manual_screen.alarm_list.item(i).text()
               for i in range(window.cobot_manual_screen.alarm_list.count())]
-    assert any("반지름" in text for text in alarms)
+    assert any("호 길이" in text for text in alarms)
     window.close()
 
 
@@ -1307,6 +1307,25 @@ def test_rcs_start_runs_the_real_job(qtbot) -> None:
     assert (plan.column_count, plan.row_count) == (8, 5)
     assert (plan.pitch_x, plan.pitch_y) == (20.0, 20.0)
     assert "load_scan_task" not in calls, "불러오기는 스캔을 틀 때 노드가 한다"
+    window.close()
+
+
+def test_rcs_start_on_a_flat_plate_counts_columns_from_the_plate_width(qtbot) -> None:
+    """지름 0(평면) 곡판 — 열 수는 판 가로로 센다(예전에는 곡판도 π × 지름이라 지름 0 이면 한 열이었다).
+    반지름 0 은 그대로 로봇에 간다 — 태스크가 평면으로 훑는다(2026-12-04)."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    _task_spy(window)
+    window.main_screen.rect_view.set_work_area(600.0, 500.0, 30.0, 20.0)
+    window.main_screen.orbit_view.set_target_shape("curved_plate", 3.0)
+    window.main_screen.orbit_view.set_target_dimensions(0.0, 2.0)
+
+    window.main_screen.start_button.click()
+
+    plan = window.sequencer.plan
+    assert plan is not None, "지름 0 이어도 시작한다"
+    assert plan.column_count == 6          # 3000 / (600 - 20) -> 6 열
+    assert plan.radius == 0.0
     window.close()
 
 

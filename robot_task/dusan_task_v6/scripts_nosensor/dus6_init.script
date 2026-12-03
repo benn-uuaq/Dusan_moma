@@ -240,7 +240,12 @@ end
 # ------------------------------------------------------------------ 본문
 # 266 = 1 이면 외부(Modbus)가 준 값을, 0 이면 펜던트 변수값을 쓴다
 #   256 호 길이 [mm]      257 격자 높이 [mm]   258 스캐너 높이 [0.1mm]
-#   259 격자간 겹침 [mm]  260 반지름 [0.1mm]   261 두께 [0.1mm]
+#   259 격자간 겹침 [mm]
+#   260 · 261 벽 바깥 반지름 = 261 [m] x 1000 + 260 [0.1mm] (2026-12-04 — 16bit 한 칸으로는
+#       3276.7 mm 까지라 지름 6.55 m 를 넘는 모재를 못 받았다. RCS 는 260 에 0~9999 를,
+#       261 에 m 자리를 쓴다 — 지름 100 m 도 담긴다. 261 이 0 이면 예전처럼 260 하나.
+#       두께 칸이던 261 은 RCS 가 늘 0 을 보내던 자리다 — 외부 제어에서 두께는 0)
+#       반지름이 0 이면 **평면**으로 훑는다(아래 「훑는 면의 반지름」).
 #   262 프로브 유효 가로 [0.1mm]  263 프로브 유효 세로 [0.1mm]
 #   264 그리퍼 종류(eoat_type) — 0=없음, 5=5축, 8=8축
 #   356 왼쪽 끝 · 357 오른쪽 끝 이동높이 [0.1mm] — ERUT scan.pitch_left · pitch_right
@@ -256,8 +261,8 @@ if (read_port_register(266, True) == 1):
   app_height = read_port_register(257, True)
   scan_h = read_port_register(258, True) * 0.1
   overlap = read_port_register(259, True)   # 격자끼리의 겹침. 기록용
-  app_radius = read_port_register(260, True) * 0.1
-  app_thick = read_port_register(261, True) * 0.1
+  app_radius = (read_port_register(261, True) * 10000 + read_port_register(260, True)) * 0.1
+  app_thick = 0
   eoat_w = read_port_register(262, True) * 0.1
   eoat_h = read_port_register(263, True) * 0.1
   eoat_type = read_port_register(264, True)
@@ -310,10 +315,15 @@ end
 # 도는데(루프판), 그때마다 두께가 또 더해져 값이 계속 커진다
 # (834.6 -> 844.6 -> 854.6 ...). app_radius 는 받은 도면값 그대로 두고,
 # 훑는 면 반지름은 scan_radius 에 따로 담는다.
+#
+# 반지름이 0 이면 **평면**이다(2026-12-04). 평면은 반지름이 아주 큰 호와 같다 — 1 km(1000000 mm)
+# 반지름 호로 훑는다. 작업 폭 한계(현 700 mm)에서 직선과의 차이(처짐 L*L/8R)는 0.06 mm 로 눌림 보정 범위 안이고,
+# 3점 측정 · servoj 호 · 마킹 · 호 위 거리 발행이 그대로 돈다(호 위 거리 = 직선 거리).
+# 예전에는 0 이면 dus6_probe_l 이 "ARC IS ZERO" 로 멈췄다.
 if (app_radius > 0):
   scan_radius = app_radius + app_thick
 else:
-  scan_radius = 0
+  scan_radius = 1000000.0
 end
 
 # ---- 호 기하 --------------------------------------------------------------

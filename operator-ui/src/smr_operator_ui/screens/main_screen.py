@@ -240,8 +240,9 @@ class MainScreen(QWidget):
         shape_input.setCurrentIndex(max(0, shape_input.findData(shape)))
 
         diameter_input = TouchDoubleSpinBox()
-        diameter_input.dialog_title = "검사 대상 바깥 지름 입력"
-        diameter_input.setRange(0.10, 100.00)
+        diameter_input.dialog_title = "검사 대상 바깥 지름 입력 (0 = 평면)"
+        # 0 은 평면이다(2026-12-04) — 로봇이 직선(아주 큰 반지름의 호)으로 훑는다.
+        diameter_input.setRange(0.00, 100.00)
         diameter_input.setDecimals(2)
         diameter_input.setSingleStep(0.10)
         diameter_input.setSuffix(" m")
@@ -270,7 +271,7 @@ class MainScreen(QWidget):
         show_width()
 
         form.addRow("모양", shape_input)
-        form.addRow("바깥 지름 (곡판: 바깥면 반경 × 2)", diameter_input)
+        form.addRow("바깥 지름 (곡판: 바깥면 반경 × 2 · 0 = 평면)", diameter_input)
         form.addRow("높이", height_input)
         form.addRow("곡판 가로", width_input)
         layout.addLayout(form)

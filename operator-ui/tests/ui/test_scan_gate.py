@@ -41,18 +41,26 @@ def test_releasing_the_gate_sends_one(qtbot) -> None:
     window.close()
 
 
-def test_zero_radius_is_refused_before_play(qtbot) -> None:
-    """반지름(260)이 0 이면 로봇이 "ARC IS ZERO" 로 멈춘다 — 틀기 전에 막는다."""
+def _gate_window(qtbot):
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     commands: list[str] = []
     errors: list[dict] = []
+    sent: list[tuple] = []
+    window._robot_link_up = True
     window.ros_status.send_value = lambda name, value: True
-    window.ros_status.send_pose = lambda name, values: True
+    window.ros_status.send_pose = lambda name, values: sent.append((name, list(values))) or True
+    window.ros_status.writable = lambda name: True
     window.ros_status.call_command = lambda name: commands.append(name) or True
     window.erut_session.raise_error = errors.append
+    return window, commands, errors, sent
 
-    window._push_work_area_to_robot(600, 800, 30, 20, 0, 0, 0, 0)
+
+def test_zero_arc_is_refused_before_play(qtbot) -> None:
+    """호 길이(256)가 0 이면 로봇이 "ARC IS ZERO" 로 멈춘다 — 틀기 전에 막는다."""
+    window, commands, errors, _sent = _gate_window(qtbot)
+
+    window._push_work_area_to_robot(0, 800, 30, 20, 845, 0, 0, 0)
     window._start_robot_scan()
 
     assert commands == []
@@ -61,6 +69,33 @@ def test_zero_radius_is_refused_before_play(qtbot) -> None:
     window._push_work_area_to_robot(600, 800, 30, 20, 845, 0, 0, 0)
     window._start_robot_scan()
     assert commands[:2] == ["remote_control_on", "stop"]
+    window.close()
+
+
+def test_zero_radius_is_a_flat_scan(qtbot) -> None:
+    """반지름 0 은 평면이다 — 막지 않고 260 · 261 = 0 으로 보낸다(태스크가 1 km 호로 훑는다, 2026-12-04)."""
+    window, commands, errors, sent = _gate_window(qtbot)
+
+    window._push_work_area_to_robot(600, 800, 30, 20, 0, 0, 0, 0)
+    window._start_robot_scan()
+
+    area = [values for name, values in sent if name == "work_area"][-1]
+    assert area[4:6] == [0, 0]
+    assert errors == [] and commands[:2] == ["remote_control_on", "stop"]
+    window.close()
+
+
+def test_large_radius_is_split_over_260_and_261(qtbot) -> None:
+    """지름 100 m(반지름 50 m)도 보낸다 — 261 = m 자리, 260 = 나머지 0.1 mm(2026-12-04)."""
+    window, _commands, _errors, sent = _gate_window(qtbot)
+
+    for radius, expected in ((834.6, [8346, 0]), (2345.6, [3456, 2]), (50_000.0, [0, 50])):
+        window._push_work_area_to_robot(600, 800, 30, 20, radius, 0, 0, 0)
+        area = [values for name, values in sent if name == "work_area"][-1]
+        assert len(area) == 9, "노드는 아홉 개가 아니면 통째로 거부한다"
+        assert area[4:6] == expected
+        # 태스크(dus6_init)가 합치는 식 그대로
+        assert abs(area[5] * 1000 + area[4] * 0.1 - radius) < 0.05
     window.close()
 
 

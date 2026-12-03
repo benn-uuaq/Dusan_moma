@@ -226,7 +226,15 @@ class OrbitView(QWidget):
         target = self._target_rect()
         # 지름은 바깥 지름(외경)이다. 행(층)은 열(구간) 진행만으로는 알 수
         # 없는 정보라 같이 보여준다("몇층인지 알 수가 없음" 대응).
-        if self._target_shape == "curved_plate":
+        if self._target_shape == "curved_plate" and self._target_diameter_m <= 0:
+            # 지름 0 = 평면(2026-12-04) — 로봇이 직선으로 훑는다.
+            target_text = (
+                "검사 대상 · 평판\n"
+                f"가로 {self._target_width_m:.2f} m (평면)\n"
+                f"H {self._target_height_m:.2f} m\n"
+                f"{self._current_row} / {self._total_rows} 층"
+            )
+        elif self._target_shape == "curved_plate":
             target_text = (
                 "검사 대상 · 곡판\n"
                 f"Ø {self._target_diameter_m:.2f} · 가로 {self._target_width_m:.2f} m\n"
@@ -236,7 +244,8 @@ class OrbitView(QWidget):
         else:
             target_text = (
                 "검사 대상\n"
-                f"바깥 Ø {self._target_diameter_m:.2f} m\n"
+                + (f"바깥 Ø {self._target_diameter_m:.2f} m\n" if self._target_diameter_m > 0
+                   else "지름 0 (평면)\n") +
                 f"H {self._target_height_m:.2f} m\n"
                 f"{self._current_row} / {self._total_rows} 층"
             )

@@ -181,7 +181,7 @@ if (scan_radius <= 0 or arc_half == 0):
   # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
   write_port_register(299, 4)
   write_port_register(290, 9)
-  popup(s = "ARC IS ZERO: check radius(260) and arc length(256)",
+  popup(s = "ARC IS ZERO: check arc length(256)",
         title = "dusan_v6", blocking = True)
   halt()
 end

@@ -128,9 +128,13 @@ def test_max_safe_arc_matches_the_configured_limit() -> None:
     assert probe_chord_mm(722, 844.6) > MAX_PROBE_CHORD_MM
 
 
-def test_no_limit_when_radius_is_unknown() -> None:
-    """반지름을 모르면(평면으로 보는 경우) 한계를 두지 않는다."""
-    assert max_safe_arc_mm(0.0, 257.0) == 0.0
+def test_flat_surface_is_limited_by_the_chord_itself() -> None:
+    """반지름 0 은 평면이다 — 현 = 호 길이라 한계가 곧 현 한계다(2026-12-04, 예전에는 한계 없음)."""
+    assert max_safe_arc_mm(0.0, 257.0) == MAX_PROBE_CHORD_MM
+    assert probe_chord_mm(500.0, 0.0) == 500.0
+    assert probe_chord_mm(0.0, 0.0) == 0.0
+    # 아주 큰 반지름은 평면에 다가간다.
+    assert MAX_PROBE_CHORD_MM - 1 <= max_safe_arc_mm(50_000.0) <= MAX_PROBE_CHORD_MM
 
 
 def test_rise_segment_follows_the_path_vertically() -> None:

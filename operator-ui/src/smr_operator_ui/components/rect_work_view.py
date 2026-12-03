@@ -22,11 +22,14 @@ MAX_PROBE_CHORD_MM = 700.0
 def probe_chord_mm(arc_run_mm: float, radius_mm: float) -> float:
     """TCP 가 호를 따라 arc_run 만큼 갔을 때 양 끝 사이의 실제 직선거리.
 
-    프로브는 벽 **바깥면**을 타므로 바깥 반지름(radius_mm)으로 잰다.
+    프로브는 벽 **바깥면**을 타므로 바깥 반지름(radius_mm)으로 잰다. 반지름 0 은 평면이라
+    호 길이가 곧 직선거리다(2026-12-04).
     """
     r = radius_mm
-    if r <= 0 or arc_run_mm <= 0:
+    if arc_run_mm <= 0:
         return 0.0
+    if r <= 0:
+        return float(arc_run_mm)
     return 2.0 * r * sin(arc_run_mm / (2.0 * r))
 
 
@@ -40,11 +43,12 @@ def max_safe_arc_mm(radius_mm: float, eoat_w_mm: float = 0.0) -> float:
     안쪽만 지난다고 보고 EOAT 폭을 더했지만 이제는 더하지 않는다
     (`eoat_w_mm` 은 옛 호출부 호환용으로 받기만 하고 쓰지 않는다).
 
-    radius_mm 은 벽 바깥 반지름이다. 반지름을 모르면(0) 한계를 두지 않는다.
+    radius_mm 은 벽 바깥 반지름이다. 0 은 평면이라(2026-12-04 — 예전에는 「모름」으로 보고 한계를
+    두지 않아 호 1000 mm 가 그대로 나갔다) 현 = 호 길이, 한계가 곧 현 한계다.
     """
     r = radius_mm
     if r <= 0:
-        return 0.0
+        return float(floor(MAX_PROBE_CHORD_MM))
     ratio = MAX_PROBE_CHORD_MM / (2.0 * r)
     if ratio >= 1.0:
         return 0.0          # 반지름이 아주 작으면 호 전체가 한계 안이다
