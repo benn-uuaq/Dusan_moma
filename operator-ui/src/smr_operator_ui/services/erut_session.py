@@ -125,6 +125,11 @@ _SEQ_IDLE = (SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
 #: 일하는 중 · 일시정지해 둔 때 — reset 은 200 으로 아무것도 하지 않는다(if-0.10 탭0 173행).
 _WORKING_ACTIVITIES = frozenset({"calibrating", "preparing", "running", "marking", "paused"})
 #: prepare · start 의 모재 지름이 원점을 잡을 때 받은 지름과 이만큼 넘게 다르면 지금
+#: 시스템 모드(PLC 자동 · 수동)와 상관없이 받는 요청 — 상태 묻기뿐이다(2026-12-03).
+MODE_FREE_ACTIONS = ("query",)
+#: 일을 시작하는 요청 — 시스템 모드는 요청 자체 검사 뒤 상태 검사(_refuse_by_state)에서 본다(R-17).
+MODE_CHECKED_IN_STATE = ("calibrate", "prepare", "start", "mark")
+
 #: 원점으로는 할 수 없다 — 409 E6104 [mm]. 원점(좌표계)은 차량이 바깥 둘레를 따라
 #: 한 바퀴 돌아(곡판은 QR 에 정렬해) 잡으므로 모양과 지름에만 기댄다. 높이 · 판 가로는
 #: 견주지 않는다(if-0.10 탭11 Q-32 · if-0.13 — 모양이 다르면 E6104).
@@ -339,6 +344,9 @@ class ErutSession(QObject):
         # 새 일(calibrate · prepare · start · mark)을 받는 최소 배터리 [%] — 0 이면 보지 않는다
         # (RCS 차량 설정 「배터리 최소」, 2026-12-03). 배터리를 모르면 거절하지 않는다.
         self.battery_min_pct: Callable[[], int] = lambda: 0
+        # 차량 PLC 시스템 모드가 자동(2)이 아니면 그 까닭(자동이면 "") — query 말고 모두 409 E6101 로 거절한다
+        # (2026-12-03). 모드를 모를 때도 거절한다 — 판단은 RCS(app._system_mode_blocker)가 한다.
+        self.system_mode_blocker: Callable[[], str] = lambda: ""
         # reset 으로 팔을 거둘 수 있는 때인가(돌거나 멈춰 둔 작업이 없고 로봇이 붙어 있다).
         self.can_fold: Callable[[], bool] = lambda: False
         # 마킹 ②: 지금 자리에서 마킹을 기다리는 점 id (없으면 빈 문자열).
@@ -683,6 +691,12 @@ class ErutSession(QObject):
             return
         if self._expired(req_id, action, timestamp):
             return
+        # 시스템 모드가 자동이 아니면 query 말고는 받지 않는다(2026-12-03). 일을 시작하는 네 요청은 요청
+        # 자체 검사(400 · 501) 뒤 상태 검사에서 본다(R-17) — 여기서는 나머지(pause · resume · abort · home ·
+        # reset · mark_next …)를 막는다.
+        if action not in MODE_FREE_ACTIONS + MODE_CHECKED_IN_STATE and self._refuse_by_mode(req_id, action, key):
+            self.refresh_status()
+            return
         handler(req_id, content)
         self.refresh_status()
 
@@ -766,7 +780,20 @@ class ErutSession(QObject):
             # 펜던트에서 직접 튼 태스크 등 — RCS 가 모르는 동작 중이다.
             self._refuse(req_id, action, E.BUSY, "로봇이 다른 동작 중입니다")
             return True
-        return False
+        return self._refuse_by_mode(req_id, action)
+
+    def _refuse_by_mode(self, req_id: str, action: str, key: str = "") -> bool:
+        """차량 PLC 시스템 모드가 자동이 아니면(모를 때도) 409 E6101 BUSY 로 거절하고 True (2026-12-03).
+
+        수동(코봇 · 차량) 모드는 사람이 장비를 직접 다루는 중이다 — 펜던트로 로봇을 직접 돌릴 때와 같은
+        E6101 이다(E6103 FAULT_ACTIVE 는 브릿지가 리셋하라는 뜻으로 받는다). 자동으로 바꾸면 다시 받는다.
+        """
+        why = self.system_mode_blocker()
+        if not why:
+            return False
+        self._refuse(req_id, action, E.BUSY, why, key=key)
+        self.activity.emit(f"ERUT {action} 거절(E6101) — {why}")
+        return True
 
     def low_battery(self) -> tuple[int, int] | None:
         """배터리가 기준보다 낮으면 (지금 %, 기준 %), 아니면 None — 기준 0 · 배터리 모름이면 None."""

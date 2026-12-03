@@ -55,6 +55,26 @@ def isolated_settings_per_test(isolated_settings_file, tmp_path_factory, monkeyp
     return path
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_plc_mode: 차량 PLC 시스템 모드를 실제처럼 본다(기본은 시험용 자동 모드)")
+
+
+@pytest.fixture(autouse=True)
+def plc_in_automatic_mode(request, monkeypatch):
+    """시험 장비의 차량 PLC 는 자동 모드(DM001 = 2)라고 본다(2026-12-03).
+
+    RCS 는 PLC 시스템 모드가 자동이 아니면 — 모를 때도 — ERUT 요청(query 빼고)과 「검사 시작」 ·
+    「계측 시작」을 거절한다. 시험에는 PLC 진단(/diagnostics)이 없어 그대로 두면 모든 작업 시험이
+    거절된다. 모드 검사 자체를 보는 시험은 `@pytest.mark.real_plc_mode` 로 실제 값(진단)을 쓴다.
+    """
+    if request.node.get_closest_marker("real_plc_mode"):
+        return
+    from smr_operator_ui.services import vehicle_client
+
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 2))
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item):
     """테스트가 끝나면 남은 창을 이벤트 전달 밖(안전한 지점)에서 지운다.

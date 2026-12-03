@@ -523,3 +523,40 @@ def test_badges_lean_toward_the_logo_and_the_battery_keeps_its_room(qtbot) -> No
     bar.set_battery(100, True)
     assert battery.width() >= need
     window.close()
+
+
+@pytest.mark.real_plc_mode
+def test_rcs_refuses_erut_and_local_starts_unless_the_plc_is_automatic(qtbot) -> None:
+    """PLC 시스템 모드가 자동이 아니면 — 모를 때도 — ERUT(query 빼고) · 「검사 시작」을 거절한다(2026-12-03)."""
+    window = _window(qtbot)
+    res: list[dict] = []
+    window.erut.publish_res = lambda req_id, action, status, error=None, **extra: res.append(
+        {"action": action, "status": status, "error": error or {}}) or True
+    session = window.erut_session
+
+    # 진단이 안 온다(차량 제어 「자동 (차량이 있으면 차량)」) — 모르니 거절.
+    assert "모릅니다" in window._system_mode_blocker()
+    session.handle_request("abort", {"req_id": "a1"})
+    assert (res[-1]["status"], res[-1]["error"].get("code")) == (409, "E6101")
+    session.handle_request("query", {"req_id": "q1"})
+    assert res[-1]["status"] == 200
+    window._start_inspection()
+    assert window.sequencer.state is SequencerState.IDLE
+    assert "모릅니다" in window.main_screen.activity_label.text()
+
+    window.vehicle._on_diagnostics(_diagnostics(0))
+    assert "「코봇」(수동)" in window._system_mode_blocker()
+    session.handle_request("reset", {"req_id": "r1"})
+    assert res[-1]["error"].get("code") == "E6101" and "코봇" in res[-1]["error"].get("detail", "")
+
+    window.vehicle._on_diagnostics(_diagnostics(2))
+    assert window._system_mode_blocker() == ""
+    session.handle_request("reset", {"req_id": "r2"})
+    assert res[-1]["status"] == 200, "자동이면 받는다"
+
+    # 「더미 (차량 없이)」 시험은 PLC 가 없어 보지 않는다.
+    window.vehicle._on_diagnostics(_diagnostics(None))
+    combo = window.screens["connection"].field("차량 제어")
+    combo.setCurrentIndex(combo.findText("더미 (차량 없이)"))
+    assert window._system_mode_blocker() == ""
+    window.close()

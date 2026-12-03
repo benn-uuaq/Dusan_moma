@@ -67,7 +67,9 @@ from smr_operator_ui.services.settings_repository_file import JsonFileSettingsRe
 from smr_operator_ui.services.vehicle_adapters import (
     VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter,
 )
-from smr_operator_ui.services.vehicle_client import PLC_COMM_LOST, VehicleClient, explain_reject
+from smr_operator_ui.services.vehicle_client import (
+    PLC_COMM_LOST, PLC_MODE_NAMES, VehicleClient, explain_reject,
+)
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
 )
@@ -942,6 +944,8 @@ class OperatorWindow(QMainWindow):
         self.erut_session.battery_state = self._battery_fields
         # 새 일을 받는 최소 배터리 — 차량 설정 「배터리 최소」(2026-12-03, 낮으면 409 E5001).
         self.erut_session.battery_min_pct = lambda: self.screens["vehicle"].battery_min_pct()
+        # 차량 PLC 시스템 모드가 자동이 아니면(모를 때도) query 말고 모두 거절 — 409 E6101(2026-12-03).
+        self.erut_session.system_mode_blocker = self._system_mode_blocker
         self.erut_session.area_diameter = (
             lambda: self.main_screen.orbit_view.target_dimensions()[0] * 1000.0)
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
@@ -6040,8 +6044,30 @@ class OperatorWindow(QMainWindow):
                 f"{self.agv_node.state}. RCS 의 ROS 도메인은 {domain} 입니다 — 따로 띄운 노드는 같은 "
                 "ROS_DOMAIN_ID 여야 보입니다(연결 설정 「AGV 제어 노드」를 「RCS 에서 실행」으로 두면 RCS 가 띄웁니다).")
 
+    def _system_mode_blocker(self) -> str:
+        """차량 PLC 시스템 모드가 자동(DM001 = 2)이 아니면 그 까닭, 자동이면 "" (2026-12-03).
+
+        ERUT 요청(query 빼고)과 RCS 「검사 시작」 · 「계측 시작」을 막는다. AGV 노드는 자동 모드에서만 주행 ·
+        정렬 · 작업 끝을 받아, 수동 모드로 받아 두면 팔부터 움직인 뒤 차량 단계에서 E2001 로 멈췄다.
+        모드를 모를 때(AGV 노드 /diagnostics 가 안 옴 — 「자동 (차량이 있으면 차량)」인데 차량이 없을 때 포함)도
+        막는다. 차량 제어를 「더미 (차량 없이)」로 둔 시험만 PLC 가 없어 보지 않는다.
+        """
+        if self._vehicle_mode() == "dummy":
+            return ""
+        mode = self.vehicle.plc_mode
+        if mode == 2:
+            return ""
+        if mode in PLC_MODE_NAMES:
+            return (f"차량 PLC 시스템 모드가 「{PLC_MODE_NAMES[mode]}」(수동)입니다 — 차량 조작반에서 자동으로 "
+                    "바꾼 뒤 다시 하세요")
+        return ("차량 PLC 시스템 모드를 모릅니다(AGV 노드 진단 /diagnostics 가 안 옵니다) — 자동인지 확인할 수 "
+                "없어 받지 않습니다. 차량 노드 · PLC 연결을 확인하세요")
+
     def _vehicle_start_blocker(self) -> str:
         """차량으로 움직여야 하는데 차량이 안 보이면 그 까닭 — 시작하면 첫 차량 동작에서 멈추므로 시작하지 않는다."""
+        mode_blocker = self._system_mode_blocker()
+        if mode_blocker:
+            return mode_blocker
         if self._vehicle_mode() != "vehicle" and self.amr.active != "vehicle":
             return ""
         if not self.vehicle.available:

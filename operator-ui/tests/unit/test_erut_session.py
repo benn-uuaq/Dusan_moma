@@ -1932,3 +1932,41 @@ def test_battery_limit_is_skipped_when_off_unknown_or_reached(session):
     assert s.low_battery() is None, "기준 0 = 안 본다"
     _prepare(s, req_id="p-ok")
     assert _codes(client, "prepare")[-1] == 202
+
+
+# ---- 시스템 모드 — 자동이 아니면 query 말고 409 E6101 (2026-12-03) ------------------------------
+MANUAL = "차량 PLC 시스템 모드가 「코봇」(수동)입니다 — 차량 조작반에서 자동으로 바꾼 뒤 다시 하세요"
+
+
+def test_manual_or_unknown_system_mode_refuses_everything_but_query(session):
+    s, client, _seq = session
+    s.system_mode_blocker = lambda: MANUAL
+
+    _start(s, req_id="s-man")
+    _prepare(s, req_id="p-man")
+    s.handle_request(*_req("calibrate", req_id="c-man", diameter=2500, height=6000))
+    for action in ("pause", "resume", "abort", "home", "reset"):
+        s.handle_request(*_req(action, req_id=f"{action}-man"))
+    refused = [r for r in client.res if r["action"] != "query"]
+    assert len(refused) == 8
+    for r in refused:
+        assert r["status_code"] == 409, r["action"]
+        assert (r["error"]["code"], r["error"]["name"]) == ("E6101", "BUSY"), r["action"]
+        assert r["error"]["detail"] == MANUAL
+    s.handle_request(*_req("query", req_id="q-man"))
+    assert client.res[-1]["status_code"] == 200, "상태 묻기는 받는다"
+
+
+def test_a_malformed_request_is_still_400_before_the_mode_check(session):
+    """요청 자체 검사(400)가 먼저다(R-17) — 모드 거절(409)보다 앞."""
+    s, client, _seq = session
+    s.system_mode_blocker = lambda: MANUAL
+    s.handle_request(*_req("calibrate", req_id="c-bad", height=6000))       # 지름 없음
+    assert client.res[-1]["status_code"] == 400
+
+
+def test_automatic_mode_lets_work_through(session):
+    s, client, _seq = session
+    s.system_mode_blocker = lambda: ""
+    _prepare(s, req_id="p-auto")
+    assert _codes(client, "prepare")[-1] == 202
