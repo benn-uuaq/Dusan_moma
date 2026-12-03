@@ -1,8 +1,8 @@
 """팔 받침대(레지스터 360) 인터락 · 홈 명령 (2026-11-26).
 
 받침대 위(360 = 2)면 차량 주행 · 아웃트리거 해제 · QR 정렬은 된다. 리프트 · 로봇 작업은 홈에서만 —
-받침대 위에서 필요하면 먼저 홈으로 보낸다(노드가 받침대 되돌리기 태스크를 돌린다). 다 되돌리면
-펜던트에 그 태스크가 올라가 있으니 스캔 태스크를 다시 불러 둔다.
+받침대 위에서 필요하면 먼저 홈으로 보낸다(노드가 받침대 되돌리기 태스크를 돌린다). 스캔 태스크는 스캔을
+틀 때 노드(start_scan_task)가 불러온다 — 작업 시작 · 되돌리기 뒤에 미리 불러 두지 않는다(2026-12-04).
 """
 
 import pytest
@@ -65,7 +65,7 @@ def test_lift_on_the_rest_first_brings_the_arm_home_then_moves(window) -> None:
     window.commands.clear()
     _back_home(window)
     assert window.lift.target == 2480.0
-    assert "load_scan_task" in window.commands, "되돌리기 태스크 대신 스캔 태스크를 다시 올려 둔다"
+    assert "load_scan_task" not in window.commands, "스캔 태스크는 스캔을 틀 때 노드가 불러온다"
     assert not window._unpark_sent
 
 
@@ -79,7 +79,8 @@ def test_scan_start_on_the_rest_unparks_first(window) -> None:
     window.commands.clear()
     _back_home(window)
     assert not window._pending_motions
-    assert window.commands[:4] == ["remote_control_on", "stop", "load_scan_task", "remote_control_on"]
+    assert window.commands[:2] == ["remote_control_on", "stop"]
+    assert "load_scan_task" not in window.commands
     assert window._play_timer.isActive(), "홈에서 스캔을 튼다"
 
 
@@ -273,6 +274,23 @@ def test_no_home_command_while_the_rest_task_starts(window) -> None:
     assert window.commands == ["rest"] and drove == [], "홈을 보내지도 출발하지도 않는다"
     _park_done(window)
     assert drove == [1] and "home" not in window.commands
+
+
+def test_job_start_parks_without_loading_the_scan_task_over_it(window) -> None:
+    """작업 시작에 스캔 태스크를 불러오지 않는다 — 주행 전 파킹(rest)만 나간다(2026-12-04 현장).
+
+    예전에는 시작에 remoteControl · stop · load_scan_task 를 보내고 같은 순간 rest 를 보냈다. 노드(rclpy)는
+    한꺼번에 온 서비스 요청을 서비스를 만든 순서로 처리해 move_rest 가 먼저 돌고, 뒤이은 load_scan_task 가
+    막 튼 받침대 태스크를 dusan_v6 로 덮어 파킹이 실패했다.
+    """
+    from smr_operator_ui.services import GridPlan
+
+    _ready(window)
+    window._start_erut_job(GridPlan(column_count=1, row_count=1, origin_x=3000.0,
+                                    cell_width=721.0, cell_height=500.0))
+
+    assert "rest" in window.commands, window.commands
+    assert "load_scan_task" not in window.commands and "stop" not in window.commands, window.commands
 
 
 def test_scan_start_after_parking_reloads_the_scan_task(window) -> None:

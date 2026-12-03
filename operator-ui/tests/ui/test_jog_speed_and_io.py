@@ -206,24 +206,24 @@ def test_axis_values_follow_topics(qtbot) -> None:
 
 
 def test_saving_reference_poses(qtbot, tmp_path, monkeypatch) -> None:
-    """홈은 관절값을, 시작 포즈는 TCP 값을 기록한다."""
+    """스캔 대기 위치는 관절값을, 시작 포즈는 TCP 값을 기록한다."""
     monkeypatch.setenv("SMR_ROBOT_CONFIG_DIR", str(tmp_path))
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     screen = window.cobot_jog_screen
 
     # 값을 받기 전에는 기록할 것이 없다.
-    screen.command_requested.emit("save_home_pose")
-    assert "저장된 값 없음" in screen.saved_labels["save_home_pose"].text()
+    screen.command_requested.emit("save_standby_pose")
+    assert "저장된 값 없음" in screen.saved_labels["save_standby_pose"].text()
 
     window.ros_status.joint_position_changed.emit(
         [207.0, -1466.0, -1875.0, -1371.0, 1570.0, 207.0]
     )
     window.ros_status.tcp_pose_changed.emit([636.8, -47.3, 581.0, 3141.0, 0.0, -1570.0])
 
-    screen.command_requested.emit("save_home_pose")
-    home = screen.saved_labels["save_home_pose"].text()
-    assert "J1 207.0" in home and "J3 -1875.0" in home
+    screen.command_requested.emit("save_standby_pose")
+    standby = screen.saved_labels["save_standby_pose"].text()
+    assert "J1 207.0" in standby and "J3 -1875.0" in standby
 
     screen.command_requested.emit("save_start_pose")
     start = screen.saved_labels["save_start_pose"].text()
@@ -232,7 +232,7 @@ def test_saving_reference_poses(qtbot, tmp_path, monkeypatch) -> None:
     # 로봇 쪽 설정 폴더에도 남아야 다음 기동에서 다시 쓸 수 있다.
     import json
     saved = json.loads((tmp_path / "reference_poses.json").read_text(encoding="utf-8"))
-    assert saved["home_joint"]["values"][0] == 207.0
+    assert saved["standby_joint"]["values"][0] == 207.0
     assert saved["start_pose"]["values"][0] == 636.8
     window.close()
 
@@ -292,15 +292,15 @@ def test_saved_poses_are_shown_on_start(qtbot, tmp_path, monkeypatch) -> None:
     standby = labels["save_standby_pose"].text()
     assert "J1 207.0" in standby
     assert "2026-08-11 16:42" in standby
-    assert "저장된 값 없음" in labels["save_home_pose"].text()
+    assert "save_home_pose" not in labels, "홈 카드는 없다(2026-12-03)"
     saved = json.loads((tmp_path / "reference_poses.json").read_text(encoding="utf-8"))
     assert saved["_layout"] == 2 and "home_joint" not in saved
     assert saved["standby_joint"]["values"][0] == 207.0
     window.close()
 
 
-def test_home_and_standby_are_saved_separately(qtbot, tmp_path, monkeypatch) -> None:
-    """홈 위치 저장 -> home_joint(322~327), 스캔 대기 위치 저장 -> standby_joint(310~315)."""
+def test_only_standby_and_contact_are_saved_not_home(qtbot, tmp_path, monkeypatch) -> None:
+    """스캔 대기 위치 저장 -> standby_joint(310~315). 홈은 RCS 가 저장하지 않는다(2026-12-03, 로봇 Home_joint)."""
     import json
 
     monkeypatch.setenv("SMR_ROBOT_CONFIG_DIR", str(tmp_path))
@@ -309,27 +309,22 @@ def test_home_and_standby_are_saved_separately(qtbot, tmp_path, monkeypatch) -> 
     sent: list[tuple[str, list]] = []
     window.ros_status.send_pose = lambda name, v: sent.append((name, list(v))) or True
     screen = window.cobot_jog_screen
-    assert set(screen.save_buttons) == {"save_home_pose", "save_standby_pose", "save_start_pose",
-                                        "save_assembly_pose"}
+    assert set(screen.save_buttons) == {"save_standby_pose", "save_start_pose"}
 
     window.ros_status.joint_position_changed.emit([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
     screen.command_requested.emit("save_standby_pose")
-    window.ros_status.joint_position_changed.emit([7.0, 8.0, 9.0, 10.0, 11.0, 12.0])
-    screen.command_requested.emit("save_home_pose")
+    screen.command_requested.emit("save_home_pose")          # 옛 명령 — 아무것도 안 한다
 
-    assert sent == [("standby_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
-                    ("home_joint", [7.0, 8.0, 9.0, 10.0, 11.0, 12.0])]
+    assert sent == [("standby_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]
     assert "J1 1.0" in screen.saved_labels["save_standby_pose"].text()
-    assert "J1 7.0" in screen.saved_labels["save_home_pose"].text()
     saved = json.loads((tmp_path / "reference_poses.json").read_text(encoding="utf-8"))
     assert saved["standby_joint"]["values"][0] == 1.0
-    assert saved["home_joint"]["values"][0] == 7.0
+    assert "home_joint" not in saved
     window.close()
 
-    # 새 형식 파일은 다시 열어도 홈을 대기 위치로 옮기지 않는다.
+    # 다시 열어도 그대로 보인다.
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
-    assert "J1 7.0" in window.cobot_jog_screen.saved_labels["save_home_pose"].text()
     assert "J1 1.0" in window.cobot_jog_screen.saved_labels["save_standby_pose"].text()
     window.close()
 
@@ -363,7 +358,7 @@ def test_reconnect_rewrites_volatile_registers(qtbot, tmp_path, monkeypatch) -> 
     # 옛 파일의 home_joint 는 스캔 대기 위치로 옮겨져 310~315 로 간다(예전과 같은 자리).
     assert ("standby_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) in poses
     assert ("start_pose", [10.0, 20.0, 30.0, 0.0, 0.0, 0.0]) in poses
-    # 저장 안 한(지운) 홈은 0 으로 비운다 — 로봇은 펜던트 홈을 쓴다(2026-11-12).
+    # 홈은 늘 0 으로 비운다 — RCS 는 홈을 저장하지 않고 로봇은 Home_joint 를 쓴다(2026-12-03).
     assert [v for name, v in poses if name == "home_joint"] == [[0] * 6]
     # 속도 설정도 같은 이유로 다시 올린다.
     assert ("linear_speed", 100) in values
@@ -399,68 +394,34 @@ def test_jog_sends_once_and_stops_only_on_release(qtbot) -> None:
     window.close()
 
 
-# ---- 조립 위치(홀더·EOAT 탈착 자세, 2026-11-05) -----------------------------------
-def _assembly_window(qtbot, tmp_path, monkeypatch):
+# ---- 조립 위치는 없앴다(2026-12-03) — 홀더는 홈 · 받침대 위치에서 바꾼다 ----------------
+def test_assembly_pose_is_gone_and_a_leftover_entry_is_ignored(qtbot, tmp_path, monkeypatch) -> None:
+    """조립 위치 저장 · 이동이 없다. 예전 파일에 남은 assembly_joint 는 로봇(노드)에 보내지 않는다."""
+    import json
+
+    from PyQt6.QtWidgets import QPushButton
+
+    (tmp_path / "reference_poses.json").write_text(json.dumps({
+        "_layout": 2,
+        "standby_joint": {"values": [1.0] * 6, "saved_at": "2026-11-20T10:00:00"},
+        "assembly_joint": {"values": [2.0] * 6, "saved_at": "2026-11-20T10:00:00"},
+    }), encoding="utf-8")
     monkeypatch.setenv("SMR_ROBOT_CONFIG_DIR", str(tmp_path))
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     sent: list[tuple[str, list]] = []
-    calls: list[str] = []
     window.ros_status.send_pose = lambda name, v: sent.append((name, list(v))) or True
-    window.ros_status.call_command = lambda name: calls.append(name) or True
-    return window, sent, calls
 
+    texts = {button.text()
+             for screen in (window.cobot_manual_screen, window.cobot_jog_screen)
+             for button in screen.findChildren(QPushButton)}
+    assert "조립 위치 이동" not in texts
+    assert "save_assembly_pose" not in window.cobot_jog_screen.save_buttons
+    assert "move_assembly" not in window.ros_status.COMMAND_SERVICES
 
-def test_assembly_pose_is_saved_as_joints(qtbot, tmp_path, monkeypatch) -> None:
-    """「조립 위치 저장」은 관절값을 assembly_joint 로 보내고 파일에도 남긴다."""
-    import json
-
-    window, sent, _calls = _assembly_window(qtbot, tmp_path, monkeypatch)
-    screen = window.cobot_jog_screen
-    assert screen.save_buttons["save_assembly_pose"].toolTip() == "조립 위치 저장"
-
-    window.ros_status.joint_position_changed.emit([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-    window.ros_status.tcp_pose_changed.emit([636.8, -47.3, 581.0, 3141.0, 0.0, -1570.0])
-    screen.command_requested.emit("save_assembly_pose")
-
-    assert sent == [("assembly_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]
-    assert "J1 1.0" in screen.saved_labels["save_assembly_pose"].text()
-    saved = json.loads((tmp_path / "reference_poses.json").read_text(encoding="utf-8"))
-    assert saved["assembly_joint"]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
-    window.close()
-
-    # 다시 열면 화면에 보이고, 로봇에 붙을 때 노드에 다시 보낸다.
-    window, sent, _calls = _assembly_window(qtbot, tmp_path, monkeypatch)
-    assert "J1 1.0" in window.cobot_jog_screen.saved_labels["save_assembly_pose"].text()
     window._restore_robot_settings(True)
-    assert ("assembly_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) in sent
-    window.close()
-
-
-def test_move_assembly_only_from_home(qtbot, tmp_path, monkeypatch) -> None:
-    """「조립 위치 이동」은 저장돼 있고, 홈에 있고, 로봇이 쉴 때만 나간다."""
-    window, _sent, calls = _assembly_window(qtbot, tmp_path, monkeypatch)
-    manual = window.cobot_manual_screen
-
-    window._on_robot_at_home(True)
-    manual.command_requested.emit("move_assembly")
-    assert calls == [] and "저장되어 있지 않습니다" in manual.activity_label.text()
-
-    window.ros_status.joint_position_changed.emit([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-    window.cobot_jog_screen.command_requested.emit("save_assembly_pose")
-
-    window._on_robot_at_home(False)
-    manual.command_requested.emit("move_assembly")
-    assert calls == [] and "홈에서만" in manual.activity_label.text()
-
-    window._on_robot_at_home(True)
-    window._on_robot_task_state(1)              # 로봇 태스크 실행 중
-    manual.command_requested.emit("move_assembly")
-    assert calls == [] and "동작 중" in manual.activity_label.text()
-
-    window._on_robot_task_state(3)
-    manual.command_requested.emit("move_assembly")
-    assert calls == ["move_assembly"]
+    assert ("standby_joint", [1.0] * 6) in sent
+    assert all(name != "assembly_joint" for name, _ in sent), "없는 곳으로 보내 오류를 내지 않는다"
     window.close()
 
 

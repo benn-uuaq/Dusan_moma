@@ -174,8 +174,7 @@ def test_dashboard_commands_are_mapped_to_services():
     # (명령 자체는 그대로 쓰이며, 아래 목록에서 따로 확인한다).
     screen_commands = {
         command
-        for group in (CobotManualScreen._POWER,
-                      CobotManualScreen._PROGRAM, CobotManualScreen._MOTION)
+        for group in (CobotManualScreen._POWER, CobotManualScreen._PROGRAM)
         for _label, command in group
     }
     missing = screen_commands - set(RosStatusClient.COMMAND_SERVICES)
@@ -189,8 +188,8 @@ def test_dashboard_commands_are_mapped_to_services():
         assert register is None
     # 홈 이동도 30001 스크립트로 처리하므로 레지스터 주소가 필요 없다.
     assert RosStatusClient.COMMAND_SERVICES["home"] == ("robot/command/move_home", None)
-    assert RosStatusClient.COMMAND_SERVICES["move_assembly"] == (
-        "robot/command/move_assembly", None)
+    # 조립 위치 이동은 없앴다(2026-12-03).
+    assert "move_assembly" not in RosStatusClient.COMMAND_SERVICES
 
 
 def test_connection_state_reaches_the_screen(qtbot):
@@ -406,18 +405,15 @@ class _Publisher:
         self.sent.append(list(msg.data))
 
 
-def test_assembly_pose_needs_no_register_address(qtbot, monkeypatch):
-    """조립 위치는 노드가 기억만 한다 — 레지스터 주소가 없어도 보낸다(2026-11-05)."""
+def test_reference_poses_need_a_register_address(qtbot, monkeypatch):
+    """기준 위치는 레지스터 주소가 있어야 보낸다. 조립 위치(노드만 기억하던 것)는 없앴다(2026-12-03)."""
     from smr_operator_ui.services import ros_status_client
 
     monkeypatch.setattr(ros_status_client, "Float32MultiArray", FakeMessage, raising=False)
     client = RosStatusClient()
     # 주소표를 못 읽은 상태로 시험한다 — ROS 를 소싱한 환경에서는 설치본 주소표를 읽어 온다.
     client._registers = None
-    client._pose_publishers = {"assembly_joint": _Publisher(), "home_joint": _Publisher()}
-    assert client.writable("assembly_joint") is False
-
-    assert client.send_pose("assembly_joint", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) is True
-    assert client._pose_publishers["assembly_joint"].sent == [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]]
-    # 레지스터에 쓰는 기준 위치는 여전히 주소가 있어야 한다.
+    client._pose_publishers = {"home_joint": _Publisher()}
     assert client.send_pose("home_joint", [1.0] * 6) is False
+    assert client._pose_publishers["home_joint"].sent == []
+    assert client.send_pose("assembly_joint", [1.0] * 6) is False

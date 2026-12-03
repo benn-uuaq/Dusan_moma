@@ -56,10 +56,9 @@ def test_each_pose_goes_to_its_pendant_variable():
     assert "Home_joint" not in node._joint_variables, "다음에 펜던트 값을 다시 읽는다"
 
 
-def test_cleared_poses_and_assembly_are_not_written():
+def test_cleared_poses_are_not_written():
     node = _node()
     node._write_pose_variable("start_pose", [0] * 6)          # RCS 에서 지웠다 — 펜던트 값을 둔다
-    node._write_pose_variable("assembly_joint", [1, 2, 3, 4, 5, 6])   # 펜던트 변수가 없다
     assert node.robot_dash.sets == []
 
 

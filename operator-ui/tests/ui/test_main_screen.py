@@ -1251,8 +1251,12 @@ def test_stored_nosensor_choice_is_restored(qtbot) -> None:
     window.close()
 
 
-def test_erut_job_loads_the_chosen_scan_task_first(qtbot) -> None:
-    """ERUT 구간 작업은 체크한 판의 스캔 태스크를 먼저 불러 두고 시작한다."""
+def test_erut_job_passes_the_chosen_scan_task_without_loading_it(qtbot) -> None:
+    """ERUT 구간 작업은 체크한 판의 경로만 넘긴다 — 불러오기는 스캔을 틀 때 노드(start_scan_task)가 한다.
+
+    시작에 불러오면(stop · load_scan_task) 바로 뒤의 주행 전 파킹(rest)과 노드에서 순서가 뒤바뀌어 막 튼
+    받침대 태스크를 스캔 태스크가 덮었다(2026-12-04 현장).
+    """
     from smr_operator_ui.services import GridPlan
 
     window = OperatorWindow(start_ros=False, start_erut=False)
@@ -1264,7 +1268,22 @@ def test_erut_job_loads_the_chosen_scan_task_first(qtbot) -> None:
                                     cell_width=721.0, cell_height=500.0))
 
     assert pushed[-1][0].endswith("dusan_v6_nosensor_seq.task")
-    assert calls[:3] == ["remote_control_on", "stop", "load_scan_task"]
+    assert "load_scan_task" not in calls and "stop" not in calls
+    window.close()
+
+
+def test_task_choice_does_not_load_over_a_running_park_task(qtbot) -> None:
+    """받침대 태스크가 도는 중에 판을 바꿔도 불러오지 않는다 — 불러오면 파킹을 멈추고 덮는다(2026-12-04)."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    pushed, calls = _task_spy(window)
+    window._rest_sent = True
+    window._robot_task_state = 1
+
+    window.screens["cobot"].nosensor_check.setChecked(True)
+
+    assert pushed[-1][0].endswith("dusan_v6_nosensor_seq.task"), "경로는 넘겨 둔다"
+    assert "load_scan_task" not in calls and "stop" not in calls
     window.close()
 
 
@@ -1287,7 +1306,7 @@ def test_rcs_start_runs_the_real_job(qtbot) -> None:
     # 원주 π x 1669.2 = 5244 / (721-20) -> 8 열, 높이 2000 / (500-20) -> 5 행
     assert (plan.column_count, plan.row_count) == (8, 5)
     assert (plan.pitch_x, plan.pitch_y) == (20.0, 20.0)
-    assert calls[:3] == ["remote_control_on", "stop", "load_scan_task"]
+    assert "load_scan_task" not in calls, "불러오기는 스캔을 틀 때 노드가 한다"
     window.close()
 
 

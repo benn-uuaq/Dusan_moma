@@ -195,8 +195,6 @@ def test_move_home_goes_through_the_standby_then_home():
     assert "mh_rz = pose_trans(mh_ref, [0, 0, 1, 0, 0, 0])" in script
     assert "mh_cur[0] - mh_ref[0]) / mh_cz" not in script
     assert "mh_up[0] > mh_ref[0]" not in script
-    # 조립 위치를 모르면 조립 위치 검사도 없다.
-    assert "mh_asm" not in script
     # 물러날 때 대기 위치 X 와 probe_dist 중 작은 쪽, 플랜지 기준.
     assert "get_forward_kin(mh_sb)" in script and "get_actual_tool_flange_pose()" in script
     assert "set_tcp([0, 0, 0, 0, 0, 0])" in script and "0.1):" in script
@@ -321,14 +319,13 @@ V5_STANDBY_POSE = [0.40795, 0.05529, 0.40515, 1.57121, 0.00018, 1.61144]
 AT_WALL = [0.3, -1.0, 2.0, 0.5, 1.0, 0.2]
 
 
-def _run_home(standby_pose, flange, joints=AT_WALL, assembly=None):
+def _run_home(standby_pose, flange, joints=AT_WALL):
     node = _node(HOME, flag=1)
     node.robot_dash = FakeVars({"Home_joint": HOME, "Standby_joint": STANDBY,
                                 "probe_dist": 100.0})
     node.robot_primary = FakePrimary()
     node.connected = True
     node._HOME_AFTER_STOP_S = 0
-    node._assembly_joint = assembly
     node.cb_move_home(None, FakeResponse())
     robot = _Robot(joints, flange, {tuple(STANDBY): standby_pose})
     return robot.run(node.robot_primary.scripts[0])
@@ -363,87 +360,24 @@ def test_v6_already_behind_the_standby_does_not_move_toward_the_wall():
     assert [kind for kind, _ in moves] == ["movej", "movej"]
 
 
-def test_at_the_assembly_pose_goes_straight_home():
-    """조립 위치에 있으면 왔던 길(movej) 그대로 홈만 간다."""
-    assembly = [1.0, -1.0, 1.0, 0.0, 1.0, 0.0]
-    at_wall = [-0.80363, 0.0, -0.50713, 1.57115, 0.00022, -1.57076]
-    moves = _run_home(V6_STANDBY_POSE, at_wall, joints=[q + 0.03 for q in assembly],
-                      assembly=assembly)
-    assert moves == [("movej", HOME)]
-
-
-def test_away_from_the_assembly_pose_still_goes_through_the_standby():
-    assembly = [1.0, -1.0, 1.0, 0.0, 1.0, 0.0]
-    at_wall = [-0.80363, 0.0, -0.50713, 1.57115, 0.00022, -1.57076]
-    moves = _run_home(V6_STANDBY_POSE, at_wall, assembly=assembly)
-    assert moves[-2:] == [("movej", STANDBY), ("movej", HOME)]
-
-
-# ---- 조립 위치 이동 (2026-11-05) ----------------------------------------------------
-ASSEMBLY_MRAD = [1000.0, -1000.0, 1000.0, 0.0, 1000.0, 0.0]
-
-
-class FakeMsg:
-    def __init__(self, data):
-        self.data = data
-
-
-def _assembly_node(joints_rad):
+def _idle_node(joints_rad):
     node = _node(joints_rad, flag=1)
     node.robot_dash = FakeVars({"Home_joint": HOME})
     node.robot_primary = FakePrimary()
     node.connected = True
     node._HOME_AFTER_STOP_S = 0
-    node._assembly_joint = None
     return node
-
-
-def test_assembly_joint_topic_is_kept_in_radians():
-    node = _assembly_node(HOME)
-    node.cb_assembly_joint(FakeMsg(ASSEMBLY_MRAD))
-    assert node._assembly_joint == [1.0, -1.0, 1.0, 0.0, 1.0, 0.0]
-    # 전부 0 은 RCS 에서 「삭제」한 것이다(2026-11-12) — 조립 위치를 잊는다.
-    node.cb_assembly_joint(FakeMsg([0.0] * 6))
-    assert node._assembly_joint is None
-    node.cb_assembly_joint(FakeMsg([1.0] * 5))
-    assert node._assembly_joint is None, "6 개가 아니면 무시"
-
-
-def test_move_assembly_from_home_sends_one_movej():
-    node = _assembly_node(HOME)
-    node.cb_assembly_joint(FakeMsg(ASSEMBLY_MRAD))
-    res = node.cb_move_assembly(None, FakeResponse())
-    assert res.success
-    script = node.robot_primary.scripts[0]
-    assert "movej([1.0, -1.0, 1.0, 0.0, 1.0, 0.0], a=1.4, v=0.5)" in script
-    assert "movel" not in script and "set_tcp([0, 0, 0, 0, 0, 0])" in script
-    assert node.robot_modbus.writes[0] == (276, 0), "가는 동안은 홈이 아니다"
-
-
-def test_move_assembly_is_refused_away_from_home():
-    node = _assembly_node(_shifted(0.2))
-    node.cb_assembly_joint(FakeMsg(ASSEMBLY_MRAD))
-    res = node.cb_move_assembly(None, FakeResponse())
-    assert not res.success and "홈에서만" in res.message
-    assert node.robot_primary.scripts == []
-
-
-def test_move_assembly_without_a_saved_pose_is_refused():
-    node = _assembly_node(HOME)
-    res = node.cb_move_assembly(None, FakeResponse())
-    assert not res.success and "저장" in res.message
-    assert node.robot_primary.scripts == []
 
 
 # ---- 저장 전 TCP 를 툴 플랜지로 (2026-11-09) ----------------------------------------
 def test_flange_tcp_sets_the_tcp_to_the_flange_when_idle():
-    node = _assembly_node(HOME)
+    node = _idle_node(HOME)
     res = node.cb_flange_tcp(None, FakeResponse())
     assert res.success and node.robot_primary.scripts == ["set_tcp([0, 0, 0, 0, 0, 0])"]
 
 
 def test_flange_tcp_is_refused_while_a_task_runs():
-    node = _assembly_node(HOME)
+    node = _idle_node(HOME)
     node._last_codes = {'task_state': 1}
     res = node.cb_flange_tcp(None, FakeResponse())
     assert not res.success and node.robot_primary.scripts == []
@@ -464,7 +398,6 @@ def _move_node(variables, joints=HOME, **regs):
     node.robot_primary = FakePrimary()
     node.connected = True
     node._HOME_AFTER_STOP_S = 0
-    node._assembly_joint = None
     return node
 
 

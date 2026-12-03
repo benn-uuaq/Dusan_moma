@@ -678,7 +678,7 @@ class OperatorWindow(QMainWindow):
         self._home_flag_seen = False
         # 팔 받침대 상태(레지스터 360, 2026-11-26) — 0 모름 · 1 올리는 중 · 2 받침대 위 · 3 되돌리는 중 · 4 ready.
         self._arm_park = 0
-        # 홈 명령이 받침대 되돌리기 태스크로 갔다 — 끝나면 스캔 태스크를 다시 불러 둔다.
+        # 홈 명령이 받침대 되돌리기 태스크로 갔다 — 끝나면 기다리는 표시를 푼다(_finish_unpark).
         self._unpark_sent = False
         # 받침대 거치(주행 전 자동 · 「로봇 거치」)를 보냈다.
         self._rest_sent = False
@@ -1129,10 +1129,12 @@ class OperatorWindow(QMainWindow):
         self.simulator.begin_external(plan.column_count)
         # 구간 하나 = job 하나. prepare 가 오면 차량을 구간 x 로, 리프트를
         # 구간 y 로 정렬한 뒤 로봇이 프로브 3점을 잡고 원점에 선다.
-        # 펜던트에 무엇이 올라가 있든 **체크한 판**의 스캔 태스크로 돈다.
-        # 작업마다 한 번 — 셀마다 부르는 play 는 그대로 play 만 한다.
+        # 펜던트에 무엇이 올라가 있든 **체크한 판**의 스캔 태스크로 돈다 — 경로만 노드에 넘긴다.
+        # 불러오기는 스캔을 틀 때 노드(start_scan_task)가 한다(task -p → task -s → play → 500 확인).
+        # 여기서 미리 불러오지 않는다(2026-12-04 현장): 바로 뒤에 나가는 주행 전 파킹(rest)과 노드에서
+        # 순서가 뒤바뀐다 — rclpy 는 한꺼번에 온 서비스 요청을 서비스를 만든 순서(move_rest 가
+        # load_scan_task 보다 앞)로 처리해, 막 튼 받침대 태스크를 스캔 태스크가 덮어 파킹이 실패했다.
         self._push_task_paths()
-        self._load_scan_task()
         self._record_job("ERUT", self.erut_session.job_id, plan)
         self._erut_layout_plan = plan
         self.sequencer.label_override = self._erut_cell_name
@@ -1848,6 +1850,14 @@ class OperatorWindow(QMainWindow):
             self.main_screen.show_activity(
                 f"{what}을(를) {label}(으)로 바꿨습니다 — 다음 작업부터 적용됩니다.")
             return
+        if (self._robot_task_running() or getattr(self, "_rest_sent", False)
+                or getattr(self, "_unpark_sent", False)):
+            # 받침대 태스크(거치 · 되돌리기)나 다른 태스크가 도는 중에 불러오면 그 태스크를 멈추고
+            # 덮는다(2026-12-04). 경로는 넘겼으니 스캔을 틀 때 노드가 이 판으로 불러온다.
+            self.main_screen.show_activity(
+                f"{what}을(를) {label}(으)로 바꿨습니다 — 로봇 태스크가 도는 중이라 지금 불러오지 않고, "
+                "스캔을 시작할 때 이 판으로 불러옵니다.")
+            return
         scan, _mark = self._task_paths()
         self.main_screen.show_activity(f"스캔 태스크를 불러옵니다: {scan}")
         self._load_scan_task()
@@ -2240,7 +2250,7 @@ class OperatorWindow(QMainWindow):
             self._stop_motions_arm_left("차량·리프트가 움직이는 중에 로봇이 홈을 벗어나 이동을 멈췄습니다")
         # ERUT evt/home 을 바로 바꿔 낸다(바뀔 때만 나간다).
         self.erut_session.refresh_status()
-        self._reload_scan_after_unpark()
+        self._finish_unpark()
         self._run_pending_motions()
         self._sync_manual_interlock()
 
@@ -2276,7 +2286,7 @@ class OperatorWindow(QMainWindow):
         self._sync_manual_interlock()
 
     def _note_unpark_reply(self, name: str, ok: bool, message: str) -> None:
-        """노드가 홈 명령을 받침대 되돌리기 태스크로 돌렸다 — 끝나면 스캔 태스크를 다시 불러 둔다.
+        """노드가 홈 명령을 받침대 되돌리기 태스크로 돌렸다 — 끝나면 기다리는 표시를 푼다(_finish_unpark).
 
         360 이 0(전원을 껐다 켬)이어도 노드는 관절값으로 받침대 자세를 알아본다 — 응답으로도 본다.
         """
@@ -2321,15 +2331,19 @@ class OperatorWindow(QMainWindow):
             "받침대 되돌리기 태스크가 홈에 닿기 전에 멈췄습니다 — 펜던트 알림창(차량 고정 309 · 자세 사이)을 "
             "확인하세요.")
 
-    def _reload_scan_after_unpark(self) -> None:
-        """되돌리기 태스크가 홈에서 끝났다 — 펜던트에 그 태스크가 올라가 있으니 스캔 태스크를 다시 불러 둔다."""
+    def _finish_unpark(self) -> None:
+        """되돌리기 태스크가 홈에서 끝났다 — 기다리는 표시를 푼다.
+
+        스캔 태스크를 여기서 다시 불러 두지 않는다(2026-12-04). 스캔을 틀 때 노드(start_scan_task)가 늘
+        불러오고, 여기서 부르면 같은 순간 이어 나가는 미뤄 둔 동작(주행 전 파킹 등)과 노드에서 순서가
+        뒤바뀌어 막 튼 받침대 태스크를 스캔 태스크가 덮었다(_start_erut_job 참고).
+        """
         if not getattr(self, "_unpark_sent", False):
             return
         if not getattr(self, "_robot_at_home", False) or self._robot_task_running():
             return
         self._unpark_sent = False
-        self.main_screen.show_activity("팔을 받침대에서 홈으로 되돌렸습니다 — 스캔 태스크를 다시 불러 둡니다.")
-        self._load_scan_task()
+        self.main_screen.show_activity("팔을 받침대에서 홈으로 되돌렸습니다.")
 
     def _on_robot_task_state(self, state: int) -> None:
         self._robot_task_state = int(state)
@@ -2340,7 +2354,7 @@ class OperatorWindow(QMainWindow):
         self._watch_unpark_task()
         if not self._robot_task_running():
             # 태스크가 끝났다 — 홈 이동까지 마친 시점이다. 미뤄 둔 것을 한다.
-            self._reload_scan_after_unpark()
+            self._finish_unpark()
             self._run_pending_motions()
         self._sync_manual_interlock()
         self.cobot_manual_screen.apply_status({
@@ -2938,8 +2952,8 @@ class OperatorWindow(QMainWindow):
         더 쓰지 않아 마지막 스캔 좌표가 그대로 남는데, 그걸 계속 그리면
         홈에 가 있는 로봇이 벽 위 어딘가에 있는 것처럼 보인다.
         """
-        # 팔이 받침대 길에 있으면 노드가 받침대 되돌리기 태스크를 돌린다(2026-11-26) — 끝나면 스캔
-        # 태스크를 다시 불러 둔다(_reload_scan_after_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
+        # 팔이 받침대 길에 있으면 노드가 받침대 되돌리기 태스크를 돌린다(2026-11-26) — 끝나면 기다리는
+        # 표시를 푼다(_finish_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
         self._unpark_sent = self._arm_on_park_path()
         if self._unpark_sent:
             self._scan_task_loaded = False         # 되돌리기 태스크(dusan_v6_unpark)로 바꿔 끼운다
@@ -3000,7 +3014,7 @@ class OperatorWindow(QMainWindow):
         if "E2002" in self.erut_session.error_codes():
             self.erut_session.clear_error("E2002")
         self.erut_session.refresh_status()
-        self._reload_scan_after_unpark()
+        self._finish_unpark()
 
     def _raise_home_failed(self, detail: str) -> None:
         """표준 장애 E2002 HOME_FAILED (if-0.8). home 이 되면 같은 code 로 풀린다.
@@ -3733,8 +3747,8 @@ class OperatorWindow(QMainWindow):
                         job_id: str = "") -> None:
         """RCS '검사 시작'의 격자 순회를 시작한다(ERUT 구역은 _start_erut_job).
 
-        체크한 판(센서/논센서)의 스캔 태스크를 먼저 불러 두고, 화면 진행
-        표시는 시퀀서가 주도하게 한다(데모 타이머로 혼자 앞서 나가지 않게).
+        체크한 판(센서/논센서)의 스캔 태스크 경로를 노드에 넘기고(불러오기는 스캔을 틀 때 노드가 한다 —
+        _start_erut_job 참고), 화면 진행 표시는 시퀀서가 주도하게 한다(데모 타이머로 혼자 앞서 나가지 않게).
         """
         grid = self._fill_from_local_setup(grid)
         # RCS 격자는 열 수로 똑같이 나눠 그린다.
@@ -3743,7 +3757,6 @@ class OperatorWindow(QMainWindow):
         self.main_screen.orbit_view.clear_sections()
         self.simulator.begin_external(grid.column_count)
         self._push_task_paths()
-        self._load_scan_task()
         self._record_job(source, job_id, grid)
         self.sequencer.start(grid, scan_h_mm)
 
@@ -4099,17 +4112,15 @@ class OperatorWindow(QMainWindow):
         return {axis: f"{value:.1f}" for axis, value in zip(axes, values)}
 
     # 저장 버튼과 실제 저장 항목, 그리고 표시에 쓸 축 이름.
-    # 홈은 movej로 가므로 관절값을, 시작 포즈는 TCP 좌표를 쓴다.
+    # 스캔 대기 위치는 movej로 가므로 관절값을, 시작 포즈는 TCP 좌표를 쓴다.
+    # 홈은 RCS 가 저장하지 않는다(2026-12-03) — 작업마다 달라지지 않아 로봇 변수 Home_joint 를 쓴다.
     POSE_TARGETS = {
-        "save_home_pose": ("home_joint", _JOINT_LABELS),
         "save_standby_pose": ("standby_joint", _JOINT_LABELS),
         "save_start_pose": ("start_pose", _POSE_LABELS),
-        # 홀더·EOAT 를 떼고 다는 자세(2026-11-05). 홈에서 movej 로만 오간다.
-        "save_assembly_pose": ("assembly_joint", _JOINT_LABELS),
     }
 
     #: 관절값으로 저장하는 기준 위치(나머지는 TCP pose).
-    _JOINT_TARGETS = ("home_joint", "standby_joint", "assembly_joint")
+    _JOINT_TARGETS = ("standby_joint",)
 
     #: 로봇 TCP 를 툴 플랜지로 맞춘 뒤 TCP 좌표(384~389)가 새로 들어올 때까지 [ms].
     FLANGE_SETTLE_MS = 600
@@ -4118,7 +4129,7 @@ class OperatorWindow(QMainWindow):
         """현재 자세를 기준 위치로 기록하고 로봇 레지스터에도 쓴다.
 
         저장하는 위치는 모두 **툴 플랜지 TCP [0, 0, 0, 0, 0, 0]** 기준이다(2026-11-09) — 홀더
-        오프셋과 무관하다. 관절값(홈 · 스캔 대기 · 조립 위치)은 TCP 와 상관없고, TCP 좌표로
+        오프셋과 무관하다. 관절값(스캔 대기)은 TCP 와 상관없고, TCP 좌표로
         저장하는 시작 포즈(그리퍼 접촉 위치)는 로봇 TCP 를 먼저 플랜지로 맞추고 잠시 뒤 읽는다
         — 태스크가 홀더 끝점 TCP 로 움직이다 멈추면 그 TCP 가 남아 있을 수 있다.
         """
@@ -4156,27 +4167,18 @@ class OperatorWindow(QMainWindow):
             self.cobot_jog_screen.show_result("기준 위치 파일을 저장하지 못했습니다.")
         self.ros_status.send_pose(target, values)
 
-    #: 위치 카드 「이동」이 부르는 노드 명령(홈 · 조립 위치는 기존 경로를 탄다).
+    #: 위치 카드 「이동」이 부르는 노드 명령(홈은 기존 경로를 탄다).
     _GOTO_SERVICES = {"save_standby_pose": "move_standby", "save_start_pose": "move_gripper"}
 
     def _goto_reference_pose(self, command: str) -> None:
         """조그 화면 위치 카드의 「이동」(2026-11-12).
 
-        홈은 메인 「로봇 홈」, 조립 위치는 수동 제어 「조립 위치 이동」과 같은 길이다.
         스캔 대기 위치는 홈 이동처럼 벽에서 물러나 movej, 그리퍼 접촉 위치는 태스크처럼
         대기 위치를 거쳐 접촉 위치 **앞**(probe_dist)까지만 간다 — 마지막은 조그로 본다.
         로봇이 동작 중이거나 차량 · 리프트가 움직이면 보내지 않는다.
         """
         target, _labels = self.POSE_TARGETS.get(command, (None, ()))
         if target is None:
-            return
-        if command == "save_home_pose":
-            self._request_home()
-            self.cobot_jog_screen.show_result(self.main_screen.activity_label.text())
-            return
-        if command == "save_assembly_pose":
-            self._request_assembly()
-            self.cobot_jog_screen.show_result(self.main_screen.activity_label.text())
             return
         name = "스캔 대기 위치" if command == "save_standby_pose" else "그리퍼 접촉 위치 앞"
         refuse = ""
@@ -4196,8 +4198,8 @@ class OperatorWindow(QMainWindow):
         """조그 화면 위치 카드의 「삭제」(2026-11-12) — 파일 · 화면 · 로봇 레지스터에서 지운다.
 
         로봇에는 그 칸을 0 으로 쓴다 — 태스크와 노드는 0 인 칸을 「저장 안 함」으로 보고
-        펜던트에서 티칭한 값(Home_joint · Standby_joint · gripper_target_pose)을 쓴다.
-        조립 위치는 노드가 잊는다. 태스크가 도는 중에는 지우지 않는다.
+        펜던트에서 티칭한 값(Standby_joint · gripper_target_pose)을 쓴다.
+        태스크가 도는 중에는 지우지 않는다.
         """
         target, _labels = self.POSE_TARGETS.get(command, (None, ()))
         if target is None:
@@ -4252,15 +4254,21 @@ class OperatorWindow(QMainWindow):
             return
 
         restored = []
-        for target, entry in self._reference_poses.items():
-            values = entry.get("values") if isinstance(entry, dict) else None
-            if values and self.ros_status.send_pose(target, values):
-                restored.append(target)
-        # RCS 에 없는(지운) 위치는 로봇 칸을 비운다 — 연결이 끊긴 사이 지웠으면 레지스터에
-        # 옛 값이 남아 로봇이 지운 위치로 갔다(2026-11-12). 0 = 펜던트 값을 쓴다.
+        # 아는 위치만 보낸다 — 파일에 옛 항목(없앤 조립 위치 assembly_joint 등)이 남아 있어도
+        # 보낼 곳이 없어 「연결 안 됨」 오류만 났다(2026-12-03).
         for target, _labels in self.POSE_TARGETS.values():
-            if not self._reference_poses.get(target):
+            entry = self._reference_poses.get(target)
+            values = entry.get("values") if isinstance(entry, dict) else None
+            if values:
+                if self.ros_status.send_pose(target, values):
+                    restored.append(target)
+            else:
+                # RCS 에 없는(지운) 위치는 로봇 칸을 비운다 — 연결이 끊긴 사이 지웠으면 레지스터에
+                # 옛 값이 남아 로봇이 지운 위치로 갔다(2026-11-12). 0 = 펜던트 값을 쓴다.
                 self.ros_status.send_pose(target, [0] * 6)
+        # 홈은 RCS 가 더는 저장하지 않는다(2026-12-03) — 예전에 RCS 가 쓴 홈(322~327)이 레지스터에 남아
+        # 있으면 로봇 화면에서 Home_joint 를 다시 티칭해도 로봇이 옛 값으로 간다. 늘 비워 Home_joint 를 쓰게 한다.
+        self.ros_status.send_pose("home_joint", [0] * 6)
 
         cobot = self.screens["cobot"]
         # 속도 바의 mm/s 는 ㄹ자 스캔 속도로 보인다(100 % = 100 mm/s). 스캔 외 이동
@@ -4289,8 +4297,7 @@ class OperatorWindow(QMainWindow):
         무관하다. 조그 버튼의 활성화는 `_update_jog_enabled()`가 로봇
         연결 여부로 따로 관리한다.
         """
-        names = ("save_home_pose", "save_standby_pose", "save_start_pose",
-                 "move_home", "linear_speed")
+        names = ("save_standby_pose", "save_start_pose", "move_home", "linear_speed")
         return [name for name in names if self.ros_status.writable(name)]
 
     def _update_jog_enabled(self, connected: bool) -> None:
@@ -4318,36 +4325,12 @@ class OperatorWindow(QMainWindow):
             # 메인 화면 '로봇 홈'과 같은 규칙 — 로봇이 동작 중이면 무시한다.
             self._request_home()
             return
-        if command == "move_assembly":
-            self._request_assembly()
-            return
         if command in self.ros_status.COMMAND_SERVICES:
             self.ros_status.call_command(command)
         else:
             self.cobot_manual_screen.activity_label.setText(
                 f"'{command}'에 연결된 명령이 없습니다."
             )
-
-    def _request_assembly(self) -> None:
-        """「조립 위치 이동」 — 홈에서 조립 위치로 movej (2026-11-05).
-
-        홀더·EOAT 를 떼고 달 때만 쓴다. 홈과 조립 위치 사이는 movej 한 번이라
-        **홈에 있을 때만** 보낸다(노드도 한 번 더 확인한다). 돌아올 때는 메인
-        화면 「로봇 홈」 — 노드가 조립 위치를 알아보고 movej 홈만 한다.
-        """
-        refuse = None
-        if self._robot_busy():
-            refuse = "로봇이 동작 중이므로 조립 위치로 갈 수 없습니다."
-        elif not self._reference_poses.get("assembly_joint"):
-            refuse = "조립 위치가 저장되어 있지 않습니다. 조그 화면에서 「조립 위치 저장」을 먼저 하세요."
-        elif not self._robot_at_home:
-            refuse = "홈에서만 조립 위치로 갈 수 있습니다. 먼저 메인 화면 「로봇 홈」으로 보내세요."
-        if refuse:
-            self.main_screen.show_activity(f"조립 위치 이동 거절 — {refuse}")
-            self.cobot_manual_screen.activity_label.setText(refuse)
-            return
-        self.main_screen.show_activity("로봇을 조립 위치로 보냅니다(movej).")
-        self.ros_status.call_command("move_assembly")
 
     def _send_linear_speed(self, scope: str, values: dict) -> None:
         """Cobot 설정을 저장할 때 작업 속도를 로봇에도 반영한다."""
@@ -4421,8 +4404,7 @@ class OperatorWindow(QMainWindow):
             f"장착 홀더를 {names.get(probes, probes)}(으)로 바꿨습니다 — 로봇 264 = {probes}.")
 
     # 위치 저장은 조그 화면에서, 나머지는 수동 제어 화면에서 요청한다.
-    _JOG_COMMANDS = ("save_home_pose", "save_standby_pose", "save_start_pose",
-                     "move_standby", "move_gripper")
+    _JOG_COMMANDS = ("save_standby_pose", "save_start_pose", "move_standby", "move_gripper")
 
     #: 스캔을 띄우고 멈추는 명령. 실패가 메인 화면에도 보여야 한다.
     _SCAN_COMMANDS = ("play", "stop", "remote_control_on",
@@ -6334,7 +6316,7 @@ class OperatorWindow(QMainWindow):
             for key in self.MODE_SKIP_FIELDS:      # 태스크 판은 robot_task 에 있다
                 values.pop(key, None)
             snap[scope] = values
-        # 로봇 기준 위치(홈 · 스캔 대기 · 그리퍼 접촉 · 조립) — 조그 화면에 저장한 값(2026-11-24).
+        # 로봇 기준 위치(스캔 대기 · 그리퍼 접촉) — 조그 화면에 저장한 값(2026-11-24). 작업마다 이 둘만 다르다.
         snap["reference_poses"] = {
             target: {"values": [float(v) for v in entry["values"]], "saved_at": entry.get("saved_at", "")}
             for target, _labels in self.POSE_TARGETS.values()
@@ -6358,7 +6340,8 @@ class OperatorWindow(QMainWindow):
                               "(조그 화면에서 저장한 뒤 다시 저장하세요. 불러와도 그 위치는 바뀌지 않습니다).",
                               "StatusWarn")
         else:
-            modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(기준 위치 4개 포함).", "StatusGood")
+            modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(기준 위치 {len(POSE_NAMES)}개 포함).",
+                              "StatusGood")
         self.data_recorder.log_event("정보", f"운전 모드 저장: 슬롯 {slot} '{name}'")
 
     def _clear_mode_slot(self, slot: int) -> None:

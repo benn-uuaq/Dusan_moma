@@ -71,12 +71,12 @@ def test_cobot_manual_buttons_emit_dashboard_commands(qtbot) -> None:
         ("전원 ON", "power_on"),
         ("브레이크 해제", "brake_release"),
         ("정지", "stop"),
-        ("조립 위치 이동", "move_assembly"),
     ):
         qtbot.mouseClick(by_text[label], Qt.MouseButton.LeftButton)
         assert received[-1] == command
-    # 홈 이동은 메인 화면에만 있다(2026-11-05).
+    # 홈 이동은 메인 화면에만 있다(2026-11-05). 조립 위치 이동은 없앴다(2026-12-03).
     assert "홈 이동" not in by_text
+    assert "조립 위치 이동" not in by_text
     window.close()
 
 

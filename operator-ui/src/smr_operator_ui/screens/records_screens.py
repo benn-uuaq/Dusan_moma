@@ -551,8 +551,7 @@ def describe_mode(snap: dict[str, Any]) -> str:
 
 
 #: 로봇 기준 위치(조그 화면 「… 저장」) 이름.
-POSE_NAMES = (("home_joint", "홈"), ("standby_joint", "스캔 대기"), ("start_pose", "그리퍼 접촉"),
-              ("assembly_joint", "조립"))
+POSE_NAMES = (("standby_joint", "스캔 대기"), ("start_pose", "그리퍼 접촉"))
 
 
 def mode_timestamp() -> str:

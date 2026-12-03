@@ -427,9 +427,8 @@ class CobotManualScreen(BaseScreen):
     # robot/dashboard/* 서비스 이름과 일치시켜 이후 연결을 단순하게 만든다.
     _POWER = (("전원 ON", "power_on"), ("전원 OFF", "power_off"), ("브레이크 해제", "brake_release"))
     _PROGRAM = (("재생", "play"), ("일시정지", "pause"), ("정지", "stop"))
-    # 홈 이동은 메인 화면에 있다. 여기엔 홀더·EOAT 탈착용 조립 위치 이동만
-    # 둔다(2026-11-05) — 홈에서 movej 로 가고, 돌아올 때는 메인 「로봇 홈」.
-    _MOTION = (("조립 위치 이동", "move_assembly"),)
+    # 홈 이동은 메인 화면에 있다. 조립 위치 이동(홀더·EOAT 탈착)은 없앴다(2026-12-03) —
+    # 홀더는 홈이나 받침대(파킹) 위치에서도 충분히 바꿀 수 있다.
 
     # 알람은 계속 쌓이므로 표시 개수를 제한한다.
     MAX_ALARMS = 50
@@ -474,13 +473,8 @@ class CobotManualScreen(BaseScreen):
         pg.addLayout(self._button_row(self._PROGRAM))
         pg.addWidget(self._note("정지는 프로그램을 처음으로 되돌립니다."))
         pg.addStretch()
-        top.addWidget(program,0,2)
-
-        motion,mo=self.surface("이동")
-        mo.addLayout(self._button_row(self._MOTION))
-        mo.addWidget(self._note("홈에서만 실행\nEOAT 탈착용"))
-        mo.addStretch()
-        top.addWidget(motion,0,3)
+        # 이동 카드(조립 위치 이동)가 있던 넷째 열까지 쓴다 — 아래 로봇 상태 카드와 폭이 같다.
+        top.addWidget(program,0,2,1,2)
 
         alarms,al=self.surface("알람")
         self.alarm_list=QListWidget(); self.alarm_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -677,15 +671,13 @@ class CobotJogScreen(BaseScreen):
                ("손목 1", "mrad"), ("손목 2", "mrad"), ("손목 3", "mrad"))
     _TCP_AXES = (("X", "mm"), ("Y", "mm"), ("Z", "mm"),
                  ("RX", "mrad"), ("RY", "mrad"), ("RZ", "mrad"))
-    # 홈(접힌 자세)과 스캔 대기 위치(예전의 홈)를 따로 저장한다(2026-10-16).
+    # 작업(모재 · 받침대 높이)마다 달라지는 두 위치만 둔다(2026-12-03) — 운전 모드 슬롯도 이 둘만
+    # 바꾼다. 홈(접힌 자세)은 작업과 무관해 로봇 변수 Home_joint 를 쓴다(로봇 화면에서 티칭).
     # 로봇은 홈과 작업 자리 사이를 언제나 스캔 대기 위치를 거쳐 오간다.
-    _SAVE = (("홈 위치 저장", "save_home_pose"),
-             ("스캔 대기 위치 저장", "save_standby_pose"),
+    _SAVE = (("스캔 대기 위치 저장", "save_standby_pose"),
              # 그리퍼를 벽 중앙에 붙인 자리 → 레지스터 316~321 → 태스크 gripper_target_pose.
              # 로봇은 여기서 probe_dist 만큼 물러난 자리(태스크 start_pose)에 먼저 선다.
-             ("그리퍼 접촉 위치 저장", "save_start_pose"),
-             # 홀더·EOAT 탈착 자세(2026-11-05). 수동 제어 「조립 위치 이동」이 쓴다.
-             ("조립 위치 저장", "save_assembly_pose"))
+             ("그리퍼 접촉 위치 저장", "save_start_pose"))
 
     def __init__(self) -> None:
         super().__init__("Cobot 조그 / 위치 저장",
@@ -726,7 +718,7 @@ class CobotJogScreen(BaseScreen):
         for text, command in self._SAVE:
             title = text.replace(" 저장", "")
             card, cl = self.surface(title)
-            # 제목 줄 오른쪽에 「이동 · 저장 · 삭제」(2026-11-12) — 카드가 넷이어도 768
+            # 제목 줄 오른쪽에 「이동 · 저장 · 삭제」(2026-11-12) — 카드가 여럿이어도 768
             # 보다 낮은 창에서 잘리지 않게 줄을 늘리지 않는다.
             heading = cl.takeAt(0).widget()
             row = QHBoxLayout(); row.setSpacing(6)

@@ -93,7 +93,6 @@ def _node(joints, arm_park=0, park_poses=True, refuse=()):
     node._last_codes = {'task_state': 3, 'arm_park': arm_park}
     node._last_joint_mrad = [round(q * 1000) for q in joints]
     node._joint_variables = {}
-    node._assembly_joint = None
     node.connected = True
     node._HOME_AFTER_STOP_S = 0
     return node

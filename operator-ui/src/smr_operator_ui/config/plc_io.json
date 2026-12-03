@@ -99,7 +99,7 @@
     },
     {
       "address": "SCAN",
-      "name": "접근 감지 정지 (안전 스캐너)",
+      "name": "접근 감지 정지 (라이다 센서)",
       "direction": "IN",
       "value": "-",
       "status": "-",

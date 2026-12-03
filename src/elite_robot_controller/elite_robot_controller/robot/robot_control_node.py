@@ -109,8 +109,6 @@ class RobotControlNode(Node):
         # 마지막으로 읽은 레지스터 값(publish_code) · 관절값 [mrad].
         self._last_codes = {}
         self._last_joint_mrad = None
-        # 조립 위치 관절값 [rad]. RCS 「조립 위치 저장」이 보내 줄 때까지는 모른다.
-        self._assembly_joint = None
         # 29999 로 읽어 둔 로봇 변수(Home_joint · Standby_joint)와 읽은 때.
         # 태스크가 안 돌 때 276 을 직접 판정하고, 홈 이동 경로를 정한다.
         self._joint_variables = {}
@@ -204,8 +202,6 @@ class RobotControlNode(Node):
         # 홈 이동은 값이 없는 한 번짜리 명령이므로 Trigger를 쓴다. 기준 위치
         # 저장은 UI가 값을 보내므로 아래 토픽으로 받는다.
         self.create_service(Trigger, 'robot/command/move_home', self.cb_move_home)
-        # 조립 위치(홀더·EOAT 탈착 자세)로 movej (2026-11-05). 홈에서만 받는다.
-        self.create_service(Trigger, 'robot/command/move_assembly', self.cb_move_assembly)
         # Cobot 조그 화면의 위치별 「이동」(2026-11-12): 스캔 대기 위치 · 그리퍼 접촉 위치 앞.
         self.create_service(Trigger, 'robot/command/move_standby', self.cb_move_standby)
         # 홈 → 받침대 거치(2026-11-26) — 받침대 태스크(dusan_v6_park)를 불러와 튼다. RCS 가 주행 전에 부른다.
@@ -234,11 +230,6 @@ class RobotControlNode(Node):
             Float32MultiArray, 'robot/command/standby_joint', self.cb_standby_joint, 10)
         self.create_subscription(
             Float32MultiArray, 'robot/command/start_pose', self.cb_start_pose, 10)
-        # 조립 위치 관절값 [mrad]. 태스크는 안 쓰고 이 노드의 이동 스크립트만
-        # 쓰므로 레지스터에 두지 않고 기억만 한다 — RCS 가 로봇에 붙을 때마다
-        # 저장해 둔 값을 다시 보낸다.
-        self.create_subscription(
-            Float32MultiArray, 'robot/command/assembly_joint', self.cb_assembly_joint, 10)
 
         # 작업 영역: [너비, 높이, 스캐너높이, 겹침] mm. MQTT job_cmd의 grid
         # 블록이 UI를 거쳐 여기로 온다. 256~259에 쓰고 266(param_src)을
@@ -745,24 +736,12 @@ class RobotControlNode(Node):
         self._write_pose_topic('standby_joint', msg)
         self._write_pose_variable('standby_joint', list(msg.data))
 
-    def cb_assembly_joint(self, msg):
-        """조립 위치 관절값 [mrad] 을 기억한다(레지스터 없음, 2026-11-05)."""
-        values = [float(v) for v in msg.data]
-        if len(values) != 6:
-            self.get_logger().warn(f"[assembly_joint] 관절값 6개가 아닙니다: {values}")
-            return
-        if not any(values):
-            # 전부 0 = RCS 에서 지웠다(2026-11-12) — 조립 위치를 잊는다.
-            self._assembly_joint = None
-            return
-        self._assembly_joint = [round(v / 1000.0, 5) for v in values]
-
     def cb_start_pose(self, msg):
         self._write_pose_topic('start_pose', msg)
         self._write_pose_variable('start_pose', list(msg.data))
 
     # ---- 기준 위치 → 펜던트 변수 (2026-11-25) ------------------------------------------
-    #: RCS 기준 위치 → 로봇(펜던트) 전역 변수. 조립 위치는 펜던트 변수가 없다(노드만 기억한다).
+    #: RCS 기준 위치 → 로봇(펜던트) 전역 변수.
     POSE_VARIABLES = {"home_joint": "Home_joint", "standby_joint": "Standby_joint",
                       "start_pose": "gripper_target_pose"}
 
@@ -1106,7 +1085,7 @@ class RobotControlNode(Node):
 
         30001 프로그램은 펜던트 변수(Park_*_joint)를 못 보고, 길도 펜던트 스크립트와 하나로 둔다 —
         dus6_unpark.script 가 자세를 확인하고(자세 사이면 거절) 차량 고정(309)도 기다린다.
-        끝나면 스캔 태스크가 아니라 이 태스크가 올라가 있다 — RCS 가 다시 불러 둔다.
+        끝나면 스캔 태스크가 아니라 이 태스크가 올라가 있다 — 스캔을 틀 때 start_scan_task 가 다시 불러온다.
         """
         return self._run_park_task(name, 'unpark_task_path', self.UNPARK_MARK,
                                    "팔을 받침대에서 들어 홈으로 되돌립니다", res)
@@ -1434,9 +1413,6 @@ class RobotControlNode(Node):
         툴이 수평이 아니어서 벽 방향을 모르면 물러나기·맞추기를 건너뛴다.
         자리는 플랜지로 본다(TCP 를 0 으로 돌린 뒤) — EOAT 끝점 TCP 가 남아
         있어도 거리가 틀리지 않는다.
-
-        조립 위치(「조립 위치 이동」으로 간 자리)에 있으면 왔던 그대로
-        movej 홈만 한다 — 거기서 대기 위치를 거치면 엉뚱한 길로 돈다.
         """
         if not self.connected:
             res.success = False
@@ -1463,23 +1439,11 @@ class RobotControlNode(Node):
         tol = self._home_near_tol()
         home = [round(float(v), 5) for v in home]
         standby = [round(float(v), 5) for v in standby]
-        assembly = getattr(self, '_assembly_joint', None)
-        # 조립 위치는 movej 로 간 자리라 홈을 떠날 때와 같은 넉넉한 오차로 본다.
-        asm_tol = max(tol, float(self.get_parameter('home_leave_tol_j').value))
         a, v = self._MOVEJ_A, self._MOVEJ_V
 
         # 대기 위치를 거쳐 홈으로 — 벽에서 물러나고(대기 위치보다 뒤로는 안
         # 감) 대기 위치 선상·높이에 맞춘 뒤 movej 대기 위치.
-        via_standby = self._via_standby_script(retreat_m)
-        if assembly:
-            body = (
-                _max_joint_gap("mh_af", "mh_asm")
-                + f"if (mh_af > {asm_tol}):\n"
-                + _indent(via_standby, 1)
-                + "end\n"
-            )
-        else:
-            body = via_standby
+        body = self._via_standby_script(retreat_m)
 
         # p, j 는 pose/joint 리터럴(p[..], j[..])에 쓰는 내장 이름과
         # 충돌한다. 겹치지 않는 mh_ 접두 이름을 쓴다.
@@ -1487,8 +1451,7 @@ class RobotControlNode(Node):
             "def move_home_now():\n"
             f"  mh_home = {home}\n"
             f"  mh_sb = {standby}\n"
-            + (f"  mh_asm = {assembly}\n" if assembly else "")
-            + "  set_tcp([0, 0, 0, 0, 0, 0])\n"
+            "  set_tcp([0, 0, 0, 0, 0, 0])\n"
             "  mh_q = get_actual_joint_positions()\n"
             + _indent(_max_joint_gap("mh_far", "mh_home"), 1)
             + f"  if (mh_far > {tol}):\n"
@@ -1579,8 +1542,8 @@ class RobotControlNode(Node):
     def _to_standby_program(self, name):
         """(프로그램 앞부분, 오류) — 지금 자리에서 스캔 대기 위치까지 가는 스크립트 줄들.
 
-        홈 근처면 movej 대기 위치(태스크 dus6_leave_home 과 같다), 조립 위치면 movej 홈 →
-        movej 대기 위치, 그 밖(벽 앞 · 조그로 옮긴 자리)이면 벽에서 물러나 대기 위치로.
+        홈 근처면 movej 대기 위치(태스크 dus6_leave_home 과 같다), 그 밖(벽 앞 · 조그로 옮긴
+        자리)이면 벽에서 물러나 대기 위치로.
         """
         home = self._home_joint_target()
         standby = self._standby_joint_target()
@@ -1591,25 +1554,12 @@ class RobotControlNode(Node):
         home = [round(float(v), 5) for v in home]
         standby = [round(float(v), 5) for v in standby]
         tol = self._home_near_tol()
-        assembly = getattr(self, '_assembly_joint', None)
-        asm_tol = max(tol, float(self.get_parameter('home_leave_tol_j').value))
         a, v = self._MOVEJ_A, self._MOVEJ_V
         far = self._via_standby_script(self._retreat_m())
-        if assembly:
-            far = (
-                _max_joint_gap("mh_af", "mh_asm")
-                + f"if (mh_af <= {asm_tol}):\n"
-                + f"  movej(mh_home, a={a}, v={v})\n"
-                + f"  movej(mh_sb, a={a}, v={v})\n"
-                + "else:\n"
-                + _indent(far, 1)
-                + "end\n"
-            )
         lines = (
             f"  mh_home = {home}\n"
             f"  mh_sb = {standby}\n"
-            + (f"  mh_asm = {assembly}\n" if assembly else "")
-            + "  set_tcp([0, 0, 0, 0, 0, 0])\n"
+            "  set_tcp([0, 0, 0, 0, 0, 0])\n"
             "  mh_q = get_actual_joint_positions()\n"
             + _indent(_max_joint_gap("mh_far", "mh_home"), 1)
             + f"  if (mh_far <= {tol}):\n"
@@ -1649,7 +1599,7 @@ class RobotControlNode(Node):
         """스캔 대기 위치로 간다(2026-11-12, Cobot 조그 화면 「이동」).
 
         홈에서는 movej 한 번(태스크와 같다), 벽 앞이면 홈 이동처럼 먼저 물러나 대기 위치
-        선상 · 높이에 맞춘 뒤 movej, 조립 위치면 홈을 거친다.
+        선상 · 높이에 맞춘 뒤 movej.
         """
         if not self.connected:
             res.success = False
@@ -1723,7 +1673,7 @@ class RobotControlNode(Node):
     #: 정지가 끝나기 전에 보내면 컨트롤러가 "실행 중"으로 거부한다.
     _HOME_AFTER_STOP_S = 0.5
 
-    #: 홈 · 대기 위치 · 조립 위치로 가는 movej 가속도 [rad/s^2] · 속도 [rad/s].
+    #: 홈 · 대기 위치로 가는 movej 가속도 [rad/s^2] · 속도 [rad/s].
     _MOVEJ_A = 1.4
     _MOVEJ_V = 0.5
 
@@ -1745,7 +1695,7 @@ class RobotControlNode(Node):
     def cb_flange_tcp(self, req, res):
         """로봇 TCP 를 툴 플랜지로 되돌린다(2026-11-09).
 
-        저장하는 위치(홈 · 스캔 대기 위치 · 그리퍼 접촉 위치 · 조립 위치)는 모두 툴 플랜지 기준이다.
+        저장하는 위치(홈 · 스캔 대기 위치 · 그리퍼 접촉 위치)는 모두 툴 플랜지 기준이다.
         태스크가 홀더 끝점 TCP 로 움직이다 멈추면 그 TCP 가 남아, 그때 읽은 TCP 좌표(384~389)는
         플랜지가 아니다. RCS 는 시작 포즈를 저장하기 전에 이걸 부르고 잠시 뒤 값을 읽는다.
         태스크가 도는 중이면 보내지 않는다 — 30001 프로그램이 태스크를 끊는다.
@@ -1761,46 +1711,6 @@ class RobotControlNode(Node):
         ok = self._send_script("set_tcp([0, 0, 0, 0, 0, 0])")
         res.success = bool(ok)
         res.message = "[flange_tcp] TCP 를 툴 플랜지로 맞췄습니다." if ok else "[flange_tcp] 스크립트 전송 실패"
-        return res
-
-    def cb_move_assembly(self, req, res):
-        """홈에서 조립 위치로 movej 한다(2026-11-05).
-
-        로봇에서 홀더·EOAT 를 떼거나 달 때 쓰는 자세다. 홈과 조립 위치 사이는
-        movej 한 번이라 **홈에서만** 받는다 — 벽 앞이나 조그로 옮긴 자리에서
-        곧장 movej 하면 길을 장담할 수 없다. 돌아올 때는 「로봇 홈」이 조립
-        위치를 알아보고 movej 홈만 한다(cb_move_home).
-        """
-        assembly = getattr(self, '_assembly_joint', None)
-        if not self.connected:
-            res.success = False
-            res.message = "[move_assembly] 로봇에 연결되어 있지 않습니다."
-            return res
-        if not assembly:
-            res.success = False
-            res.message = "[move_assembly] 조립 위치가 저장되어 있지 않습니다."
-            return res
-        if not self._at_home_now():
-            res.success = False
-            res.message = "[move_assembly] 홈에서만 조립 위치로 갈 수 있습니다. 먼저 홈으로 보내세요."
-            return res
-
-        script = (
-            "def move_assembly_now():\n"
-            "  set_tcp([0, 0, 0, 0, 0, 0])\n"
-            f"  movej({assembly}, a={self._MOVEJ_A}, v={self._MOVEJ_V})\n"
-            "end"
-        )
-        stop_reply = self.robot_dash.robot_stop()
-        if stop_reply is None:
-            self.get_logger().warn(
-                f"[move_assembly] 태스크 정지 응답 없음 — {self.robot_dash.last_error}")
-        time.sleep(self._HOME_AFTER_STOP_S)
-        self._leaving_home()
-        ok = self._send_script(script)
-        res.success = bool(ok)
-        res.message = ("[move_assembly] 조립 위치 이동을 요청했습니다." if ok
-                       else "[move_assembly] 스크립트 전송 실패")
         return res
 
     #: 대시보드가 **답은 했지만 거절한** 응답에 들어가는 말들.

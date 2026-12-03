@@ -304,8 +304,8 @@ def test_mode_slot_carries_connection_system_vehicle_and_robot_poses(window) -> 
     conn.field("ERUT 비밀번호").setText("secret-pw")
     system.field("장비 이름").setText("SMR-A")
     vehicle.field(vehicle.SPEED_FIELD).setValue(300)
-    home = {"values": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0], "saved_at": "2026-11-20T10:00:00"}
-    window._reference_poses = {"home_joint": dict(home)}
+    standby = {"values": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0], "saved_at": "2026-11-20T10:00:00"}
+    window._reference_poses = {"standby_joint": dict(standby)}
     sent: list[tuple] = []
     window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
 
@@ -314,29 +314,29 @@ def test_mode_slot_carries_connection_system_vehicle_and_robot_poses(window) -> 
     assert snap["connection"]["협동로봇 IP"] == "192.168.11.30" and snap["connection"]["PLC 포트"] == 8501
     assert snap["system"]["장비 이름"] == "SMR-A"
     assert snap["vehicle"]["차량 주행 속도"] == 300
-    assert snap["reference_poses"] == {"home_joint": home}
+    assert snap["reference_poses"] == {"standby_joint": standby}
     text = describe_mode(snap)
     assert "연결: 로봇 192.168.11.30" in text and "PLC 192.168.11.10:8501" in text
-    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text and "로봇 기준 위치: 홈" in text
+    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text and "로봇 기준 위치: 스캔 대기" in text
     assert "secret-pw" not in text, "비밀번호는 보이지 않는다"
 
     # 바꿔 놓고 불러오면 슬롯 값으로 돌아온다 — 기준 위치는 파일 · 로봇에도.
     conn.field("협동로봇 IP").setText("10.0.0.9")
     system.field("장비 이름").setText("다른 장비")
     vehicle.field(vehicle.SPEED_FIELD).setValue(700)
-    window._reference_poses = {"home_joint": {"values": [1.0] * 6, "saved_at": "x"}}
+    window._reference_poses = {"standby_joint": {"values": [1.0] * 6, "saved_at": "x"}}
     screen._load_clicked()
     assert conn.robot_ip() == "192.168.11.30" and system.values()["장비 이름"] == "SMR-A"
     assert vehicle.speed_mm_s() == 300 and window._vehicle_amr.speed_mps == 0.3, "저장 버튼과 같이 적용"
-    assert window._reference_poses["home_joint"] == home
-    assert ("home_joint", home["values"]) in sent
-    assert load_reference_poses()["home_joint"] == home, "저장 시각 그대로 파일에"
+    assert window._reference_poses["standby_joint"] == standby
+    assert ("standby_joint", standby["values"]) in sent
+    assert load_reference_poses()["standby_joint"] == standby, "저장 시각 그대로 파일에"
     assert "기준 위치 1개" in screen.status_label.text()
 
 
 def test_mode_slot_with_poses_waits_for_the_robot_task_to_stop(window) -> None:
     screen = _modes(window)
-    window._reference_poses = {"home_joint": {"values": [0.0] * 6, "saved_at": "s"}}
+    window._reference_poses = {"standby_joint": {"values": [0.0] * 6, "saved_at": "s"}}
     screen._save_clicked()
     window._robot_task_running = lambda: True
     window.screens["cobot"].field("작업 속도").setValue(66)
@@ -377,15 +377,13 @@ def test_outrigger_hold_lamp_follows_the_vehicle_status(window) -> None:
     assert screen.hold_lamp.property("lamp") == "unknown"
 
 
-# ---- 운전 모드 — 모재마다 다른 기준 위치 4개 (2026-11-25 검토) --------------------------------
-POSES_A = {"home_joint": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0],
-           "standby_joint": [10.0, -80.0, 80.0, 0.0, 90.0, 0.0],
-           "start_pose": [-900.5, -23.7, -343.6, 86.3, -0.3, -89.8],
-           "assembly_joint": [20.0, -70.0, 70.0, 0.0, 90.0, 0.0]}
+# ---- 운전 모드 — 모재마다 다른 기준 위치 2개 (2026-11-25 검토, 2026-12-03 부터 홈 · 조립 위치는 슬롯에 없다) ----
+POSES_A = {"standby_joint": [10.0, -80.0, 80.0, 0.0, 90.0, 0.0],
+           "start_pose": [-900.5, -23.7, -343.6, 86.3, -0.3, -89.8]}
 
 
-def test_mode_slot_restores_all_four_reference_poses(window) -> None:
-    """받침대 높이가 다른 모재마다 슬롯에 저장 — 홈 · 스캔 대기 · 그리퍼 접촉 · 조립 4개가 파일 · 화면 · 로봇에 돌아온다."""
+def test_mode_slot_restores_both_reference_poses(window) -> None:
+    """받침대 높이가 다른 모재마다 슬롯에 저장 — 스캔 대기 · 그리퍼 접촉 2개가 파일 · 화면 · 로봇에 돌아온다."""
     from smr_operator_ui.services.reference_poses import load_reference_poses
 
     screen = _modes(window, "모재 A (받침대 높음)")
@@ -398,7 +396,7 @@ def test_mode_slot_restores_all_four_reference_poses(window) -> None:
     window._reference_poses = {k: {"values": [1.0] * 6, "saved_at": "다른 모재"} for k in POSES_A}
     screen._load_clicked()
     assert {k: v["values"] for k, v in window._reference_poses.items()} == POSES_A
-    assert sorted(t for t, _ in sent) == sorted(POSES_A), "4개 모두 로봇(노드)으로 보낸다"
+    assert sorted(t for t, _ in sent) == sorted(POSES_A), "2개 모두 로봇으로 보낸다"
     saved = load_reference_poses()
     assert {k: saved[k]["values"] for k in POSES_A} == POSES_A, "기준 위치 파일에도"
     assert window.screens["vehicle"].contact_height_mm() == -343.6, "그리퍼 접촉 높이도 그 모재 값으로"
@@ -407,6 +405,23 @@ def test_mode_slot_restores_all_four_reference_poses(window) -> None:
     assert box.value() == -344 and not box.isEnabled(), "차량 설정 칸에 그 값이 들어가고 잠긴다"
     for command, (target, _labels) in window.POSE_TARGETS.items():
         assert window.cobot_jog_screen.saved_labels[command].text(), f"{target} 카드에 값이 보인다"
+
+
+def test_old_mode_slot_with_home_and_assembly_restores_the_rest(window) -> None:
+    """홈 · 조립 위치가 있던 때 저장한 슬롯(2026-12-03 전)도 불러온다 — 그 둘만 빼고."""
+    screen = _modes(window, "옛 모재")
+    window._reference_poses = {k: {"values": list(v), "saved_at": "s"} for k, v in POSES_A.items()}
+    screen._save_clicked()
+    window._mode_slots["1"]["reference_poses"]["assembly_joint"] = {
+        "values": [20.0, -70.0, 70.0, 0.0, 90.0, 0.0], "saved_at": "s"}
+    window._mode_slots["1"]["reference_poses"]["home_joint"] = {
+        "values": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0], "saved_at": "s"}
+    sent: list[tuple] = []
+    window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
+    screen._load_clicked()
+    assert sorted(t for t, _ in sent) == sorted(POSES_A)
+    assert "assembly_joint" not in window._reference_poses and "home_joint" not in window._reference_poses
+    assert "기준 위치 2개" in screen.status_label.text()
 
 
 def test_mode_slot_warns_about_reference_poses_it_does_not_have(window) -> None:
@@ -434,7 +449,7 @@ def test_mode_slot_summary_shows_the_gripper_contact_height(window) -> None:
     screen = _modes(window, "모재 A")
     window._reference_poses = {k: {"values": list(v), "saved_at": "s"} for k, v in POSES_A.items()}
     screen._save_clicked()
-    assert "기준 위치 4개 포함" in screen.status_label.text()
+    assert "기준 위치 2개 포함" in screen.status_label.text()
     assert "그리퍼 접촉(z -343.6 mm)" in describe_mode(window._mode_slots["1"])
 
 

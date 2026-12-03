@@ -19,7 +19,7 @@
   - `ConnectionSettingsScreen`은 협동로봇, 차량용 PLC, MQTT Broker의 유선 연결 정보를 한 화면에서 관리한다.
   - `CobotJogScreen`은 관절·TCP 조그와 기준 위치 저장을 담당한다. 조그는 누르는 동안 움직이므로 `jog_pressed`와 `jog_released`를 모두 보낸다.
     - 현재 관절값과 TCP값은 별도 카드가 아니라 **각 축 이름 옆, 조그 버튼 사이**에 둔다. 움직이는 축의 값을 바로 볼 수 있어야 하기 때문이다. `apply_joint_position()`과 `apply_position()`으로 갱신한다.
-    - 홈 위치와 시작 포즈 카드에는 저장되어 있는 값을 함께 보여준다(`set_saved_pose()`). 값은 `robot_task/config/reference_poses.json`에서 읽으며, 로봇에 연결될 때마다 `OperatorWindow`가 레지스터에 다시 쓴다.
+    - 위치 카드는 스캔 대기 위치와 그리퍼 접촉 위치(시작 포즈) 둘이다(2026-12-03, 홈은 로봇 변수 `Home_joint`). 카드에는 저장되어 있는 값을 함께 보여준다(`set_saved_pose()`). 값은 `robot_task/config/reference_poses.json`에서 읽으며, 로봇에 연결될 때마다 `OperatorWindow`가 레지스터에 다시 쓴다.
     - **조그 버튼은 누른 순간 `jog_pressed`를 딱 한 번만 보낸다.** held 동안 되풀이해 다시 보내면 로봇이 매번 새 speedj/speedl 스크립트를 실행하느라 STOPPED→RUNNING을 반복해 움직임이 덜컹거린다(2026-08-31 확인). 계속 움직이는 건 로봇 노드의 `jog_hold_time`(안전 타임아웃, 충분히 길게 잡음)이 맡고, 실제 정지는 뗄 때 나가는 `jog_released` → 29999 `stop` 하나로만 이뤄진다.
     - 조그는 로봇을 실제로 움직이므로 로봇 연결 여부로 `set_enabled_commands()`가 잠그거나 연다(`OperatorWindow._update_jog_enabled`). Modbus 레지스터가 아니라 30001 소켓을 쓰므로 레지스터 주소 유무와는 무관하다.
   - `IOStatusScreen`은 왼쪽에 조회용 목록, 오른쪽에 `출력 제어` 버튼 모음을 둔다. 버튼을 표 칸 안에 넣으면 행 높이가 커져 화면이 답답해진다.
