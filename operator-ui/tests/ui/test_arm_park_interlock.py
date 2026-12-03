@@ -277,7 +277,8 @@ def test_no_home_command_while_the_rest_task_starts(window) -> None:
 
 def test_scan_start_after_parking_reloads_the_scan_task(window) -> None:
     """거치하면 펜던트에 park 태스크가 올라간다 — 그대로 play 하면 park 태스크가 돌고 멈춘다(E9202,
-    2026-11-27 현장). 스캔을 틀기 전에 스캔 태스크를 다시 불러 둔다."""
+    2026-11-27 현장). 스캔은 노드의 start_scan_task 로 튼다 — 노드가 매번 스캔 태스크를 불러와(task -p)
+    불려 있는지 · 실제로 도는지까지 본다(2026-12-03)."""
     _ready(window)
     window._prepare_to_drive(lambda: None)
     _park_done(window)
@@ -286,10 +287,9 @@ def test_scan_start_after_parking_reloads_the_scan_task(window) -> None:
     window._work_area_ready_for_scan = lambda: True
     window.commands.clear()
     window._start_robot_scan()
-    assert window.commands[:3] == ["remote_control_on", "stop", "load_scan_task"]
-    window.commands.clear()
-    window._start_robot_scan()                      # 다음 셀 — 이미 스캔 태스크다
-    assert "load_scan_task" not in window.commands
+    assert window.commands[:2] == ["remote_control_on", "stop"]
+    window._play_timer.timeout.emit()               # 1.2 s 뒤의 출발
+    assert window.commands[-1] == "start_scan_task" and "play" not in window.commands
 
 
 def test_calibration_from_the_rest_starts_there(window) -> None:

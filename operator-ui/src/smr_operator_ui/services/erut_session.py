@@ -336,6 +336,9 @@ class ErutSession(QObject):
         self.calibrate_within_ms: Callable[[], int] = lambda: 0
         # 차량 배터리 {"battery": %, "charging": bool} — 모르면 빈 사전(칸을 싣지 않는다, 2026-11-17).
         self.battery_state: Callable[[], dict] = dict
+        # 새 일(calibrate · prepare · start · mark)을 받는 최소 배터리 [%] — 0 이면 보지 않는다
+        # (RCS 차량 설정 「배터리 최소」, 2026-12-03). 배터리를 모르면 거절하지 않는다.
+        self.battery_min_pct: Callable[[], int] = lambda: 0
         # reset 으로 팔을 거둘 수 있는 때인가(돌거나 멈춰 둔 작업이 없고 로봇이 붙어 있다).
         self.can_fold: Callable[[], bool] = lambda: False
         # 마킹 ②: 지금 자리에서 마킹을 기다리는 점 id (없으면 빈 문자열).
@@ -765,6 +768,34 @@ class ErutSession(QObject):
             return True
         return False
 
+    def low_battery(self) -> tuple[int, int] | None:
+        """배터리가 기준보다 낮으면 (지금 %, 기준 %), 아니면 None — 기준 0 · 배터리 모름이면 None."""
+        try:
+            need = int(self.battery_min_pct() or 0)
+        except (TypeError, ValueError):
+            need = 0
+        battery = self.battery_state().get("battery")
+        if need <= 0 or battery is None or int(battery) >= need:
+            return None
+        return int(battery), need
+
+    def _refuse_low_battery(self, req_id: str, action: str) -> bool:
+        """배터리가 기준보다 낮으면 409 E5001 LOW_BATTERY 로 거절하고 True (if-0.14 예시 그대로).
+
+        content 에 battery · required 를 싣는다: {"battery": 18, "required": 30, "error": {"code": "E5001",
+        "name": "LOW_BATTERY", "detail": "배터리 18% - 30% 이상 필요"}}. 새 일만 막는다 — 멈춤 · 홈 · 리셋 ·
+        재개 · 중단은 받는다. 상태 검사(E6101 · E6103) 뒤, 원점 검사(E6104) 앞에 부른다.
+        """
+        low = self.low_battery()
+        if low is None:
+            return False
+        battery, need = low
+        detail = f"배터리 {battery}% - {need}% 이상 필요"
+        self._reply(f"{action}:{req_id}", req_id, action, E.STATUS[E.LOW_BATTERY],
+                    make_error(E.LOW_BATTERY, detail=detail), battery=battery, required=need)
+        self.activity.emit(f"ERUT {action} 거절(E5001) — {detail}. 차량 설정 「배터리 최소」가 기준입니다.")
+        return True
+
     def _needs_calibration(self, req_id: str, action: str, geometry: dict | None = None) -> bool:
         """지금 원점으로 이 요청을 할 수 없으면 409 E6104 로 거절하고 True (탭4 D-4).
 
@@ -868,6 +899,8 @@ class ErutSession(QObject):
             return
         if self._refuse_by_state(req_id, "calibrate"):
             return
+        if self._refuse_low_battery(req_id, "calibrate"):
+            return
         self._drop_prepared()
         self._calibrate_req_id = req_id
         self._calibrate_target = dict(geometry)
@@ -969,6 +1002,8 @@ class ErutSession(QObject):
         plan, geometry = parsed
         if self._refuse_by_state(req_id, "prepare"):
             return
+        if self._refuse_low_battery(req_id, "prepare"):
+            return
         # 요청 자체 검사(400 · 501) 뒤, 둘레 범위 · 구역 한계 같은 원점 기준 검사 앞(R-17).
         if self._needs_calibration(req_id, "prepare", geometry):
             return
@@ -1008,6 +1043,8 @@ class ErutSession(QObject):
                 return
             plan, geometry = parsed
         if self._refuse_by_state(req_id, "start"):
+            return
+        if self._refuse_low_battery(req_id, "start"):
             return
         if self._needs_calibration(req_id, "start", geometry):
             return
@@ -1517,6 +1554,8 @@ class ErutSession(QObject):
                          "장비 마커로 찍는 마킹(marking)은 없습니다 — marker=erut 만")
             return
         if self._refuse_by_state(req_id, "mark"):
+            return
+        if self._refuse_low_battery(req_id, "mark"):
             return
         if self._needs_calibration(req_id, "mark"):
             return

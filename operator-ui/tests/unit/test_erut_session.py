@@ -1896,3 +1896,39 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}
     assert "line_shift_ms" not in s._info_content()["timings"]
+
+
+# ---- 배터리 부족 E5001 (차량 설정 「배터리 최소」, 2026-12-03) ------------------------------
+def test_low_battery_refuses_new_work_with_battery_and_required(session):
+    """if-0.14 예시 그대로 — 409, content 에 battery · required, error E5001 LOW_BATTERY."""
+    s, client, _seq = session
+    s.battery_state = lambda: {"battery": 18, "charging": False}
+    s.battery_min_pct = lambda: 30
+
+    _start(s, req_id="s-low")
+    r = client.res[-1]
+    assert r["status_code"] == 409
+    assert (r["error"]["code"], r["error"]["name"]) == ("E5001", "LOW_BATTERY")
+    assert r["error"]["detail"] == "배터리 18% - 30% 이상 필요"
+    assert (r["battery"], r["required"]) == (18, 30)
+    _prepare(s, req_id="p-low")
+    assert client.res[-1]["error"]["code"] == "E5001"
+    s.handle_request(*_req("calibrate", req_id="c-low", diameter=2500, height=6000))
+    assert client.res[-1]["error"]["code"] == "E5001"
+    # 새 일만 막는다 — 상태 묻기는 그대로 답한다.
+    s.handle_request(*_req("query", req_id="q-low"))
+    assert client.res[-1]["status_code"] == 200
+
+
+def test_battery_limit_is_skipped_when_off_unknown_or_reached(session):
+    s, client, _seq = session
+    s.battery_min_pct = lambda: 30
+    s.battery_state = lambda: {"battery": 30, "charging": False}
+    assert s.low_battery() is None, "기준과 같으면 받는다"
+    s.battery_state = lambda: {}
+    assert s.low_battery() is None, "차량이 배터리를 모르면(255) 거절하지 않는다"
+    s.battery_state = lambda: {"battery": 5, "charging": True}
+    s.battery_min_pct = lambda: 0
+    assert s.low_battery() is None, "기준 0 = 안 본다"
+    _prepare(s, req_id="p-ok")
+    assert _codes(client, "prepare")[-1] == 202

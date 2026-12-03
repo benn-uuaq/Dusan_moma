@@ -18,20 +18,39 @@ UNPARK = "Dusan/dusan_v6/dusan_v6_unpark.task"
 
 
 class FakeDash:
-    """29999 — 변수 읽기와 stop · task -p · play 를 적어 둔다."""
+    """29999 — 변수 읽기와 stop · task -p · play 를 적어 둔다.
 
-    def __init__(self, variables, refuse=()):
+    play 를 받으면 태스크 상태(500)를 실행 중(1)으로, stop 이면 멈춤(3)으로 바꾼다(2026-12-03 실행 확인).
+    plays_ignored 번째까지의 play 는 받았다고만 하고 태스크를 안 돌린다(현장 — 노드는 처리됨, 로봇은 안 돎).
+    """
+
+    def __init__(self, variables, refuse=(), modbus=None, plays_ignored=0,
+                 task_status="Task is stopped"):
         self.variables = variables
         self.refuse = refuse
         self.sent = []
         self.last_error = ""
+        self.modbus = modbus
+        self.plays_ignored = plays_ignored
+        self.task_status = task_status
 
     def get_variable(self, name):
         return self.variables.get(name, "NOT_FOUND")
 
     def _reply(self, command):
         self.sent.append(command)
-        return f"Failed to execute: {command}" if command in self.refuse else "OK"
+        if command in self.refuse:
+            return f"Failed to execute: {command}"
+        if command == "task -s":
+            return self.task_status
+        if self.modbus is not None and command == "stop":
+            self.modbus.registers[500] = [3]
+        if self.modbus is not None and command == "play":
+            if self.plays_ignored > 0:
+                self.plays_ignored -= 1
+            else:
+                self.modbus.registers[500] = [1]
+        return "OK"
 
     def robot_remote_control_on(self):
         return self._reply("remoteControl -on")
@@ -47,11 +66,12 @@ class FakeDash:
 
 
 def _node(joints, arm_park=0, park_poses=True, refuse=()):
-    regs = {276: [0], 308: [0], 328: [0], 360: [arm_park]}
+    regs = {276: [0], 308: [0], 328: [0], 360: [arm_park], 500: [3]}
     node = make_node(regs, {
         'scale': {'position_per_count': 0.1, 'rotation_per_count': 1.0},
         'read': {'home_flag': {'address': 276, 'count': 1},
-                 'arm_park': {'address': 360, 'count': 1}},
+                 'arm_park': {'address': 360, 'count': 1},
+                 'task_state': {'address': 500, 'count': 1}},
         'write': {'home_flag': {'address': 276, 'count': 1},
                   'arm_park': {'address': 360, 'count': 1},
                   'pose_src': {'address': 308, 'count': 1},
@@ -64,7 +84,7 @@ def _node(joints, arm_park=0, park_poses=True, refuse=()):
     if park_poses:
         variables.update({"Park_turn_joint": TURN, "Park_lift_joint": LIFT,
                           "Park_reach_joint": REACH, "Park_rest_joint": REST})
-    node.robot_dash = FakeDash(variables, refuse)
+    node.robot_dash = FakeDash(variables, refuse, modbus=node.robot_modbus)
     node.robot_primary = FakePrimary()
     params = {'home_tol_j': 0.02, 'home_leave_tol_j': 0.05, 'home_refresh_s': 60.0,
               'home_near_tol_deg': 3.0, 'unpark_task_path': UNPARK}
@@ -84,7 +104,8 @@ def test_home_on_the_rest_runs_the_unpark_task_instead_of_the_standby_path():
     res = node.cb_move_home(None, FakeResponse())
     assert res.success and node.UNPARK_MARK in res.message
     assert node.robot_primary.scripts == [], "스캔 대기 위치를 거치는 30001 홈 프로그램은 안 보낸다"
-    assert node.robot_dash.sent == ["remoteControl -on", "stop", f"task -p {UNPARK}", "play"]
+    assert node.robot_dash.sent == ["remoteControl -on", "stop", f"task -p {UNPARK}", "task -s",
+                                    "play"]
     assert node.robot_modbus.writes[0] == (276, 0)
 
 
@@ -193,7 +214,8 @@ def test_rest_from_home_runs_the_park_task():
     node = _rest_node(HOME)
     res = node.cb_move_rest(None, FakeResponse())
     assert res.success and node.PARK_MARK in res.message
-    assert node.robot_dash.sent == ["remoteControl -on", "stop", f"task -p {PARK}", "play"]
+    assert node.robot_dash.sent == ["remoteControl -on", "stop", f"task -p {PARK}", "task -s",
+                                    "play"]
 
 
 def test_rest_when_already_on_the_rest_does_nothing():
@@ -223,3 +245,51 @@ def test_the_unused_turn_pose_is_not_the_park_path():
     res = node.cb_move_home(None, FakeResponse())
     assert res.success and node.UNPARK_MARK not in res.message
     assert f"task -p {UNPARK}" not in node.robot_dash.sent
+
+
+# ---- 태스크 불러와 틀기 방어 (2026-12-03) ---------------------------------------------
+def _fast(node):
+    node.TASK_START_DEADLINE_S = 2.0
+    node.TASK_RUN_WAIT_S = 0.2
+    node.TASK_POLL_S = 0.0
+    node._HOME_AFTER_STOP_S = 0
+    return node
+
+
+def test_play_that_does_not_run_is_loaded_and_played_again():
+    """노드는 「처리됨」인데 로봇이 안 돈 경우 — 500 이 1 이 안 되면 stop 부터 다시 불러와 튼다."""
+    node = _fast(_rest_node(HOME))
+    node.robot_dash.plays_ignored = 1
+    res = node.cb_move_rest(None, FakeResponse())
+    assert res.success and "2번째에 실행 확인" in res.message, res.message
+    sent = node.robot_dash.sent
+    assert sent.count(f"task -p {PARK}") == 2 and sent.count("play") == 2
+
+
+def test_a_different_task_reported_by_task_status_is_loaded_again():
+    node = _fast(_rest_node(HOME))
+    node.robot_dash.task_status = "Task: Dusan/dusan_v6/dusan_v6.task is stopped"
+    res = node.cb_move_rest(None, FakeResponse())
+    assert not res.success and "dusan_v6_park 가 아닙니다" in res.message
+    assert "play" not in node.robot_dash.sent, "다른 태스크가 불려 있으면 play 하지 않는다"
+    node = _fast(_rest_node(HOME))
+    node.robot_dash.task_status = "Task: Dusan/dusan_v6/dusan_v6_park.task is stopped"
+    assert node.cb_move_rest(None, FakeResponse()).success
+
+
+def test_a_task_that_never_runs_fails_within_the_limit():
+    node = _fast(_rest_node(HOME))
+    node.robot_dash.plays_ignored = 99
+    res = node.cb_move_rest(None, FakeResponse())
+    assert not res.success and "태스크가 돌지 않았습니다" in res.message
+    assert node.robot_dash.sent.count("play") <= node.TASK_START_TRIES
+
+
+def test_start_scan_task_loads_plays_and_confirms():
+    node = _fast(_rest_node(HOME))
+    params = {'scan_task_path': "Dusan/dusan_v6/dusan_v6.task"}
+    node._param_str = lambda name, default='': str(params.get(name, default))
+    res = node.cb_start_scan_task(None, FakeResponse())
+    assert res.success and "실행 확인" in res.message
+    assert node.robot_dash.sent == ["remoteControl -on", "stop",
+                                    "task -p Dusan/dusan_v6/dusan_v6.task", "task -s", "play"]

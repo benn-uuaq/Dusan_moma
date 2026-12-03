@@ -158,7 +158,7 @@ def test_marking_clears_the_arm_raise(qtbot) -> None:
     sent: list[int] = []
     window._send_scan_z_offset = lambda mm: sent.append(int(mm))
     window.ros_status.call_command = lambda name: True
-    window._schedule_play = lambda: None
+    window._schedule_play = lambda command=None: None
     window._start_mark_task()
     assert sent == [0]
     window.close()

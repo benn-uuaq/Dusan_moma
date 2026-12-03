@@ -8,7 +8,7 @@ import json
 import os
 from datetime import datetime
 
-from PyQt6.QtCore import QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QMessageBox,
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout,
@@ -48,7 +48,24 @@ class BaseScreen(QWidget):
 
     def __init__(self, title: str, subtitle: str = "", parent=None) -> None:
         super().__init__(parent)
-        self.body = QVBoxLayout(self)
+        # 화면 전체를 스크롤 영역에 담는다(2026-12-03) — 좌우 · 상하 모두 필요할 때 막대가 생긴다.
+        # 예전에는 화면이 창보다 크면(Cobot 조그 최소 폭 ≈ 1050 px, 화면 비율이 다른 현장 PC, 긴 PLC
+        # 메시지) 창이 모니터 밖으로 넘치거나 오른쪽 · 아래가 그대로 잘렸다. 내용 레이아웃은 그대로
+        # self.body 다 — 하위 화면은 바뀌는 것이 없다.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setObjectName("PageScroll")
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.page_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.page = QWidget()
+        self.page.setObjectName("PageContent")
+        self.page_scroll.setWidget(self.page)
+        outer.addWidget(self.page_scroll)
+        self.body = QVBoxLayout(self.page)
         self.body.setContentsMargins(24, 16, 24, 18)
         self.body.setSpacing(12)
         head = QHBoxLayout()
@@ -230,7 +247,7 @@ class ManualScreen(BaseScreen):
         scroll.setObjectName("SettingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setWidget(page)
         self.body.addWidget(scroll, 1)
 
@@ -1022,15 +1039,15 @@ class FormScreen(BaseScreen):
             groups[-1][1].append((label, widget))
 
         # 화면 높이는 720 px로 고정되어 있어 항목이 많으면 세로 한 줄로는
-        # 넘친다. 구역을 열로 나누어 배치한다.
-        columns_layout=QHBoxLayout(); columns_layout.setSpacing(24)
-        per_column=max(1,-(-len(groups)//max(1,columns)))
-        column: QVBoxLayout | None = None
-        for index,(section_title,entries) in enumerate(groups):
-            if index % per_column == 0:
-                column=QVBoxLayout(); column.setSpacing(8); columns_layout.addLayout(column,1)
+        # 넘친다. 구역을 열로 나누어 배치한다. 구역 하나(제목 + 입력칸 폼)를 위젯 하나로
+        # 묶어 두고, 창 폭에 들어가는 만큼만 열을 쓴다(_reflow_columns, 2026-12-03).
+        fields_area=QWidget()
+        self._group_boxes: list[QWidget] = []
+        for section_title,entries in groups:
+            box=QWidget(fields_area); box_layout=QVBoxLayout(box)
+            box_layout.setContentsMargins(0,0,0,0); box_layout.setSpacing(8)
             if section_title:
-                section=QLabel(section_title); section.setObjectName("SectionTitle"); column.addWidget(section)
+                section=QLabel(section_title); section.setObjectName("SectionTitle"); box_layout.addWidget(section)
             form=QFormLayout(); form.setSpacing(16 if columns == 1 else 10)
             for label,widget in entries:
                 field_label = QLabel(self.DISPLAY_LABELS.get(label, label))
@@ -1039,23 +1056,32 @@ class FormScreen(BaseScreen):
                 self._fields[label] = widget
                 form.addRow(field_label,widget)
             self._section_forms[section_title] = form
-            column.addLayout(form)
-        for i in range(columns_layout.count()):
-            item=columns_layout.itemAt(i)
-            if item.layout() is not None:
-                item.layout().addStretch()
+            box_layout.addLayout(form)
+            self._group_boxes.append(box)
+        self._max_columns = max(1, columns)
+        self._shown_columns = 0
+        self._columns_layout = QHBoxLayout(fields_area); self._columns_layout.setSpacing(24)
+        self._place_groups(self._max_columns)
         # 입력칸만 스크롤 영역에 담는다. 배율이 커지면(창을 키우면) 입력칸
         # min-height 도 같이 커져 세로가 모자랄 때가 있는데, 그대로 두면
         # 위젯끼리 **겹쳐 보였다**. 모자라면 이 안에서만 스크롤되고, 아래
         # 저장/연결 버튼은 항상 보이는 자리에 남는다.
-        fields_area=QWidget()
-        fields_area.setLayout(columns_layout)
+        # 가로도 그렇다(2026-12-03) — 열을 다 펼친 폭이 창보다 넓으면(연결 설정 3열 ≈ 1380 px,
+        # 차량 설정 2열 ≈ 1230 px 인데 창은 1024 px 기준) 오른쪽이 잘렸다. 들어가는 만큼 열을 줄여
+        # 아래로 잇고(세로 스크롤), 한 열도 안 들어가면 가로 스크롤이 생긴다.
         scroll=QScrollArea()
         scroll.setObjectName("SettingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setWidget(fields_area)
+        self._fields_scroll = scroll
+        # 창 배율이 바뀌면(QSS 다시 적용) 글자 폭이 바뀐다 — 스타일이 다 걸린 뒤 한 번 더 잰다.
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.setInterval(0)
+        self._reflow_timer.timeout.connect(self._reflow_columns)
+        scroll.installEventFilter(self)
         layout.addWidget(scroll,1)
         row=QHBoxLayout()
         # 하위 화면이 이 줄 왼쪽에 조작부를 끼워 넣을 수 있게 남겨 둔다
@@ -1077,6 +1103,79 @@ class FormScreen(BaseScreen):
 
         self.body.addWidget(surface,1)
         self._saved_values = self.values()
+
+    def _place_groups(self, count: int) -> None:
+        """구역들을 `count` 열에 차례로 나눠 담는다(앞 열부터 같은 개수씩 — 예전 배치와 같다)."""
+        count = max(1, min(int(count), self._max_columns, len(self._group_boxes) or 1))
+        if count == self._shown_columns:
+            return
+        self._shown_columns = count
+        columns_layout = self._columns_layout
+        while columns_layout.count():
+            item = columns_layout.takeAt(0)
+            column = item.layout()
+            if column is not None:
+                while column.count():
+                    column.takeAt(0)           # 구역 위젯은 fields_area 에 그대로 남는다 — 새 열에 다시 담는다
+                column.deleteLater()
+        for boxes in self._assign_groups(count):
+            column = QVBoxLayout(); column.setSpacing(8); columns_layout.addLayout(column, 1)
+            for box in boxes:
+                column.addWidget(box)
+            column.addStretch()
+
+    def _assign_groups(self, count: int) -> list[list[QWidget]]:
+        """구역 → 열. 설정한 열 수면 예전 그대로(앞 열부터 같은 개수씩), 줄였으면 짧은 열부터 채운다.
+
+        연결 설정을 2열로 줄일 때 앞 열부터 채우면 협동로봇 + 차량(긴 구역)이 한 열, ERUT 만 다른 열이라
+        한쪽만 길었다 — 구역을 차례로 지금 가장 짧은 열에 넣는다.
+        """
+        boxes = self._group_boxes
+        count = max(1, min(count, len(boxes) or 1))
+        if count >= self._max_columns:
+            per_column = max(1, -(-len(boxes) // count))
+            return [boxes[i:i + per_column] for i in range(0, len(boxes), per_column)]
+        columns: list[list[QWidget]] = [[] for _ in range(count)]
+        heights = [0] * count
+        for box in boxes:
+            shortest = heights.index(min(heights))
+            columns[shortest].append(box)
+            heights[shortest] += box.sizeHint().height()
+        return [column for column in columns if column]
+
+    def _columns_width(self, count: int) -> int:
+        """구역을 `count` 열로 펼쳤을 때 필요한 최소 폭 [px]."""
+        widths = [max(box.minimumSizeHint().width() for box in column)
+                  for column in self._assign_groups(count)]
+        margins = self._columns_layout.contentsMargins()
+        return (sum(widths) + self._columns_layout.spacing() * (len(widths) - 1)
+                + margins.left() + margins.right())
+
+    def _reflow_columns(self) -> None:
+        """스크롤 영역 폭에 들어가는 가장 많은 열 수로 다시 담는다(설정한 열 수까지).
+
+        세로 스크롤 막대가 생기고 없어질 때 열 수가 오락가락하지 않게 막대 폭은 늘 뺀 채로 잰다.
+        """
+        if self._max_columns <= 1 or not self._group_boxes:
+            return
+        scroll = self._fields_scroll
+        available = scroll.width() - scroll.verticalScrollBar().sizeHint().width()
+        if available <= 0:
+            return
+        count = 1
+        for n in range(self._max_columns, 1, -1):
+            if self._columns_width(n) <= available:
+                count = n
+                break
+        self._place_groups(count)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is getattr(self, "_fields_scroll", None):
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self._reflow_columns()
+            elif event.type() == QEvent.Type.StyleChange:
+                self._reflow_timer.start()
+        return super().eventFilter(watched, event)
 
     def field(self, name: str):
         """이름으로 입력 위젯을 돌려준다.
@@ -1200,13 +1299,18 @@ class VehicleSettingsScreen(FormScreen):
     #: 한 바퀴는 작업자가 수동으로 돌므로 예전 「캘리브레이션 최대 시간」(한 바퀴 계산)과 「곡판 QR 정렬 최대
     #: 시간」을 이것 하나로 합쳤다. ERUT 에 알리는 calibrate 시간(evt/info complete_within_ms.calibrate)도 이 값.
     ALIGN_FIELD = "정렬 최대 시간"
+    #: 배터리가 이보다 낮으면 새 일(ERUT calibrate · prepare · start · mark, RCS 「계측 시작」 · 「검사 시작」)을
+    #: 409 E5001 LOW_BATTERY 로 거절한다 [%] (2026-12-03). 0 이면 보지 않는다. 차량이 배터리를 모르면(255) 거절하지
+    #: 않는다 — 멈춤 · 홈 · 리셋 · 재개는 막지 않는다. PLC 도 자체 기준으로 차량 오류 501 BATTERY_CRITICAL 을
+    #: 내고(DM004 — 2026-12-03 현장에서 29 % 에 났다) 그때는 AGV 노드가 주행을 받지 않는다 — 그보다 낮게는 못 내린다.
+    BATTERY_MIN_FIELD = "배터리 최소"
     #: 예전 칸 이름 — 저장된 설정에 이것만 있으면 그 값을 옮겨 쓴다.
     OLD_ALIGN_FIELD = "곡판 QR 정렬 최대 시간"
     #: 처음 값. 폭 · 거리 0 이면 배율 1(예전과 같다), 그리퍼 접촉 높이 0 이면 팔은 접촉 위치에서
     #: 상승 한계만큼만 닿는 것으로 본다 — 그리퍼 접촉 위치를 저장하거나 실측값을 넣는다.
     DEFAULTS = {WIDTH_FIELD: 0, STANDOFF_FIELD: 0, LIFT_MAX_FIELD: 5000,
                 CONTACT_FIELD: 0, REACH_FIELD: 1600, SPEED_FIELD: 100,
-                ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50}
+                ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
         WIDTH_FIELD: "차량 폭 (모재 쪽 면 ↔ 바깥 면)",
         STANDOFF_FIELD: "모재 거리 유지 (벽 ↔ 차량 센서 면)",
@@ -1216,6 +1320,7 @@ class VehicleSettingsScreen(FormScreen):
         REACH_FIELD: "로봇팔 상승 한계 (로봇 베이스 기준 플랜지 높이)",
         SPEED_FIELD: "차량 주행 속도",
         ALIGN_FIELD: "정렬 최대 시간 (QR 정렬 + 아웃트리거 고정)",
+        BATTERY_MIN_FIELD: "배터리 최소 (이보다 낮으면 작업 명령 거절, 0 = 안 봄)",
     }
 
     def __init__(self):
@@ -1239,6 +1344,12 @@ class VehicleSettingsScreen(FormScreen):
         align.setMinimum(10)
         align.setToolTip("calibrate 를 받으면 차량이 QR 마커에 맞춰 정렬하고 아웃트리거를 고정하기까지의 한도 — "
                          "ERUT 에 알리는 calibrate 시간도 이 값입니다(한 바퀴는 작업자가 미리 돕니다).")
+        battery_min = mm(self.DEFAULTS[self.BATTERY_MIN_FIELD], 100, " %")
+        battery_min.setToolTip("차량 배터리가 이 값보다 낮으면 ERUT calibrate · prepare · start · mark 와 RCS "
+                               "「계측 시작」 · 「검사 시작」을 거절합니다(ERUT 에는 409 E5001 LOW_BATTERY). "
+                               "멈춤 · 홈 · 리셋 · 재개는 막지 않습니다. 0 이면 보지 않습니다. "
+                               "PLC 가 자체 기준으로 내는 차량 오류 501(BATTERY_CRITICAL)은 이 값과 따로 "
+                               "차량을 세웁니다 — 그 기준은 PLC(AGV 담당)에서 바꿔야 합니다.")
         lift_max = mm(self.DEFAULTS[self.LIFT_MAX_FIELD], 10000)
         lift_speed = mm(self.DEFAULTS[self.LIFT_SPEED_FIELD], self.MAX_LIFT_SPEED_MM_S, " mm/s")
         lift_speed.setMinimum(1)
@@ -1264,6 +1375,7 @@ class VehicleSettingsScreen(FormScreen):
                 ("주행 배율", self.scale_label),
                 (self.SPEED_FIELD, speed),
                 (self.ALIGN_FIELD, align),
+                (self.BATTERY_MIN_FIELD, battery_min),
                 ("리프트 · 로봇 높이", None),
                 (self.LIFT_MAX_FIELD, lift_max),
                 (self.LIFT_SPEED_FIELD, lift_speed),
@@ -1350,6 +1462,10 @@ class VehicleSettingsScreen(FormScreen):
         """정렬 최대 시간 [s] — 캘리브레이션(QR 정렬 + 아웃트리거 고정)의 한도이자 ERUT 에 알리는 시간."""
         return self._number(self.ALIGN_FIELD)
 
+    def battery_min_pct(self) -> int:
+        """작업 명령을 받는 최소 배터리 [%] — 0 이면 보지 않는다."""
+        return int(self._number(self.BATTERY_MIN_FIELD))
+
     def calibration_time_s(self) -> float:
         """ERUT 에 알리는 캘리브레이션 시간 [s] — 정렬 최대 시간과 같다(2026-11-24)."""
         return self.align_time_s()
@@ -1407,6 +1523,10 @@ class CobotSettingsScreen(FormScreen):
     # 값을 꺼낼 때도 이 이름을 쓴다.
     SPEED_FIELD = "작업 속도"
     RATIO_FIELD = "속도 비율"
+    #: ㄹ자 스캔 줄 속도[%] — 로봇 307, 100 % = 100 mm/s(2026-12-03). ERUT 가 scan.speed_pct 를 보내면 그 값이
+    #: 여기에 그대로 보인다. 폼이 모으지 않는 줄 위젯이다 — 값은 「scan_speed」 설정 하나에만 둔다(cobot 설정에
+    #: 따로 저장하면 ERUT 값과 어긋난다). 손으로 바꾸고 「저장」하면 다음 스캔부터 이 값이다.
+    SCAN_FIELD = "스캔 속도"
     #: 장착 EOAT(검사장비) 종류 — (로봇 eoat_type 값, 화면 문구). 로봇 레지스터 264 로
     #: 간다. 0 이면 오프셋 없이 툴 플랜지 그대로 돈다. 5축 · 8축은 「홀더」라 부른다
     #: (2026-11-05). 어느 쪽이든 ㄹ자 경로는 홀더(그리퍼) 중심이 지나는 선이다.
@@ -1466,6 +1586,18 @@ class CobotSettingsScreen(FormScreen):
         eoat_layout = QHBoxLayout(eoat_row)
         eoat_layout.setContentsMargins(0, 0, 0, 0)
         eoat_layout.addWidget(self.eoat_combo, 1)
+        self.scan_ratio_spin = spin(100, 2, 100)
+        self.scan_ratio_spin.setSuffix(" %")
+        self.scan_ratio_spin.setObjectName("SettingsInput")
+        self.scan_source_label = QLabel("ERUT 가 스캔 속도를 보내면 여기 보입니다")
+        self.scan_source_label.setObjectName("Muted")
+        self.scan_source_label.setWordWrap(True)
+        self._scan_ratio_shown = 100
+        scan_row = QWidget()
+        scan_layout = QHBoxLayout(scan_row)
+        scan_layout.setContentsMargins(0, 0, 0, 0)
+        scan_layout.addWidget(self.scan_ratio_spin)
+        scan_layout.addWidget(self.scan_source_label, 1)
         # 스캔 상승 높이 제한(5축 · 8축 홀더)은 설정에서 뺐다(2026-11-06) — ERUT 가 줄
         # 간격(좌·우 끝 이동높이)을 관리해 보내 준다. RCS 단독 작업은 홀더 기본 유효
         # 높이(job_sequencer.PROBE_COVERAGE_MM)로 고르게 나눈다.
@@ -1473,8 +1605,9 @@ class CobotSettingsScreen(FormScreen):
             "cobot","Cobot 설정",
             "작업 슬롯과 속도를 관리합니다. 작업 속도는 스캔 외 이동(시작 · 대기 · 홈 자리로, "
             "후퇴, 프로브 사이) 속도로 최대 250 mm/s(로봇 안전 설정의 TCP 한계)입니다 — v6 태스크. "
-            "ㄹ자 스캔은 따로 100 mm/s 에 속도 비율(ERUT 스캔 속도)을 곱해 갑니다. "
-            "속도 비율은 로봇 전체 속도에도 곱해집니다(2~100 %). "
+            "ㄹ자 스캔은 따로 「스캔 속도」(100 % = 100 mm/s)로 갑니다 — ERUT 가 보낸 스캔 속도가 여기 "
+            "그대로 보이고, ERUT 작업 중에는 ERUT 값이 이깁니다. "
+            "속도 비율은 로봇 전체 속도(스캔 외 이동)에 곱해집니다(2~100 %). "
             "ㄹ자 줄 간격은 ERUT 가 보낸 값을 씁니다. "
             "장착 홀더는 고르는 즉시 로봇에 갑니다(작업 중에는 바꿀 수 없습니다).",
             [
@@ -1484,6 +1617,7 @@ class CobotSettingsScreen(FormScreen):
                 # 상한 250 = app.MAX_LINEAR_SPEED_MM_S(로봇 안전 TCP 한계).
                 (self.SPEED_FIELD,spin(100,1,250)),
                 (self.RATIO_FIELD,spin(100,2,100)),
+                (self.SCAN_FIELD,scan_row),
                 ("장착 EOAT",eoat_row),
                 ("연결 상태",QLabel("● 연결됨")),
                 ("마지막 응답",QLabel("12 ms")),
@@ -1546,6 +1680,30 @@ class CobotSettingsScreen(FormScreen):
     def speed_ratio(self) -> int:
         """로봇 자체 속도 비율(2~100 %)을 돌려준다."""
         return int(self.values().get(self.RATIO_FIELD, 100))
+
+    def set_scan_ratio(self, percent: int, mm_s: float, source: str) -> None:
+        """지금 스캔 줄 속도와 출처를 보인다(신호 없이) — ERUT 에서 받거나 속도 바 · 설정으로 바뀔 때마다."""
+        self._scan_ratio_shown = int(percent)
+        self.scan_ratio_spin.blockSignals(True)
+        self.scan_ratio_spin.setValue(int(percent))
+        self.scan_ratio_spin.blockSignals(False)
+        where = {"ERUT": "ERUT 에서 받은 값", "ERUT 마지막": "ERUT 에서 마지막으로 받은 값"}.get(source, source)
+        self.scan_source_label.setText(f"= {mm_s:g} mm/s · {where}")
+
+    def scan_ratio(self) -> int:
+        """입력칸의 스캔 줄 속도 [%]."""
+        return int(self.scan_ratio_spin.value())
+
+    def scan_ratio_edited(self) -> bool:
+        """마지막으로 보인 값에서 손으로 바꿨는가 — 「저장」 때 이때만 스캔 속도를 바꾼다."""
+        return self.scan_ratio() != self._scan_ratio_shown
+
+    def restore_saved_values(self) -> None:
+        """「변경 취소」 — 폼 값과 함께 스캔 속도 칸도 보이던 값으로 되돌린다."""
+        super().restore_saved_values()
+        self.scan_ratio_spin.blockSignals(True)
+        self.scan_ratio_spin.setValue(self._scan_ratio_shown)
+        self.scan_ratio_spin.blockSignals(False)
 
 
 class ConnectionSettingsScreen(FormScreen):

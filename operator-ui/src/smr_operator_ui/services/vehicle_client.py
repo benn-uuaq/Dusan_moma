@@ -56,6 +56,33 @@ try:  # 2026-11-20 AGV 판 — 차량 위치 다시 맞추기. 옛 빌드면 없
 except ImportError:  # pragma: no cover
     ResetOdometry = None
 
+try:  # AGV 노드의 PLC 진단(/diagnostics) — 시스템 모드(DM001)를 여기서 읽는다(2026-12-03).
+    from diagnostic_msgs.msg import DiagnosticArray
+except ImportError:  # pragma: no cover
+    DiagnosticArray = None
+
+#: AGV 노드가 /diagnostics 로 10 Hz 발행하는 PLC 상태 이름. PLC 피드백이 살아 있을 때만 `mode` 칸이 있다.
+PLC_FEEDBACK_NAME = "steer_agv: PLC feedback"
+#: PLC 시스템 모드(DM001 AGV_MODE — src/steer_agv/1.Documets/시나리오) → 화면 이름. -1 = 모름.
+PLC_MODE_NAMES = {0: "코봇", 1: "차량", 2: "자동"}
+PLC_MODE_HINTS = {0: "COBOT Manual — 코봇 수동", 1: "DRIVE Manual — 주행 수동", 2: "Auto — 자동"}
+
+
+def plc_mode_from_diagnostics(msg) -> int | None:
+    """DiagnosticArray 에서 AGV PLC 시스템 모드를 읽는다 — PLC 상태가 없으면 None, 있는데 모드가 없으면 -1."""
+    for status in getattr(msg, "status", []) or []:
+        if getattr(status, "name", "") != PLC_FEEDBACK_NAME:
+            continue
+        for item in getattr(status, "values", []) or []:
+            if getattr(item, "key", "") == "mode":
+                try:
+                    return int(str(item.value).strip())
+                except ValueError:
+                    return -1
+        return -1                          # PLC 연결 전 · 피드백 끊김 — 모드를 모른다
+    return None
+
+
 #: 리프트 서비스 이름(SetMvLift) — AGV 노드 /vehicle/lift_control(2026-11-23). 수동 화면 리프트는
 #: ManualCommand.cmd_mv_lift 로 간다(set_speed 는 자동 모드에서만, 수동 모드는 PLC 속도).
 LIFT_SERVICE = "lift_control"
@@ -198,6 +225,8 @@ class VehicleClient(QObject):
     command_result = pyqtSignal(str, bool, str)
     #: 차량 「작업 시작」 버튼이 눌렸다(<ns>/start_request) — RCS 가 계측 시작을 돈다.
     start_requested = pyqtSignal()
+    #: PLC 시스템 모드(DM001: 0 코봇 · 1 차량 · 2 자동, -1 모름). 바뀔 때만 나간다(2026-12-03).
+    plc_mode_changed = pyqtSignal(int)
 
     STALE_S = 2.0
 
@@ -210,6 +239,8 @@ class VehicleClient(QObject):
         self._last: dict[str, Any] = {}
         self._last_time = 0.0
         self._online = False
+        self._plc_mode = -1
+        self._plc_mode_time = 0.0
         # set_job 번호 — AGV 노드는 켜진 동안 같은 job_id 를 다시 받지 않는다. RCS 를 다시 켜도 겹치지
         # 않게 켠 시각(일 · 시분초)을 앞에 붙인다: RCS-23153012-0001.
         self._session = time.strftime("%d%H%M%S")
@@ -272,6 +303,27 @@ class VehicleClient(QObject):
         if Empty is not None:
             node.create_subscription(Empty, self.topic("start_request"),
                                      lambda _msg: self.start_requested.emit(), 10)
+        if DiagnosticArray is not None:
+            # 이름공간 없는 /diagnostics 다(AGV 노드 그대로) — 다른 노드 진단도 오므로 이름으로 고른다.
+            node.create_subscription(DiagnosticArray, "/diagnostics", self._on_diagnostics, 10)
+
+    @property
+    def plc_mode(self) -> int:
+        """PLC 시스템 모드 — 0 코봇 · 1 차량 · 2 자동, -1 모름."""
+        return self._plc_mode
+
+    def _on_diagnostics(self, msg) -> None:
+        mode = plc_mode_from_diagnostics(msg)
+        if mode is None:
+            return
+        self._plc_mode_time = time.monotonic()
+        self._set_plc_mode(mode)
+
+    def _set_plc_mode(self, mode: int) -> None:
+        mode = int(mode) if int(mode) in PLC_MODE_NAMES else -1
+        if mode != self._plc_mode:
+            self._plc_mode = mode
+            self.plc_mode_changed.emit(mode)
 
     def _on_status(self, msg) -> None:
         self._last = status_to_dict(msg)
@@ -284,6 +336,8 @@ class VehicleClient(QObject):
         return f"{prefix}-{self._session}-{self._job_count:04d}"
 
     def _check_online(self) -> None:
+        if self._plc_mode != -1 and time.monotonic() - self._plc_mode_time >= self.STALE_S:
+            self._set_plc_mode(-1)             # 진단이 끊겼다 — 마지막 모드를 그대로 두지 않는다
         online = self._last_time > 0 and time.monotonic() - self._last_time < self.STALE_S
         if online != self._online:
             self._online = online

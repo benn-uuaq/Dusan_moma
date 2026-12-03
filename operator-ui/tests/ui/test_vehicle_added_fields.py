@@ -427,3 +427,99 @@ def test_lift_finish_off_target_fails_quickly_with_the_simulator(qtbot, tmp_path
         assert sim.lift_state == "FINISH"
     finally:
         close()
+
+
+def test_charging_text_refits_the_top_bar_instead_of_being_cut(qtbot) -> None:
+    """「충전 중」은 둘째 줄 — 한 줄에 붙이면 상단 바 끝의 배터리가 잘렸다(2026-12-03)."""
+    window = _window(qtbot)
+    bar = window.top_bar
+    bar.resize(4000, bar.height())
+    bar._rescale_to_fit()
+    bar.resize(bar.layout().sizeHint().width() + 4, bar.height())
+    bar._rescale_to_fit()
+    _vehicle_mode(window, {"state": "STOP", "battery_pct": 64, "charging": False})
+    assert bar.battery_label.text() == "배터리  64%"
+    _vehicle_mode(window, {"state": "STOP", "battery_pct": 64, "charging": True})
+    assert bar.battery_label.text() == "배터리  64%\n충전 중"
+    assert bar.layout().sizeHint().width() <= bar.width(), "충전 중까지 상단 바 안에 들어간다"
+    window.close()
+
+
+def test_rcs_start_is_refused_below_the_battery_limit(qtbot) -> None:
+    """RCS 「검사 시작」 · 「계측 시작」도 차량 설정 「배터리 최소」 아래면 시작하지 않는다(2026-12-03)."""
+    window = _window(qtbot)
+    window._vehicle_mode = lambda: "vehicle"
+    window.vehicle._node = object()
+    window.screens["vehicle"].field("배터리 최소").setValue(30)
+    _vehicle_mode(window, {"state": "STOP", "battery_pct": 25, "charging": False})
+
+    window._start_inspection()
+    assert window.sequencer.state is SequencerState.IDLE
+    assert "배터리 25%" in window.main_screen.activity_label.text()
+    assert window.erut_session.low_battery() == (25, 30), "ERUT 요청도 같은 기준으로 거절한다"
+    _vehicle_mode(window, {"state": "STOP", "battery_pct": 30, "charging": False})
+    assert window._vehicle_start_blocker() == ""
+    window.vehicle._node = None
+    window.close()
+
+
+def _diagnostics(mode=None, name="steer_agv: PLC feedback"):
+    """AGV 노드 /diagnostics 한 건 대역 — PLC 피드백이 살아 있으면 mode 칸이 있다."""
+    from types import SimpleNamespace as NS
+    values = [NS(key="connection_generation", value="1")]
+    if mode is not None:
+        values.append(NS(key="mode", value=str(mode)))
+    return NS(status=[NS(name="other node", values=[NS(key="mode", value="9")]), NS(name=name, values=values)])
+
+
+def test_plc_mode_is_read_from_the_agv_diagnostics() -> None:
+    from smr_operator_ui.services.vehicle_client import plc_mode_from_diagnostics
+
+    assert plc_mode_from_diagnostics(_diagnostics(2)) == 2
+    assert plc_mode_from_diagnostics(_diagnostics(0)) == 0
+    assert plc_mode_from_diagnostics(_diagnostics(None)) == -1, "PLC 피드백이 끊기면 모드 칸이 없다"
+    assert plc_mode_from_diagnostics(_diagnostics(2, name="someone else")) is None
+
+
+def test_system_mode_and_clock_sit_on_the_bottom_line(qtbot) -> None:
+    """맨 아래 한 줄 — 시스템 모드(자동 · 코봇 · 차량)와 날짜 · 시간, 상단에는 시계가 없다(2026-12-03)."""
+    window = _window(qtbot)
+    bottom = window.bottom_bar
+    assert not hasattr(window.top_bar, "clock")
+    assert "날짜" in bottom.clock.text() and "시간" in bottom.clock.text() and "\n" not in bottom.clock.text()
+    assert bottom.mode_label.text() == "● 모름"
+
+    window.vehicle._on_diagnostics(_diagnostics(2))
+    assert (bottom.mode_label.text(), bottom.mode_label.property("mode")) == ("● 자동", "auto")
+    window.vehicle._on_diagnostics(_diagnostics(0))
+    assert (bottom.mode_label.text(), bottom.mode_label.property("mode")) == ("● 코봇", "manual")
+    window.vehicle._on_diagnostics(_diagnostics(1))
+    assert bottom.mode_label.text() == "● 차량"
+    window.vehicle._on_diagnostics(_diagnostics(None))
+    assert bottom.mode_label.text() == "● 모름"
+
+    # 진단이 끊기면(2 s) 마지막 모드를 남겨 두지 않는다.
+    window.vehicle._on_diagnostics(_diagnostics(2))
+    window.vehicle._plc_mode_time -= window.vehicle.STALE_S + 0.1
+    window.vehicle._check_online()
+    assert bottom.mode_label.text() == "● 모름"
+    window.close()
+
+
+def test_badges_lean_toward_the_logo_and_the_battery_keeps_its_room(qtbot) -> None:
+    """남는 폭은 로고 쪽 2 : 배터리 쪽 1 — 배지를 로고 쪽으로 당기고 배터리 칸은 「배터리  100%」 폭을 늘 둔다."""
+    window = _window(qtbot)
+    bar = window.top_bar
+    bar.resize(2000, bar.height())
+    bar._rescale_to_fit()
+    bar.layout().activate()
+    amr, erut, battery = bar.badges["AMR"], bar.badges["ERUT"], bar.battery_label
+    brand_end = bar.layout().itemAt(0).widget().geometry().right()
+    gap_logo = amr.geometry().left() - brand_end
+    gap_battery = battery.geometry().left() - erut.geometry().right()
+    assert gap_logo > gap_battery > 14, "배지가 로고 쪽으로 붙되 배터리 앞에도 여유가 있다"
+    need = battery.fontMetrics().horizontalAdvance("배터리  100%")
+    assert battery.minimumWidth() >= need
+    bar.set_battery(100, True)
+    assert battery.width() >= need
+    window.close()

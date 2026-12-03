@@ -232,13 +232,10 @@ class TopBar(QFrame):
         brand = QLabel("3S-Robotics")
         brand.setObjectName("Brand")
         layout.addWidget(brand)
-        layout.addStretch()
-        self.clock = QLabel()
-        self.clock.setObjectName("TopMeta")
-        self.clock.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self.clock)
+        # 날짜 · 시간은 맨 아래 줄(BottomBar)로 옮겼다(2026-12-03). 남는 폭은 로고 쪽 2 : 배터리 쪽 1 로
+        # 나눈다 — 연결 배지를 로고 쪽으로 조금 당기고 배터리 앞에 여유를 둔다.
+        layout.addStretch(2)
         self._register_scalable(brand, 26)
-        self._register_scalable(self.clock, 20)
         self.badges: dict[str, ConnectionBadge] = {}
         # AMR 은 차량 상태(online)를 받는다. UT 표시는 실제 통신이 없어 뺐다
         # (2026-10-07 — 초음파 장비와는 TPAC 로 붙는다). ERUT 는 맨 끝에 둔다.
@@ -271,21 +268,48 @@ class TopBar(QFrame):
         for badge in self.badges.values():
             for label in badge.findChildren(QLabel):
                 self._register_scalable(label, 20)
+        layout.addStretch(1)
         # 차량이 battery_pct 를 알려 주면 그 값(2026-11-17). 모르면 「-」.
         battery = QLabel("배터리  -")
         battery.setObjectName("Product")
+        battery.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(battery)
         self._register_scalable(battery, 20)
         self.battery_label = battery
-        timer = QTimer(self)
-        timer.timeout.connect(self._update_clock)
-        timer.start(1000)
-        self._update_clock()
+        self._sync_battery_width()
         # 창이 뜨는 도중에 오는 첫 resizeEvent는 QSS 폰트 적용이 아직
         # 안 끝난 시점이라 sizeHint 계산이 살짝 부정확할 때가 있다.
         # 이벤트 루프가 레이아웃/스타일 적용을 마친 다음 한 번 더
         # 재보정해 첫 화면부터 정확히 맞게 한다.
         _call_later(self, 0, self._rescale_to_fit)
+
+    #: 배터리 칸이 늘 확보해 두는 폭의 기준 글 — 값이 바뀌어도(「-」 ↔ 「100%」) 칸이 들썩이지 않는다.
+    _BATTERY_WIDTH_TEXT = "배터리  100%"
+
+    def _sync_battery_width(self) -> None:
+        """배터리 칸의 최소 폭을 지금 글자 크기로 「배터리  100%」 + 여백만큼 잡는다(2026-12-03)."""
+        try:
+            metrics = self.battery_label.fontMetrics()
+            self.battery_label.setMinimumWidth(metrics.horizontalAdvance(self._BATTERY_WIDTH_TEXT) + 16)
+        except RuntimeError:
+            return
+
+    def set_battery(self, percent: int | None, charging: bool = False) -> None:
+        """배터리 표시를 바꾸고 상단 바 글자 크기를 다시 맞춘다(2026-12-03).
+
+        「 (충전 중)」을 한 줄에 붙이면 맨 끝의 배터리 라벨이 잘렸다 — 글자 크기는 창 크기가 바뀔 때만
+        다시 쟀고, 좁은 창에서는 이미 가장 작은 글자라 더 줄일 수도 없었다. 연결 배지처럼 둘째 줄에
+        「충전 중」을 써서 폭이 거의 늘지 않게 하고, 글이 실제로 바뀔 때만 다시 잰다(차량 상태는 10 Hz).
+        """
+        if percent is None:
+            text = "배터리  -"
+        else:
+            text = f"배터리  {int(percent)}%" + ("\n충전 중" if charging else "")
+        if self.battery_label.text() == text:
+            return
+        self.battery_label.setText(text)
+        self.battery_label.updateGeometry()
+        self._rescale_to_fit()
 
     def _register_scalable(self, label: QLabel, base_px: int) -> None:
         """resizeEvent에서 배율을 적용할 대상으로 라벨을 등록한다."""
@@ -326,6 +350,8 @@ class TopBar(QFrame):
                 badge.sync_width()
             except RuntimeError:
                 continue
+        if hasattr(self, "battery_label"):
+            self._sync_battery_width()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -352,7 +378,9 @@ class TopBar(QFrame):
                 natural = self.layout().sizeHint().width()
                 if natural <= available:
                     break
-                scale *= available / natural
+                # 글자 크기는 정수 px 로 반올림된다 — 몇 px 만 넘칠 때 비율대로만 줄이면 같은 px 로
+                # 반올림돼 제자리걸음이었다(2026-12-03). 한 번에 적어도 2 % 는 줄인다.
+                scale = min(scale * available / natural, scale * 0.98)
                 if scale <= self._MIN_FONT_SCALE:
                     scale = self._MIN_FONT_SCALE
                     self._apply_font_scale(scale)
@@ -363,6 +391,54 @@ class TopBar(QFrame):
             self.layout().activate()
         except RuntimeError:
             return
+
+
+
+class BottomBar(QFrame):
+    """RCS 맨 아래 한 줄 — 왼쪽 시스템 모드, 오른쪽 날짜 · 시간(2026-12-03).
+
+    날짜 · 시간은 상단 바에 두 줄로 있었는데 배지 · 배터리와 폭을 다퉈 상단이 잘렸다. 여기로 내려
+    한 줄로 쓰고, AGV PLC 의 시스템 모드(DM001 — 자동 · 코봇 · 차량)를 같이 보인다. 글자 크기는
+    QSS 가 정한다(창 배율을 따라 함께 커진다).
+    """
+
+    #: 모드 → (표시, QSS 속성). -1 = 모름(차량 노드 · PLC 진단이 안 온다).
+    MODE_STYLES = {2: ("자동", "auto"), 0: ("코봇", "manual"), 1: ("차량", "manual"), -1: ("모름", "unknown")}
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BottomBar")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 3, 16, 3)
+        layout.setSpacing(10)
+        title = QLabel("시스템 모드")
+        title.setObjectName("BottomMeta")
+        layout.addWidget(title)
+        self.mode_label = QLabel()
+        self.mode_label.setObjectName("SystemMode")
+        layout.addWidget(self.mode_label)
+        layout.addStretch()
+        self.clock = QLabel()
+        self.clock.setObjectName("BottomMeta")
+        layout.addWidget(self.clock)
+        self.set_mode(-1)
+        timer = QTimer(self)
+        timer.timeout.connect(self._update_clock)
+        timer.start(1000)
+        self._update_clock()
+
+    def set_mode(self, mode: int) -> None:
+        """PLC 시스템 모드를 보인다 — 2 자동(초록), 0 코봇 · 1 차량(주황, 수동), -1 모름(회색)."""
+        from smr_operator_ui.services.vehicle_client import PLC_MODE_HINTS
+        text, kind = self.MODE_STYLES.get(int(mode), self.MODE_STYLES[-1])
+        self.mode_label.setText(f"● {text}")
+        self.mode_label.setToolTip(
+            f"AGV PLC 시스템 모드(DM001): {PLC_MODE_HINTS[int(mode)]}" if int(mode) in PLC_MODE_HINTS
+            else "AGV 노드의 PLC 진단(/diagnostics)이 들어오지 않습니다 — 차량 노드 · PLC 연결을 확인하세요.")
+        if self.mode_label.property("mode") != kind:
+            self.mode_label.setProperty("mode", kind)
+            self.mode_label.style().unpolish(self.mode_label)
+            self.mode_label.style().polish(self.mode_label)
 
     #: 요일 표시. strftime 의 %a 는 PC 지역 설정마다 다르게 나와 고정해 둔다.
     _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -376,7 +452,7 @@ class TopBar(QFrame):
         (UnicodeEncodeError: 'locale' codec, 2026-10-27 다른 PC 에서 확인).
         """
         now = datetime.now()
-        self.clock.setText(f"날짜  {now:%Y-%m-%d} ({self._WEEKDAYS[now.weekday()]})\n"
+        self.clock.setText(f"날짜  {now:%Y-%m-%d} ({self._WEEKDAYS[now.weekday()]})     "
                            f"시간  {now:%H:%M:%S}")
 
 
@@ -507,6 +583,9 @@ class OperatorWindow(QMainWindow):
         layout.addWidget(self.top_bar)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
+        # 맨 아래 한 줄 — 시스템 모드 · 날짜 · 시간(2026-12-03).
+        self.bottom_bar = BottomBar()
+        layout.addWidget(self.bottom_bar)
         self.setCentralWidget(root)
 
         self.simulator = InspectionSimulator(self)
@@ -861,6 +940,8 @@ class OperatorWindow(QMainWindow):
             lambda: int(self.screens["vehicle"].calibration_time_s() * 1000))
         # 차량 배터리 · 충전 — 차량이 알려 줄 때만 ERUT 에 싣는다(2026-11-17).
         self.erut_session.battery_state = self._battery_fields
+        # 새 일을 받는 최소 배터리 — 차량 설정 「배터리 최소」(2026-12-03, 낮으면 409 E5001).
+        self.erut_session.battery_min_pct = lambda: self.screens["vehicle"].battery_min_pct()
         self.erut_session.area_diameter = (
             lambda: self.main_screen.orbit_view.target_dimensions()[0] * 1000.0)
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
@@ -2291,17 +2372,17 @@ class OperatorWindow(QMainWindow):
         self._contact_armed = False
         # 이번 play 에서 태스크가 도는 걸 볼 때까지는 멈춤(3)을 장애로 안 본다.
         self._scan_task_seen_running = False
-        # 받침대 태스크(거치 · 되돌리기)나 마킹 태스크가 올라가 있으면 그대로 play 하면 그 태스크가 돈다 —
-        # 스캔 태스크를 다시 불러 둔 뒤 튼다(2026-11-27 현장: park 태스크가 돌고 멈춰 E9202).
-        if not getattr(self, "_scan_task_loaded", True):
-            self.main_screen.show_activity("스캔 태스크로 바꿔 끼운 뒤 로봇 스캔을 시작합니다.")
-            self._load_scan_task()
+        # 받침대 태스크(거치 · 되돌리기)나 마킹 태스크가 올라가 있으면 그대로 play 하면 그 태스크가 돈다
+        # (2026-11-27 현장: park 태스크가 돌고 멈춰 E9202). 노드의 start_scan_task 가 매번 스캔 태스크를
+        # 불러와(task -p) 불려 있는지(task -s) 보고 play 한 뒤 실제로 도는지(500)까지 보고, 안 되면 다시
+        # 불러와 튼다(2026-12-03 — 노드는 처리됨인데 로봇이 안 돈 일이 있었다).
         # 원격 제어 모드가 아니면 컨트롤러가 play/stop 을 모두 거부한다
         # ("not supported in local control mode"). 펜던트를 만지면 로컬로
         # 돌아가므로 셀마다 켜 준다.
         self.ros_status.call_command("remote_control_on")
         self.ros_status.call_command("stop")
-        self._schedule_play()
+        self._schedule_play("start_scan_task")
+        self._scan_task_loaded = True
         self._last_scan_command_failure = ""
         # 다시 틀면(재개 · 다음 셀) 앞서 건 확인은 버린다 — 번호로 가린다.
         self._start_watch_id = getattr(self, "_start_watch_id", 0) + 1
@@ -2362,7 +2443,7 @@ class OperatorWindow(QMainWindow):
         self.sequencer.stop()
         return False
 
-    def _schedule_play(self) -> None:
+    def _schedule_play(self, command: str | None = None) -> None:
         """잠시 뒤 play 를 보낸다. abort 가 오면 취소된다(_cancel_play).
 
         예전에는 QTimer.singleShot 으로 걸어 두어 되돌릴 수 없었다. 시작 직후
@@ -2376,11 +2457,15 @@ class OperatorWindow(QMainWindow):
         # 출발 직전에 스캔 줄 속도(307)를 지금 값으로 다시 써 둔다 — 그사이 무엇이 덮었어도
         # 이번 구간은 ERUT 속도(ERUT 작업) · 속도 바 값(RCS 작업)으로 돈다(2026-11-11).
         self._sync_scan_ratio(alarm=True)
+        # 무엇을 틀지 — start_scan_task · start_mark_task(노드가 불러와 틀고 실행까지 확인). 안 주면 지난번 것
+        # (안전재설정 뒤 다시 걸 때).
+        if command:
+            self._play_command = command
         if not hasattr(self, "_play_timer"):
             self._play_timer = QTimer(self)
             self._play_timer.setSingleShot(True)
             self._play_timer.timeout.connect(
-                lambda: self.ros_status.call_command("play"))
+                lambda: self.ros_status.call_command(getattr(self, "_play_command", "start_scan_task")))
         self._play_timer.start(ROBOT_RESTART_DELAY_MS)
 
     def _cancel_play(self) -> None:
@@ -2767,9 +2852,9 @@ class OperatorWindow(QMainWindow):
         self.ros_status.call_command("stop")
         # 마킹은 시작 자세 높이 그대로 한다 — 스캔 때 들어 둔 팔 높이(358)를 지운다.
         self._send_scan_z_offset(0)
-        self.ros_status.call_command("load_mark_task")
+        # 노드의 start_mark_task 가 마킹 태스크를 불러와 틀고 실제로 도는지까지 본다(2026-12-03).
         self._scan_task_loaded = False
-        self._schedule_play()
+        self._schedule_play("start_mark_task")
 
     def _stop_inspection(self) -> None:
         """주요 제어의 '정지' 버튼. 화면 시뮬레이터와 실제 순회·로봇을 모두 멈춘다.
@@ -3336,6 +3421,7 @@ class OperatorWindow(QMainWindow):
             if isinstance(ratio, (int, float)) and SPEED_MIN <= int(ratio) <= SPEED_MAX:
                 self._local_scan_ratio = int(ratio)
                 self._local_scan_source = str(values.get("source") or "속도 바")
+                self._show_scan_ratio_setting(int(ratio), self._local_scan_source)
             return
         screen = self._settings_screens.get(scope)
         if screen is not None:
@@ -3747,11 +3833,15 @@ class OperatorWindow(QMainWindow):
         else:
             self.simulator.toggle_pause()
 
-    def _apply_speed_ratio(self, raw: Any, source: str = "UI") -> None:
+    def _apply_speed_ratio(self, raw: Any, source: str = "UI", remember_scan: bool = True) -> None:
         """로봇 전체 동작 속도 비율[%]을 로봇에 보낸다. 2~100.
 
         노드가 29999 `speed -v` 로 실시간 반영한다. 돌고 있는 동작에도
         바로 먹으므로 스캔 중에 줄여도 된다.
+
+        `remember_scan` 이면(속도 바) 다음 스캔 줄 속도도 이 값이 된다. Cobot 설정 저장은 따로 있는
+        「스캔 속도」 칸이 스캔 줄을 맡으므로 False 다 — 저장할 때마다 ERUT 가 준 스캔 속도를 전체
+        비율로 덮던 것을 막는다(2026-12-03).
         """
         try:
             percent = int(str(raw).strip())
@@ -3767,7 +3857,8 @@ class OperatorWindow(QMainWindow):
         self._speed_ratio_sent = percent
         self._apply_global_speed(percent)
         # 사람이 바꾼 속도다 — 다음 RCS 작업의 스캔 속도도 이 값이 된다(ERUT 값을 바꾼다).
-        self._remember_scan_ratio(percent, source)
+        if remember_scan:
+            self._remember_scan_ratio(percent, source)
         # 전체 비율은 29999 로만 간다 — 스캔 줄(307)은 따로 맞춘다. ERUT 작업 중이면
         # ERUT 속도를 그대로 지킨다(2026-11-11, 예전에는 바가 307 까지 덮었다).
         _sent, scan, scan_source = self._sync_scan_ratio()
@@ -3829,6 +3920,27 @@ class OperatorWindow(QMainWindow):
         self._local_scan_ratio = int(percent)
         self._local_scan_source = str(source)
         self.settings_service.save("scan_speed", {"ratio": int(percent), "source": str(source)})
+        self._show_scan_ratio_setting(int(percent), str(source))
+
+    def _show_scan_ratio_setting(self, percent: int, source: str) -> None:
+        """Cobot 설정 「스캔 속도」 칸에 지금 스캔 줄 속도와 출처를 보인다(2026-12-03 — ERUT 값이 안 보였다)."""
+        cobot = getattr(self, "screens", {}).get("cobot")
+        if cobot is not None and hasattr(cobot, "set_scan_ratio"):
+            cobot.set_scan_ratio(int(percent), SCAN_SPEED_MAX * int(percent) / 100, source)
+
+    def _set_scan_ratio_by_hand(self, percent: int, source: str = "설정") -> None:
+        """Cobot 설정 「스캔 속도」를 손으로 바꿔 저장했다 — 다음 스캔 줄부터 이 값(ERUT 작업 중이면 ERUT 값 그대로)."""
+        if not SPEED_MIN <= int(percent) <= SPEED_MAX:
+            return
+        self._remember_scan_ratio(int(percent), source)
+        _sent, scan, scan_source = self._sync_scan_ratio()
+        mm_s = SCAN_SPEED_MAX * int(percent) // 100
+        if scan_source == "ERUT":
+            self.main_screen.show_activity(
+                f"스캔 속도 {percent} % ({mm_s} mm/s)를 남겼습니다 — ERUT 작업 중이라 지금 스캔 줄은 ERUT 속도 "
+                f"{scan} % 그대로이고, ERUT 작업이 끝난 뒤 RCS 작업부터 씁니다.")
+        else:
+            self.main_screen.show_activity(f"스캔 속도를 {percent} % ({mm_s} mm/s)로 바꿨습니다 — 다음 스캔 줄부터.")
 
     def _keep_erut_target(self, geometry: dict) -> None:
         """ERUT 구역의 모재 모양 · 크기를 RCS 검사 대상으로 남긴다(다를 때만, 2026-11-12)."""
@@ -3844,6 +3956,7 @@ class OperatorWindow(QMainWindow):
         sent = self.ros_status.send_value("scan_speed_ratio", int(percent))
         self.main_screen.set_scan_speed(int(percent), SCAN_SPEED_MAX * int(percent) / 100,
                                         source, sent)
+        self._show_scan_ratio_setting(int(percent), source)
         return sent
 
     def _sync_scan_ratio(self, alarm: bool = False) -> tuple[bool, int, str]:
@@ -4247,10 +4360,16 @@ class OperatorWindow(QMainWindow):
                 )
             self.ros_status.send_value("linear_speed", capped)
 
-        # 속도 비율은 29999로 실시간 반영되는 경로를 탄다.
+        # 속도 비율은 29999로 실시간 반영되는 경로를 탄다. 스캔 줄은 「스캔 속도」 칸이 맡는다 — 손으로
+        # 바꿨을 때만 바꾼다(그대로 저장하면 ERUT 가 준 값이 남는다, 2026-12-03).
+        # 손으로 고친 스캔 속도는 먼저 읽어 둔다 — 전체 비율을 보내면 307 도 다시 써지며 칸이 그 값으로 바뀐다.
+        cobot = self.screens["cobot"]
+        edited_scan = cobot.scan_ratio() if cobot.scan_ratio_edited() else None
         ratio = values.get(CobotSettingsScreen.RATIO_FIELD)
         if ratio is not None:
-            self._apply_speed_ratio(ratio, source="설정")
+            self._apply_speed_ratio(ratio, source="설정", remember_scan=False)
+        if edited_scan is not None:
+            self._set_scan_ratio_by_hand(edited_scan, "설정")
 
     def _show_eoat_choice(self, eoat_type) -> None:
         """Cobot 설정의 「장착 EOAT」 목록을 지금 값에 맞춘다(신호 없이)."""
@@ -4303,7 +4422,8 @@ class OperatorWindow(QMainWindow):
 
     #: 스캔을 띄우고 멈추는 명령. 실패가 메인 화면에도 보여야 한다.
     _SCAN_COMMANDS = ("play", "stop", "remote_control_on",
-                      "load_mark_task", "load_scan_task", "home")
+                      "load_mark_task", "load_scan_task", "home",
+                      "start_scan_task", "start_mark_task")
 
     def _show_command_result(self, name: str, success: bool, message: str) -> None:
         """명령 결과를 요청한 화면의 안내 문구로 보여준다."""
@@ -4870,11 +4990,7 @@ class OperatorWindow(QMainWindow):
     def _show_vehicle_extras(self, status: dict) -> None:
         """상단 배터리, ERUT 자기소개(배터리 기능)를 차량 상태로 맞춘다."""
         battery = status.get("battery_pct") if status else None
-        if battery is None:
-            self.top_bar.battery_label.setText("배터리  -")
-        else:
-            charging = " (충전 중)" if status.get("charging") else ""
-            self.top_bar.battery_label.setText(f"배터리  {int(battery)}%{charging}")
+        self.top_bar.set_battery(battery, bool(status.get("charging")) if status else False)
         known = battery is not None
         if known != getattr(self, "_battery_known", False):
             self._battery_known = known
@@ -5615,6 +5731,7 @@ class OperatorWindow(QMainWindow):
         # 2026-11-17 에 더한 칸 — 비상정지 · 접근 감지 · 배터리 · 한 바퀴 측정 · 작업 시작 버튼.
         self.vehicle.status_changed.connect(self._on_vehicle_safety)
         self.vehicle.status_changed.connect(self._show_vehicle_extras)
+        self.vehicle.plc_mode_changed.connect(self.bottom_bar.set_mode)
         self.vehicle.online_changed.connect(
             lambda online: None if online else self._show_vehicle_extras({}))
         self.vehicle.status_changed.connect(self._track_measured_lap)
@@ -5932,6 +6049,10 @@ class OperatorWindow(QMainWindow):
                     " (source install/setup.bash).")
         if not self.vehicle.online:
             return self._vehicle_offline_text()
+        low = self.erut_session.low_battery()
+        if low is not None:
+            return (f"배터리 {low[0]}% — {low[1]}% 이상 필요합니다(차량 설정 「배터리 최소」). "
+                    "충전한 뒤 시작하세요.")
         return ""
 
     def _show_vehicle_link(self, online: bool) -> None:

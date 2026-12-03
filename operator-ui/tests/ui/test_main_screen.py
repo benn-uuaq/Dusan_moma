@@ -187,8 +187,9 @@ def test_robot_restart_stops_before_play(qtbot, monkeypatch) -> None:
     # 원격 제어를 먼저 켜야 play/stop 이 먹는다.
     assert calls == ["remote_control_on", "stop"]
 
-    # play 는 컨트롤러가 태스크를 정리할 시간을 두고 뒤따른다.
-    qtbot.waitUntil(lambda: calls == ["remote_control_on", "stop", "play"],
+    # 출발은 컨트롤러가 태스크를 정리할 시간을 두고 뒤따른다 — 노드가 스캔 태스크를 불러와 틀고
+    # 실제로 도는지까지 본다(start_scan_task, 2026-12-03).
+    qtbot.waitUntil(lambda: calls == ["remote_control_on", "stop", "start_scan_task"],
                     timeout=ROBOT_RESTART_DELAY_MS + 2000)
     window.close()
 
@@ -292,6 +293,46 @@ def test_erut_scan_speed_only_sets_the_scan_ratio(qtbot, monkeypatch) -> None:
     window.erut_session.speed_requested.emit(40)
 
     assert sent == [("scan_speed_ratio", 40)]
+    window.close()
+
+
+def test_erut_scan_speed_shows_in_cobot_settings_and_survives_a_save(qtbot, monkeypatch) -> None:
+    """ERUT 스캔 속도가 Cobot 설정 「스캔 속도」에 보이고, 설정 저장이 그 값을 전체 비율로 덮지 않는다(2026-12-03)."""
+    from smr_operator_ui.screens import CobotSettingsScreen
+
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    sent: list[tuple[str, int]] = []
+    monkeypatch.setattr(window.ros_status, "send_value",
+                        lambda name, value: sent.append((name, value)) or True)
+    monkeypatch.setattr(window.ros_status, "writable", lambda name: True)
+    cobot = window.screens["cobot"]
+
+    window.erut_session.speed_requested.emit(40)
+    assert cobot.scan_ratio() == 40
+    assert "40 mm/s" in cobot.scan_source_label.text() and "ERUT" in cobot.scan_source_label.text()
+
+    # 작업 속도만 바꿔 저장 — 전체 비율은 나가도 스캔 줄은 ERUT 값 그대로.
+    sent.clear()
+    window._send_linear_speed("cobot", {CobotSettingsScreen.SPEED_FIELD: 120,
+                                        CobotSettingsScreen.RATIO_FIELD: 100})
+    assert ("speed_ratio", 100) in sent
+    assert ("scan_speed_ratio", 40) in sent and ("scan_speed_ratio", 100) not in sent
+    assert window._scan_ratio_now()[0] == 40 and cobot.scan_ratio() == 40
+
+    # 손으로 바꿔 저장하면 다음 스캔 줄부터 그 값.
+    sent.clear()
+    cobot.scan_ratio_spin.setValue(70)
+    assert cobot.scan_ratio_edited()
+    window._send_linear_speed("cobot", {CobotSettingsScreen.RATIO_FIELD: 100})
+    assert ("scan_speed_ratio", 70) in sent
+    assert window._scan_ratio_now() == (70, "설정")
+    assert not cobot.scan_ratio_edited() and "설정" in cobot.scan_source_label.text()
+
+    # 「변경 취소」는 칸을 보이던 값으로 되돌린다.
+    cobot.scan_ratio_spin.setValue(20)
+    cobot.restore_saved_values()
+    assert cobot.scan_ratio() == 70
     window.close()
 
 
@@ -1509,8 +1550,8 @@ def test_clock_does_not_put_korean_into_strftime(qtbot, monkeypatch) -> None:
     monkeypatch.setattr(app_module, "datetime", NonKoreanLocaleDatetime)
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
-    window.top_bar._update_clock()
-    assert window.top_bar.clock.text() == "날짜  2026-10-27 (Tue)\n시간  14:10:05"
+    window.bottom_bar._update_clock()
+    assert window.bottom_bar.clock.text() == "날짜  2026-10-27 (Tue)     시간  14:10:05"
     window.close()
 
 

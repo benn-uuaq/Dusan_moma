@@ -132,7 +132,7 @@ def test_top_bar_shrinks_font_to_fit_narrow_width(qtbot) -> None:
     # (1024x768 기준에서는 20px x 0.8 = 16px).
     top_bar.resize(3000, top_bar.height())
     top_bar._rescale_to_fit()
-    base_px = top_bar.clock.font().pixelSize()
+    base_px = top_bar.battery_label.font().pixelSize()
     assert base_px == round(20 * window._current_ui_scale)
 
     # 배지 다섯 개가 다 못 들어가는 폭에서는 잘리는 대신 전체 글자 크기가
@@ -141,14 +141,14 @@ def test_top_bar_shrinks_font_to_fit_narrow_width(qtbot) -> None:
     narrow = top_bar.layout().sizeHint().width() - 120
     top_bar.resize(narrow, top_bar.height())
     top_bar._rescale_to_fit()
-    narrow_px = top_bar.clock.font().pixelSize()
+    narrow_px = top_bar.battery_label.font().pixelSize()
     assert narrow_px < base_px
     assert top_bar.layout().sizeHint().width() <= top_bar.width()
 
     # 다시 넉넉해지면 원래 크기로 돌아와야 한다.
     top_bar.resize(3000, top_bar.height())
     top_bar._rescale_to_fit()
-    assert top_bar.clock.font().pixelSize() == base_px
+    assert top_bar.battery_label.font().pixelSize() == base_px
     window.close()
 
 
@@ -431,4 +431,60 @@ def test_erut_connect_and_disconnect_buttons(qtbot) -> None:
     conn.erut_disconnect_btn.click()
     assert calls == ["start", "stop"] and conn.erut_state.text() == "● 연결 안 됨"
     assert conn.erut_connect_btn.isEnabled()
+    window.close()
+
+
+def test_settings_columns_fold_to_fit_instead_of_being_cut(qtbot) -> None:
+    """연결 설정 3열(≈1380 px)이 창보다 넓으면 오른쪽이 잘렸다 — 들어가는 만큼 열을 줄인다(2026-12-03)."""
+    from smr_operator_ui.screens.all_screens import ConnectionSettingsScreen
+
+    screen = ConnectionSettingsScreen()
+    qtbot.addWidget(screen)
+    screen.resize(3000, 1600)
+    screen.show()
+    scroll = screen._fields_scroll
+    qtbot.waitUntil(lambda: scroll.width() > 0)
+    bar = scroll.verticalScrollBar().sizeHint().width()
+
+    def shown_at(width: int) -> int:
+        screen.resize(width, 1600)
+        qtbot.wait(20)
+        screen._reflow_columns()
+        available = scroll.width() - bar
+        fits = [n for n in (3, 2) if screen._columns_width(n) <= available]
+        assert screen._shown_columns == (fits[0] if fits else 1), f"{width} px: 들어가는 가장 많은 열"
+        placed = sum(len(column) for column in screen._assign_groups(screen._shown_columns))
+        assert placed == len(screen._group_boxes) == 3, "구역은 하나도 빠지지 않는다"
+        return screen._shown_columns
+
+    assert shown_at(3000) == 3, "넓으면 예전 3열 그대로"
+    seen = {shown_at(width) for width in range(2000, 600, -50)}
+    assert 1 in seen, "좁으면 한 줄로 — 아래로 스크롤"
+    # 짧은 열부터 채운다 — 2열이면 협동로봇 · ERUT 가 한 열, 긴 차량 구역이 다른 열.
+    assert [len(column) for column in screen._assign_groups(2)] in ([2, 1], [1, 2])
+    assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded, "한 열도 넘치면 가로 스크롤"
+
+
+def test_every_settings_screen_scrolls_both_ways_instead_of_cutting(qtbot) -> None:
+    """설정 · 진단 화면은 모두 화면 전체가 좌우 · 상하로 스크롤된다(2026-12-03) — 창이 작거나 비율이 달라도
+    잘리지 않고, 어느 화면도 창을 모니터보다 크게 밀어내지 않는다."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    window.show()
+    for key, screen in window.screens.items():
+        if key == "main":
+            continue
+        scroll = screen.page_scroll
+        assert scroll.widget() is screen.page and screen.body.parentWidget() is screen.page, key
+        assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded, key
+        assert scroll.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded, key
+        assert screen.minimumSizeHint().width() < 200, f"{key}: 화면이 창 최소 폭을 밀어 올리지 않는다"
+    # 내용보다 작게 줄이면 막대가 생긴다 — Cobot 조그(내용 최소 폭이 가장 넓다).
+    jog = window.screens["cobot_jog"]
+    window.navigate("cobot_jog")
+    need = jog.page.minimumSizeHint()
+    jog.page_scroll.resize(need.width() // 2, need.height() // 2)
+    qtbot.wait(20)
+    assert jog.page_scroll.horizontalScrollBar().maximum() > 0
+    assert jog.page_scroll.verticalScrollBar().maximum() > 0
     window.close()

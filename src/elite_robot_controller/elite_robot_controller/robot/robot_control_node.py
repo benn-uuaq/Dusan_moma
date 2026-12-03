@@ -1,4 +1,5 @@
 import math
+import os
 import threading
 import time
 
@@ -189,6 +190,9 @@ class RobotControlNode(Node):
                             self.cb_dash_unlock_protective_stop)
         self.create_service(Trigger, 'robot/dashboard/safety_reset', self.cb_dash_safety_reset)
         self.create_service(Trigger, 'robot/dashboard/play', self.cb_dash_play)
+        # 태스크를 불러와 틀되, 불러왔는지 · 실제로 도는지 확인하고 안 되면 다시 한다(2026-12-03).
+        self.create_service(Trigger, 'robot/dashboard/start_scan_task', self.cb_start_scan_task)
+        self.create_service(Trigger, 'robot/dashboard/start_mark_task', self.cb_start_mark_task)
         self.create_service(Trigger, 'robot/dashboard/remote_control_on',
                             self.cb_dash_remote_on)
         self.create_service(Trigger, 'robot/dashboard/pause', self.cb_dash_pause)
@@ -1117,40 +1121,189 @@ class RobotControlNode(Node):
         # 단계마다 걸린 시간을 남긴다(2026-12-02 — 현장에서 파킹이 안 나갈 때 어디서 막혔는지 가리려고).
         started = time.monotonic()
         steps = []
-
-        def step(label, call):
-            t0 = time.monotonic()
-            reply = call()
-            steps.append(f"{label} {time.monotonic() - t0:.1f}s")
-            self.get_logger().info(f"[{name}] {label} -> {reply!r} ({time.monotonic() - t0:.1f}s)")
-            return reply
-
         self.get_logger().info(f"[{name}] 받침대 태스크 시작 — {path}")
-        step("remoteControl -on", self.robot_dash.robot_remote_control_on)
-        stop_reply = step("stop", self.robot_dash.robot_stop)
+        self._dash_step(name, steps, "remoteControl -on", self.robot_dash.robot_remote_control_on)
+        stop_reply = self._dash_step(name, steps, "stop", self.robot_dash.robot_stop)
         if stop_reply is None:
             self.get_logger().warn(f"[{name}] 태스크 정지 응답 없음 — {self.robot_dash.last_error}")
         time.sleep(self._HOME_AFTER_STOP_S)
         self._leaving_home()
-        load = f"task -p {path}"
-        for label, call in ((load, lambda: self.robot_dash.send_command_29999(load)),
-                            ("play", self.robot_dash.robot_play)):
-            reply = step(label, call)
-            if reply is None or any(word in reply.lower() for word in self._DASH_REFUSALS):
-                why = reply if reply is not None else (
-                    getattr(self.robot_dash, "last_error", "") or "응답 없음")
-                res.success = False
-                res.message = (f"[{name}] 받침대 태스크 {label} 실패 — {why} "
-                               f"({', '.join(steps)})")
-                self.get_logger().warn(res.message)
-                return res
-            if label != "play":
-                time.sleep(self._HOME_AFTER_STOP_S)
+        # 받침대 태스크는 시작하자마자 360 을 바꾼다(1 올리는 중 · 3 되돌리는 중) — 금방 끝나도 돈 것으로 안다.
+        before = self._read_code('arm_park')
+        ok, how = self._load_and_play(
+            name, path, steps,
+            evidence=lambda: self._read_code('arm_park') not in (None, before))
+        if not ok:
+            res.success = False
+            res.message = f"[{name}] 받침대 태스크 실패 — {how} ({', '.join(steps)})"
+            self.get_logger().warn(res.message)
+            return res
         res.success = True
         res.message = (f"[{name}] {mark} — {what}({path}). "
-                       f"노드 처리 {time.monotonic() - started:.1f}s")
+                       f"노드 처리 {time.monotonic() - started:.1f}s · {how}")
         self.get_logger().info(f"{res.message} [{', '.join(steps)}]")
         return res
+
+    # ---- 태스크 불러와 틀기 방어 (2026-12-03) ---------------------------------------
+    # 노드는 「처리됨」이라 답했는데 로봇은 태스크를 안 불렀거나 안 튼 일이 있었다(현장). 그래서
+    # task -p 뒤 task -s 로 불려 있는지 보고, play 뒤 태스크 상태(500)가 실제로 도는지(1) 본다.
+    # 안 되면 stop 부터 다시 한다 — 한도 안에서 되풀이한다.
+    #: 불러오기 · play · 실행 확인을 되풀이하는 한도 [s] — RCS 스캔 시작 확인(20 s) 안에 끝나게.
+    TASK_START_DEADLINE_S = 12.0
+    #: 한 번의 play 뒤 태스크가 도는지 기다리는 시간 [s].
+    TASK_RUN_WAIT_S = 3.0
+    #: 되풀이 횟수 한도.
+    TASK_START_TRIES = 4
+    TASK_POLL_S = 0.1
+
+    def _dash_step(self, name, steps, label, call):
+        """대시보드 명령 하나 — 응답과 걸린 시간을 남긴다."""
+        t0 = time.monotonic()
+        reply = call()
+        steps.append(f"{label} {time.monotonic() - t0:.1f}s")
+        self.get_logger().info(f"[{name}] {label} -> {reply!r} ({time.monotonic() - t0:.1f}s)")
+        return reply
+
+    def _dash_refused(self, reply):
+        return reply is None or any(word in reply.lower() for word in self._DASH_REFUSALS)
+
+    def _dash_why(self, reply):
+        if reply is not None:
+            return reply
+        return getattr(self.robot_dash, "last_error", "") or "응답 없음"
+
+    @staticmethod
+    def _task_name(path):
+        return os.path.splitext(os.path.basename(str(path)))[0]
+
+    def _task_loaded(self, path):
+        """29999 task -s 로 path 가 불려 있는지 — (True · False · None, 응답).
+
+        응답에 태스크 이름이 있으면 그 이름으로 가린다. 다른 태스크(.task)가 보이면 False. 이름이 안
+        나오는 형식(예: "Task is stopped")이면 None — 이때는 task -p 응답과 실행 확인(500)으로 본다.
+        """
+        reply = self.robot_dash.send_command_29999("task -s")
+        if reply is None:
+            return None, None
+        low = reply.lower()
+        if self._task_name(path).lower() in low:
+            return True, reply
+        if ".task" in low:
+            return False, reply
+        return None, reply
+
+    def _read_code(self, name):
+        """레지스터 하나를 바로 읽는다(서비스 안 — 10 Hz 발행이 멈춘 동안). 못 읽으면 None."""
+        entry = self.registers.read_entry(name)
+        if not entry.available:
+            return None
+        try:
+            value = self.robot_modbus.get_register(entry.address)
+        except Exception:
+            return None
+        if value is not None:
+            self.__dict__.setdefault('_last_codes', {})[name] = value
+        return value
+
+    def _keep_alive(self, task_state=None):
+        """확인하며 기다리는 동안에도 연결 · 태스크 상태를 내보낸다 — RCS 는 10 s 조용하면 끊김으로 본다."""
+        if getattr(self, 'pub_connected', None) is not None:
+            self.publish_connected()
+        if task_state is not None and getattr(self, 'pub_task_state', None) is not None:
+            self.pub_task_state.publish(Int32(data=int(task_state)))
+
+    def _wait_task_running(self, timeout, evidence=None):
+        """Play 뒤 태스크가 실제로 돌았는가 — 500 이 1 · 2, 또는 evidence() 가 참이면 True.
+
+        끝내 아니면 False. 500 을 한 번도 못 읽었고 evidence 도 없으면 None(확인할 수 없음).
+        """
+        end = time.monotonic() + max(0.0, timeout)
+        read_any = False
+        while True:
+            state = self._read_code('task_state')
+            if state is not None:
+                read_any = True
+                if state in (1, 2):
+                    self._keep_alive(state)
+                    return True
+            if evidence is not None and evidence():
+                return True
+            if time.monotonic() >= end:
+                return False if (read_any or evidence is not None) else None
+            self._keep_alive(state)
+            time.sleep(self.TASK_POLL_S)
+
+    def _load_and_play(self, name, path, steps, evidence=None):
+        """Task -p → task -s 확인 → play → 실행 확인. 안 되면 stop 부터 다시(한도 안). (성공, 설명)."""
+        deadline = time.monotonic() + self.TASK_START_DEADLINE_S
+        load = f"task -p {path}"
+        why = ""
+        attempt = 0
+        while attempt < self.TASK_START_TRIES and (attempt == 0 or time.monotonic() < deadline):
+            attempt += 1
+            if attempt > 1:
+                self.get_logger().warn(f"[{name}] 다시 불러와 틉니다({attempt}번째) — {why}")
+                self._dash_step(name, steps, "remoteControl -on",
+                                self.robot_dash.robot_remote_control_on)
+                self._dash_step(name, steps, "stop", self.robot_dash.robot_stop)
+                time.sleep(self._HOME_AFTER_STOP_S)
+            self._keep_alive()
+            reply = self._dash_step(name, steps, load,
+                                    lambda: self.robot_dash.send_command_29999(load))
+            if self._dash_refused(reply):
+                why = f"{load} 실패 — {self._dash_why(reply)}"
+                continue
+            time.sleep(self._HOME_AFTER_STOP_S)
+            loaded, status = self._task_loaded(path)
+            steps.append(f"task -s {status!r}")
+            if loaded is False:
+                why = f"불러온 태스크가 {self._task_name(path)} 가 아닙니다 — task -s {status!r}"
+                continue
+            reply = self._dash_step(name, steps, "play", self.robot_dash.robot_play)
+            if self._dash_refused(reply):
+                why = f"play 실패 — {self._dash_why(reply)}"
+                continue
+            wait = min(self.TASK_RUN_WAIT_S, max(0.5, deadline - time.monotonic()))
+            ran = self._wait_task_running(wait, evidence)
+            if ran is None:
+                # 태스크 상태(500)를 못 읽는 구성 — 예전처럼 play 응답으로 믿는다.
+                return True, f"{attempt}번째에 틀었음(실행 확인 못 함 — 500 을 못 읽음)"
+            if ran:
+                return True, f"{attempt}번째에 실행 확인"
+            why = "play 는 받았다고 했지만 태스크가 돌지 않았습니다(500)"
+        return False, f"{why} — {attempt}번 시도"
+
+    def _start_task(self, name, param, res):
+        """스캔 · 마킹 태스크를 불러와 틀고 실제로 도는 것까지 확인한다(2026-12-03)."""
+        if not self.connected:
+            res.success = False
+            res.message = f"[{name}] 로봇에 연결되어 있지 않습니다."
+            return res
+        path = self._param_str(param, '')
+        if not path:
+            res.success = False
+            res.message = f"[{name}] {param} 파라미터가 비어 있습니다."
+            return res
+        started = time.monotonic()
+        steps = []
+        self._dash_step(name, steps, "remoteControl -on", self.robot_dash.robot_remote_control_on)
+        self._dash_step(name, steps, "stop", self.robot_dash.robot_stop)
+        time.sleep(self._HOME_AFTER_STOP_S)
+        ok, how = self._load_and_play(name, path, steps)
+        res.success = ok
+        res.message = (f"[{name}] {'실행 확인' if ok else '실패'} — {path} · {how} · "
+                       f"노드 처리 {time.monotonic() - started:.1f}s")
+        if ok:
+            self.get_logger().info(f"{res.message} [{', '.join(steps)}]")
+        else:
+            self.get_logger().warn(f"{res.message} [{', '.join(steps)}]")
+        return res
+
+    def cb_start_scan_task(self, req, res):
+        return self._start_task('start_scan_task', 'scan_task_path', res)
+
+    def cb_start_mark_task(self, req, res):
+        return self._start_task('start_mark_task', 'mark_task_path', res)
 
     #: 거치 명령이 받침대 태스크로 갔다는 표시.
     PARK_MARK = "받침대 파킹"

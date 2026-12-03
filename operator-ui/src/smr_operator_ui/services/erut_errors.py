@@ -58,6 +58,7 @@ FAULT_ACTIVE = "E6103"
 CALIBRATION_REQUIRED = "E6104"
 NOT_IMPLEMENTED = "E6501"
 INTERNAL_ERROR = "E4001"
+LOW_BATTERY = "E5001"
 
 
 def make_error(code: str, name: str = "", detail: str | None = None,

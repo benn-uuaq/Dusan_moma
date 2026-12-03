@@ -231,6 +231,9 @@ class RosStatusClient(QObject):
         # 마킹은 스캔과 다른 태스크다. 29999 `task -p` 로 바꿔 끼운다.
         "load_mark_task": (f"{RosTopics.DASHBOARD}/load_mark_task", None),
         "load_scan_task": (f"{RosTopics.DASHBOARD}/load_scan_task", None),
+        # 불러와 틀고 실제로 도는 것까지 확인(안 되면 노드가 다시 불러와 튼다, 2026-12-03).
+        "start_scan_task": (f"{RosTopics.DASHBOARD}/start_scan_task", None),
+        "start_mark_task": (f"{RosTopics.DASHBOARD}/start_mark_task", None),
     }
 
     def __init__(self, node_name: str = "smr_operator_ui", parent: QObject | None = None) -> None:

@@ -5,6 +5,12 @@ QFrame#TopBar QLabel { color: white; background: transparent; }
 QLabel#Brand { font-size: 26px; font-weight: 700; }
 QLabel#Product { font-size: 20px; font-weight: 600; }
 QLabel#TopMeta { font-size: 20px; }
+/* 맨 아래 줄 — 시스템 모드 · 날짜 · 시간(2026-12-03). */
+QFrame#BottomBar { background: #E9EEF3; border: 0; border-top: 1px solid #D4DCE5; }
+QLabel#BottomMeta { color: #3A4856; font-size: 18px; }
+QLabel#SystemMode { font-size: 18px; font-weight: 700; border-radius: 6px; padding: 1px 12px; color: white; background: #8A97A5; }
+QLabel#SystemMode[mode="auto"] { background: #198754; }
+QLabel#SystemMode[mode="manual"] { background: #F5A000; color: #17212B; }
 QFrame#Surface { background: #FFFFFF; border: 1px solid #D4DCE5; border-radius: 8px; }
 QFrame#RightRail {
     background: #F7FAFD;
@@ -101,6 +107,10 @@ QLabel#ScanSpeed[failed="true"] { color: #C62828; }
    겹치는 대신 스크롤되게 한다. 틀·배경은 카드가 그대로 보이도록 비운다. */
 QScrollArea#SettingsScroll { background: transparent; border: 0; }
 QScrollArea#SettingsScroll > QWidget > QWidget { background: transparent; }
+/* 화면 전체 스크롤(BaseScreen, 2026-12-03) — 바탕은 앱 배경 그대로. */
+QScrollArea#PageScroll { background: transparent; border: 0; }
+QScrollArea#PageScroll > QWidget#qt_scrollarea_viewport { background: transparent; }
+QScrollArea#PageScroll > QWidget > QWidget#PageContent { background: transparent; }
 
 /* 콤보박스 대신 뜨는 터치 선택 창의 목록. 항목을 손가락으로 누를 수 있게
    넉넉한 높이를 준다(네이티브 펼침 목록을 안 쓰는 이유는 keypad.py 참고). */
