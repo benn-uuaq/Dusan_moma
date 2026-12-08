@@ -81,7 +81,8 @@ from smr_operator_ui.services.erut_session import (
     MSG_AREA_APPLY_PENDING,
     MSG_ARC_LIMIT_CLAMPED,
     MSG_HOLDER_MISMATCH,
-    SCAN_SPEED_MAX,
+    DEFAULT_HOLDER_REACH_MM,
+    holder_scan_speed_max,
 )
 from smr_operator_ui.services.ros_status_client import TASK_STATE_NAMES
 from smr_operator_ui.services.robot_vnc import open_robot_vnc
@@ -966,6 +967,8 @@ class OperatorWindow(QMainWindow):
         self.erut_session.system_mode_blocker = self._system_mode_blocker
         self.erut_session.area_diameter = (
             lambda: self.main_screen.orbit_view.target_dimensions()[0] * 1000.0)
+        # 100 % 스캔 속도 = 홀더 중심이 검사면을 지나는 속도(if-0.15) — 모재 지름 · 홀더에 따라 다르다.
+        self.erut_session.scan_speed_max = self._scan_speed_max
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
         self.erut_session.motion_remain = self._segment_remain_mm
         self.erut_session.zone_reach_blocker = self._zone_reach_blocker
@@ -1556,6 +1559,37 @@ class OperatorWindow(QMainWindow):
         diameter_m, _height_m = self.main_screen.orbit_view.target_dimensions()
         return max(float(diameter_m), 0.0) * 500.0
 
+    def _holder_reach_mm(self) -> float:
+        """툴 플랜지 → 홀더 중심 거리 [mm] (2026-12-08). 노그리퍼면 0.
+
+        로봇이 dus6_init 에서 349 로 알린 값(펜던트 eoat5/8_offset 의 z)이 있으면 그것, 아직 없으면
+        펜던트 기본값(245). 공칭값이다 — 홀더가 눌리는 만큼 실제 거리는 짧아지고 그 양은 알 수 없다.
+        """
+        if float(self._work_area_extra.get("eoat_type", 0) or 0) <= 0:
+            return 0.0
+        poses = getattr(self, "_probe_poses", None) or []
+        index = calibration.EOAT_OFFSET + 2
+        if len(poses) > index and poses[index] > 0:
+            return poses[index] * calibration.MM_PER_COUNT
+        return DEFAULT_HOLDER_REACH_MM
+
+    def _scan_speed_max(self) -> float:
+        """100 % 일 때 홀더 중심이 검사면을 지나는 스캔 속도 [mm/s] (if-0.15, Q-58).
+
+        로봇은 플랜지를 100 mm/s × 비율로 돌리고, 바깥면에서 홀더 중심은 R / (R + 홀더 거리) 배로
+        느리다(`holder_scan_speed_max`). 평면(지름 0) · 노그리퍼는 100 그대로.
+        """
+        return holder_scan_speed_max(self._outer_radius_mm(), self._holder_reach_mm())
+
+    def _scan_speed_max_changed(self) -> None:
+        """100 % 스캔 속도가 바뀌었을 수 있다 — ERUT 자기소개(바뀌었을 때만)와 속도 바 mm/s 를 맞춘다."""
+        session = getattr(self, "erut_session", None)
+        if session is not None:
+            session.refresh_info()
+        main = getattr(self, "main_screen", None)
+        if main is not None:
+            main.set_base_speed(self._scan_speed_max())
+
     def _max_area_width(self) -> float:
         """로봇이 한 번에 훑을 수 있는 최대 구간 가로(호 길이) [mm]. 모르면 0.
 
@@ -1642,6 +1676,8 @@ class OperatorWindow(QMainWindow):
         self._push_work_area_to_robot(width_mm, height_mm, scan_h_mm, overlap_mm,
                                       radius_mm, eoat_w_mm, eoat_h_mm, eoat_type,
                                       *(side if side else (-1.0, -1.0)))
+        # 지름 · 홀더가 바뀌면 100 % 스캔 속도(홀더 중심 기준)도 바뀐다 — ERUT 자기소개 · 화면 mm/s.
+        self._scan_speed_max_changed()
 
     #: 지금 작업 계획의 좌 · 우 끝 상승 [mm] — ERUT 에서 받았거나 화면에서 넣은 값. None = 자동.
     _side_pitch: tuple[float, float] | None = None
@@ -3920,7 +3956,7 @@ class OperatorWindow(QMainWindow):
         # 이 신호는 ERUT 구역을 받아 들이는 도중에 온다 — 세션이 아직 일을 등록하기 전일 수
         # 있으므로 「지금 ERUT 작업 중인가」를 따지지 않고 이 값을 바로 쓴다.
         sent = self._send_scan_ratio(percent, "ERUT")
-        mm_s = SCAN_SPEED_MAX * percent // 100
+        mm_s = f"{self._scan_speed_max() * percent / 100:.0f}"
         if sent:
             self.main_screen.show_activity(
                 f"ERUT 스캔 속도 {percent} % ({mm_s} mm/s)를 로봇에 보냈습니다 — 스캔 줄에만 걸립니다.")
@@ -3959,7 +3995,7 @@ class OperatorWindow(QMainWindow):
         """Cobot 설정 「스캔 속도」 칸에 지금 스캔 줄 속도와 출처를 보인다(2026-12-03 — ERUT 값이 안 보였다)."""
         cobot = getattr(self, "screens", {}).get("cobot")
         if cobot is not None and hasattr(cobot, "set_scan_ratio"):
-            cobot.set_scan_ratio(int(percent), SCAN_SPEED_MAX * int(percent) / 100, source)
+            cobot.set_scan_ratio(int(percent), self._scan_speed_max() * int(percent) / 100, source)
 
     def _set_scan_ratio_by_hand(self, percent: int, source: str = "설정") -> None:
         """Cobot 설정 「스캔 속도」를 손으로 바꿔 저장했다 — 다음 스캔 줄부터 이 값(ERUT 작업 중이면 ERUT 값 그대로)."""
@@ -3967,7 +4003,7 @@ class OperatorWindow(QMainWindow):
             return
         self._remember_scan_ratio(int(percent), source)
         _sent, scan, scan_source = self._sync_scan_ratio()
-        mm_s = SCAN_SPEED_MAX * int(percent) // 100
+        mm_s = f"{self._scan_speed_max() * int(percent) / 100:.0f}"
         if scan_source == "ERUT":
             self.main_screen.show_activity(
                 f"스캔 속도 {percent} % ({mm_s} mm/s)를 남겼습니다 — ERUT 작업 중이라 지금 스캔 줄은 ERUT 속도 "
@@ -3987,7 +4023,7 @@ class OperatorWindow(QMainWindow):
     def _send_scan_ratio(self, percent: int, source: str) -> bool:
         """307 에 쓰고 화면의 「스캔 줄」 표시를 맞춘다. 보냈는지 돌려준다."""
         sent = self.ros_status.send_value("scan_speed_ratio", int(percent))
-        self.main_screen.set_scan_speed(int(percent), SCAN_SPEED_MAX * int(percent) / 100,
+        self.main_screen.set_scan_speed(int(percent), self._scan_speed_max() * int(percent) / 100,
                                         source, sent)
         self._show_scan_ratio_setting(int(percent), source)
         return sent
@@ -4287,9 +4323,9 @@ class OperatorWindow(QMainWindow):
         self.ros_status.send_pose("home_joint", [0] * 6)
 
         cobot = self.screens["cobot"]
-        # 속도 바의 mm/s 는 ㄹ자 스캔 속도로 보인다(100 % = 100 mm/s). 스캔 외 이동
-        # 속도(작업 속도)는 따로라 바의 기준이 아니다(2026-11-04).
-        self.main_screen.set_base_speed(SCAN_SPEED_MAX)
+        # 속도 바의 mm/s 는 ㄹ자 스캔 속도로 보인다 — 홀더 중심 기준 100 % 속도(2026-12-08, 지름 · 홀더에
+        # 따라 다르다). 스캔 외 이동 속도(작업 속도)는 따로라 바의 기준이 아니다(2026-11-04).
+        self.main_screen.set_base_speed(self._scan_speed_max())
         for value, name in ((cobot.linear_speed(), "linear_speed"),
                             (cobot.speed_ratio(), "speed_ratio")):
             if self.ros_status.send_value(name, int(value)):
@@ -4585,6 +4621,8 @@ class OperatorWindow(QMainWindow):
     def _on_probe_poses(self, values: list) -> None:
         """접촉 자세(330~355)를 들고 있는다."""
         self._probe_poses = [int(v) for v in values]
+        # 349 = 플랜지 → 홀더 중심 거리 — 100 % 스캔 속도(홀더 중심 기준)가 바뀔 수 있다.
+        self._scan_speed_max_changed()
 
     # ---- ERUT 캘리브레이션 = 차량 QR 정렬 (2026-11-24 · 12-01 끝의 아웃트리거 고정은 뺐다) ----------
     def _run_calibration(self, geometry: dict) -> None:
@@ -4780,7 +4818,20 @@ class OperatorWindow(QMainWindow):
         lap = self._calibration_lap
         self._lap_timer().stop()
         lap["measured"] = False                    # 정렬은 끝 — 이제 고정
-        self._secure_after_align(lap, f"QR 마커에 맞춰 정렬했습니다(정렬하며 {moved_mm:.0f} mm 움직임)")
+        self._secure_after_align(
+            lap, f"QR 마커에 맞춰 정렬했습니다(정렬하며 {moved_mm:.0f} mm 움직임{self._guide_distance_text()})")
+
+    def _guide_distance_text(self) -> str:
+        """정렬 뒤 차량 가이드 센서 거리(sen1 · sen2) — 기준 850 mm 근처면 정상(2026-12-08). 보이기만 한다.
+
+        주행 중에는 값이 튈 수 있어 RCS 는 이 값으로 멈추거나 거절하지 않는다 — 차량 상태(AGV)만 본다.
+        """
+        status = self.vehicle.last_status or {}
+        values = [float(status.get(key, 0.0) or 0.0) * 1000.0 for key in ("sen1_dist", "sen2_dist")]
+        if not any(v > 0 for v in values):
+            return ""
+        standoff = self.screens["vehicle"].standoff_mm()
+        return f" · 가이드 센서 {values[0]:,.0f} / {values[1]:,.0f} mm, 기준 {standoff:,.0f} mm"
 
     def _secure_after_align(self, lap: dict, detail: str) -> None:
         """QR 정렬이 끝났다 — 차량 위치를 0(원점)으로 맞추고 결과를 낸다. 그다음 prepare 를 받는다(2026-11-24).
@@ -5062,7 +5113,7 @@ class OperatorWindow(QMainWindow):
         elif any(m.moving for m in (self.amr, self.lift)):
             refuse = "차량·리프트가 움직이는 중입니다"
         elif diameter_m <= 0:
-            refuse = "검사 대상 지름이 없습니다 — 검사 대상에서 바깥 지름을 넣으세요"
+            refuse = "검사 대상 지름이 없습니다 — 검사 대상에서 지름을 넣으세요"
         else:
             refuse = self._vehicle_start_blocker()
         if refuse:

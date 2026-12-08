@@ -504,7 +504,7 @@ def describe_mode(snap: dict[str, Any]) -> str:
     target = snap.get("inspection_target") or {}
     if target:
         plate = target.get("shape") == "curved_plate"
-        lines.append(f"검사 대상: {'곡판 ' if plate else ''}바깥 지름 {num(target.get('diameter_m'), 3)} m × "
+        lines.append(f"검사 대상: {'곡판 ' if plate else ''}지름 {num(target.get('diameter_m'), 3)} m × "
                      f"높이 {num(target.get('height_m'), 3)} m"
                      + (f", 판 가로 {num(target.get('width_m'), 3)} m" if plate else "")
                      + (f", 이동거리 {num(target.get('target_distance_m'), 2)} m"
@@ -531,8 +531,8 @@ def describe_mode(snap: dict[str, Any]) -> str:
                      f"기록 {system.get('데이터 저장 위치') or '-'}")
     vehicle = snap.get("vehicle") or {}
     if vehicle:
-        lines.append(f"차량: 주행 {num(vehicle.get('차량 주행 속도'))} mm/s · 거리 유지 "
-                     f"{num(vehicle.get('모재 거리 유지'))} mm · 리프트 {num(vehicle.get('리프트 한계 높이'))} mm "
+        # 모재 거리는 850 mm 고정이다(2026-12-08 — 화면 입력칸을 뺐다).
+        lines.append(f"차량: 주행 {num(vehicle.get('차량 주행 속도'))} mm/s · 모재 거리 850 mm(고정) · 리프트 {num(vehicle.get('리프트 한계 높이'))} mm "
                      f"({num(vehicle.get('리프트 속도'))} mm/s) · 정렬 {num(vehicle.get('정렬 최대 시간'))} s")
     poses = snap.get("reference_poses") or {}
     if "reference_poses" in snap:

@@ -99,6 +99,29 @@ def test_large_radius_is_split_over_260_and_261(qtbot) -> None:
     window.close()
 
 
+def test_scan_speed_max_is_the_holder_center_speed(qtbot) -> None:
+    """if-0.15 · Q-58: 100 % 스캔 속도는 홀더 중심 기준 — 지름 · 홀더 · 349(홀더 거리)를 따른다."""
+    window, _commands, _errors, _sent = _gate_window(qtbot)
+    window.main_screen.orbit_view.set_target_dimensions(1.066, 2.0)
+    window._work_area_extra = {"eoat_w_mm": 0.0, "eoat_h_mm": 0.0, "eoat_type": 0.0}
+    assert window._scan_speed_max() == 100            # 노그리퍼 — 플랜지 그대로
+
+    window._work_area_extra = {"eoat_w_mm": 0.0, "eoat_h_mm": 0.0, "eoat_type": 5.0}
+    window._probe_poses = []
+    assert window._holder_reach_mm() == 245.0         # 로봇이 아직 안 알렸으면 펜던트 기본값
+    assert window._scan_speed_max() == 68.5           # 100 × 533 / (533 + 245)
+
+    poses = [0] * 26
+    poses[19] = 2000                                  # 349 = 200.0 mm
+    window._on_probe_poses(poses)
+    assert window._holder_reach_mm() == 200.0
+    assert window._scan_speed_max() == 72.7           # 100 × 533 / 733 → 0.1 아래 버림
+
+    window.main_screen.orbit_view.set_target_dimensions(0.0, 2.0)
+    assert window._scan_speed_max() == 100            # 평면
+    window.close()
+
+
 # ---- 일시정지 = 29999 pause, 재개 = play ------------------------------------
 def _scanning_window(qtbot):
     window = OperatorWindow(start_ros=False, start_erut=False)

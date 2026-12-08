@@ -17,6 +17,9 @@ def _window(qtbot):
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     window._work_area_extra = {"eoat_w_mm": 0.0, "eoat_h_mm": 0.0, "eoat_type": 0.0}
+    # 모재 거리는 850 mm 고정이다(2026-12-08). 이 파일은 구역 배치만 보므로 거리 0(배율 = 폭만)으로 둔다 —
+    # 850 환산은 test_vehicle_settings 가 본다.
+    window.screens["vehicle"].STANDOFF_MM = 0.0
     return window
 
 
@@ -246,7 +249,6 @@ def test_vehicle_goes_to_the_same_angle_on_its_own_track(qtbot):
     window.main_screen.orbit_view.set_target_dimensions(1.69, 6.0)
     vehicle = window.screens["vehicle"]
     vehicle.field(vehicle.WIDTH_FIELD).setValue(169)
-    vehicle.field(vehicle.STANDOFF_FIELD).setValue(0)
     targets: list[float] = []
     window.amr.move_to = lambda distance, unit="", label=None: targets.append(distance)
 

@@ -310,7 +310,9 @@ def test_erut_scan_speed_shows_in_cobot_settings_and_survives_a_save(qtbot, monk
 
     window.erut_session.speed_requested.emit(40)
     assert cobot.scan_ratio() == 40
-    assert "40 mm/s" in cobot.scan_source_label.text() and "ERUT" in cobot.scan_source_label.text()
+    # mm/s 는 홀더 중심 기준(if-0.15) — 100 % = window._scan_speed_max()
+    holder_mm_s = round(window._scan_speed_max() * 0.4, 1)
+    assert f"{holder_mm_s:g} mm/s" in cobot.scan_source_label.text() and "ERUT" in cobot.scan_source_label.text()
 
     # 작업 속도만 바꿔 저장 — 전체 비율은 나가도 스캔 줄은 ERUT 값 그대로.
     sent.clear()

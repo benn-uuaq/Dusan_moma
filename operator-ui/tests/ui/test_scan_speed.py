@@ -47,7 +47,8 @@ def test_erut_speed_is_shown_under_the_speed_bar(qtbot, monkeypatch) -> None:
     _prepare(window)
     assert _scan_writes(sent) == [40]
     text = window.main_screen.speed_bar.scan_text()
-    assert "40 %" in text and "40 mm/s" in text and "ERUT" in text
+    # mm/s 는 홀더 중심 기준(if-0.15) — 100 % = window._scan_speed_max()
+    assert "40 %" in text and f"{window._scan_speed_max() * 0.4:.0f} mm/s" in text and "ERUT" in text
     assert window.main_screen.speed_bar.value() == 100      # 전체 비율은 그대로
     window.close()
 

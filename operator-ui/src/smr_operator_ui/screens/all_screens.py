@@ -1267,13 +1267,17 @@ class SystemSettingsScreen(FormScreen):
 class VehicleSettingsScreen(FormScreen):
     """차량(AGV · 리프트) 설정 — 원주 거리 환산 · 리프트 한계 · 그리퍼 접촉 위치 높이 · 상승 한계 · 주행 속도.
 
-    차량은 모재(벽)에서 「모재 거리 유지」만큼 떨어져, 차량 폭의 가운데를 기준으로
+    차량은 모재(벽)에서 모재 거리(850 mm 고정, 2026-12-08)만큼 떨어져, 차량 폭의 가운데를 기준으로
     모재를 돈다. 모재 표면에서 s 만큼 옮기려면 차량은 s × (R + 거리 + 폭/2) ÷ R 만큼
-    달려야 한다(R = 모재 반지름) — 이 화면의 두 값으로 RCS 가 환산한다(2026-11-09).
+    달려야 한다(R = 모재 반지름) — 거리와 이 화면의 차량 폭으로 RCS 가 환산한다(2026-11-09).
     """
 
     WIDTH_FIELD = "차량 폭"
+    #: 예전 「모재 거리 유지」 입력칸 이름(저장 키). 화면에서 뺐다 — 저장된 옛 값은 읽지 않는다.
     STANDOFF_FIELD = "모재 거리 유지"
+    #: 벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08). SetJob.standoff 로 차량에 싣고 주행 배율에 쓴다.
+    #: 차량 가이드 센서 값(sen1 · sen2)은 차량 상태 화면에 보이기만 한다 — 주행 중에 튀는 값은 보지 않는다.
+    STANDOFF_MM = 850.0
     LIFT_MAX_FIELD = "리프트 한계 높이"
     #: 그리퍼 접촉 위치(작업 높이 0 = 모재 아래 끝, 리프트 최하단에서 티칭)의 높이 — 로봇 베이스 기준 [mm],
     #: 베이스보다 아래면 음수(2026-11-23). 예전 「로봇 베이스 높이」(시작 위치 ↔ 베이스, 손으로 넣던 값)를 바꿨다.
@@ -1300,12 +1304,11 @@ class VehicleSettingsScreen(FormScreen):
     OLD_ALIGN_FIELD = "곡판 QR 정렬 최대 시간"
     #: 처음 값. 폭 · 거리 0 이면 배율 1(예전과 같다), 그리퍼 접촉 높이 0 이면 팔은 접촉 위치에서
     #: 상승 한계만큼만 닿는 것으로 본다 — 그리퍼 접촉 위치를 저장하거나 실측값을 넣는다.
-    DEFAULTS = {WIDTH_FIELD: 0, STANDOFF_FIELD: 0, LIFT_MAX_FIELD: 5000,
+    DEFAULTS = {WIDTH_FIELD: 0, LIFT_MAX_FIELD: 5000,
                 CONTACT_FIELD: 0, REACH_FIELD: 1600, SPEED_FIELD: 100,
                 ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
         WIDTH_FIELD: "차량 폭 (모재 쪽 면 ↔ 바깥 면)",
-        STANDOFF_FIELD: "모재 거리 유지 (벽 ↔ 차량 센서 면)",
         LIFT_MAX_FIELD: "리프트 한계 높이",
         LIFT_SPEED_FIELD: "리프트 속도",
         CONTACT_FIELD: "그리퍼 접촉 위치 높이 (로봇 베이스 기준, 아래면 −)",
@@ -1328,7 +1331,6 @@ class VehicleSettingsScreen(FormScreen):
         for label in (self.center_label, self.scale_label, self.reach_label):
             label.setWordWrap(True)
         width = mm(self.DEFAULTS[self.WIDTH_FIELD], 5000)
-        standoff = mm(self.DEFAULTS[self.STANDOFF_FIELD], 2000)
         # 상한은 AGV 노드가 받는 값(SetJob.set_speed ≤ 0.98 m/s — 차량 MAX_SPEED 980 mm/s, 2026-11-23).
         speed = mm(self.DEFAULTS[self.SPEED_FIELD], self.MAX_SPEED_MM_S, " mm/s")
         speed.setMinimum(10)
@@ -1353,8 +1355,8 @@ class VehicleSettingsScreen(FormScreen):
         self._saved_contact_mm: float | None = None
         super().__init__(
             "vehicle", "차량 설정",
-            "차량은 모재(벽)에서 「모재 거리 유지」만큼 떨어져 차량 폭의 가운데를 기준으로 모재를 돕니다 — "
-            "모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 두 값으로 이동 거리를 환산합니다. "
+            f"차량은 모재(벽)에서 {self.STANDOFF_MM:,.0f} mm(고정) 떨어져 차량 폭의 가운데를 기준으로 모재를 돕니다 — "
+            "모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 차량 폭으로 이동 거리를 환산합니다. "
             "높이 0 은 모재 아래 끝 = 리프트 최하단에서 그리퍼를 붙인 그리퍼 접촉 위치입니다. 리프트를 그대로 두고 팔로 "
             "닿는 높이 = 로봇팔 상승 한계 − 그리퍼 접촉 위치 높이(로봇 베이스 기준) — 구역 위 끝이 그 안이면 리프트를 "
             "올리지 않고 로봇이 팔을 들어 스캔하고, 리프트는 한계 높이까지만 올립니다. 그리퍼 접촉 위치를 조그 화면에서 "
@@ -1362,7 +1364,6 @@ class VehicleSettingsScreen(FormScreen):
             [
                 ("주행 · 원주 이동 환산", None),
                 (self.WIDTH_FIELD, width),
-                (self.STANDOFF_FIELD, standoff),
                 ("벽 ↔ 차량 중심", self.center_label),
                 ("주행 배율", self.scale_label),
                 (self.SPEED_FIELD, speed),
@@ -1377,7 +1378,7 @@ class VehicleSettingsScreen(FormScreen):
             ],
             columns=2,
         )
-        for box in (width, standoff, lift_max, contact, reach, speed):
+        for box in (width, lift_max, contact, reach, speed):
             box.valueChanged.connect(lambda _v: self._update_derived())
         self.set_saved_contact_height(None)
         self._update_derived()
@@ -1389,7 +1390,8 @@ class VehicleSettingsScreen(FormScreen):
         return self._number(self.WIDTH_FIELD)
 
     def standoff_mm(self) -> float:
-        return self._number(self.STANDOFF_FIELD)
+        """벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08, 화면 입력칸은 뺐다)."""
+        return self.STANDOFF_MM
 
     def lift_max_mm(self) -> float:
         return self._number(self.LIFT_MAX_FIELD)
@@ -1463,7 +1465,7 @@ class VehicleSettingsScreen(FormScreen):
         return self.align_time_s()
 
     def center_distance_mm(self) -> float:
-        """벽 ↔ 차량 중심(회전 · 주행 기준점) = 모재 거리 유지 + 차량 폭 ÷ 2."""
+        """벽 ↔ 차량 중심(회전 · 주행 기준점) = 모재 거리(850 고정) + 차량 폭 ÷ 2."""
         return self.standoff_mm() + self.width_mm() / 2.0
 
     def travel_scale(self, diameter_mm: float | None = None) -> float:
@@ -1480,7 +1482,8 @@ class VehicleSettingsScreen(FormScreen):
         self._update_derived()
 
     def _update_derived(self) -> None:
-        self.center_label.setText(f"{self.center_distance_mm():,.0f} mm (거리 유지 + 폭 ÷ 2)")
+        self.center_label.setText(
+            f"{self.center_distance_mm():,.0f} mm (모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2)")
         source = "저장한 그리퍼 접촉 위치" if self.contact_from_saved_pose() else "이 화면 값"
         self.reach_label.setText(
             f"리프트 그대로 {self.arm_reach_mm():,.0f} mm (상승 한계 − 접촉 높이 {self.contact_height_mm():,.0f}, "
@@ -1489,13 +1492,14 @@ class VehicleSettingsScreen(FormScreen):
             scale = self.travel_scale()
             # 예시 거리(표면 200)는 빼고 쓰는 값만 적는다 — 배율은 입력한 폭 · 거리 유지로 바로 바뀐다.
             self.scale_label.setText(
-                f"× {scale:.3f} = (모재 지름/2 + 모재 거리 유지 + 차량 폭/2) ÷ (모재 지름/2), "
+                f"× {scale:.3f} = (모재 지름/2 + 모재 거리 {self.STANDOFF_MM:,.0f} + 차량 폭/2) ÷ (모재 지름/2), "
                 f"모재 지름 {self._diameter_mm:,.0f} mm")
         else:
             self.scale_label.setText("모재 지름을 받으면 계산합니다")
 
     def apply_values(self, values: dict[str, object]) -> None:
         values = dict(values)
+        values.pop(self.STANDOFF_FIELD, None)        # 옛 입력값 — 850 고정이라 읽지 않는다(2026-12-08)
         if self.ALIGN_FIELD not in values and values.get(self.OLD_ALIGN_FIELD):
             values[self.ALIGN_FIELD] = values[self.OLD_ALIGN_FIELD]     # 예전 「곡판 QR 정렬 최대 시간」
         super().apply_values(values)
@@ -1515,7 +1519,7 @@ class CobotSettingsScreen(FormScreen):
     # 값을 꺼낼 때도 이 이름을 쓴다.
     SPEED_FIELD = "작업 속도"
     RATIO_FIELD = "속도 비율"
-    #: ㄹ자 스캔 줄 속도[%] — 로봇 307, 100 % = 100 mm/s(2026-12-03). ERUT 가 scan.speed_pct 를 보내면 그 값이
+    #: ㄹ자 스캔 줄 속도[%] — 로봇 307, 100 % = 플랜지 100 mm/s(2026-12-03 · 보이는 mm/s 는 홀더 중심 기준, 12-08). ERUT 가 scan.speed_pct 를 보내면 그 값이
     #: 여기에 그대로 보인다. 폼이 모으지 않는 줄 위젯이다 — 값은 「scan_speed」 설정 하나에만 둔다(cobot 설정에
     #: 따로 저장하면 ERUT 값과 어긋난다). 손으로 바꾸고 「저장」하면 다음 스캔부터 이 값이다.
     SCAN_FIELD = "스캔 속도"
@@ -1597,7 +1601,7 @@ class CobotSettingsScreen(FormScreen):
             "cobot","Cobot 설정",
             "작업 슬롯과 속도를 관리합니다. 작업 속도는 스캔 외 이동(시작 · 대기 · 홈 자리로, "
             "후퇴, 프로브 사이) 속도로 최대 250 mm/s(로봇 안전 설정의 TCP 한계)입니다 — v6 태스크. "
-            "ㄹ자 스캔은 따로 「스캔 속도」(100 % = 100 mm/s)로 갑니다 — ERUT 가 보낸 스캔 속도가 여기 "
+            "ㄹ자 스캔은 따로 「스캔 속도」로 갑니다(100 % = 플랜지 100 mm/s, 옆 mm/s 는 홀더 중심 기준) — ERUT 가 보낸 스캔 속도가 여기 "
             "그대로 보이고, ERUT 작업 중에는 ERUT 값이 이깁니다. "
             "속도 비율은 로봇 전체 속도(스캔 외 이동)에 곱해집니다(2~100 %). "
             "ㄹ자 줄 간격은 ERUT 가 보낸 값을 씁니다. "
@@ -1680,7 +1684,7 @@ class CobotSettingsScreen(FormScreen):
         self.scan_ratio_spin.setValue(int(percent))
         self.scan_ratio_spin.blockSignals(False)
         where = {"ERUT": "ERUT 에서 받은 값", "ERUT 마지막": "ERUT 에서 마지막으로 받은 값"}.get(source, source)
-        self.scan_source_label.setText(f"= {mm_s:g} mm/s · {where}")
+        self.scan_source_label.setText(f"= {round(mm_s, 1):g} mm/s · {where}")
 
     def scan_ratio(self) -> int:
         """입력칸의 스캔 줄 속도 [%]."""

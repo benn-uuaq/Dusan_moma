@@ -55,7 +55,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.14"
+INTERFACE_VERSION = "0.15"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -82,10 +82,31 @@ SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 #: 합의한 검사면. 모르는 surface 는 400 으로 거절한다(탭4 E-1 11번) — 짐작으로
 #: 다른 면을 검사하면 보고서에는 요청한 면으로 적힌다.
 SURFACES = ("outer",)
-#: 속도 비율 100 % 일 때의 스캔 속도 [mm/s] (evt/info timings.scan_speed_max_mm_s ·
-#: if-0.11 탭8 53행). 로봇 태스크의 스캔 속도 변수(v_scan_set)가 100 mm/s 이고 태스크가
-#: 그 위로는 자른다(dus5_init). 노트북은 이 값을 100 % 로 scan.speed_pct 를 계산한다.
+#: 속도 비율 100 % 일 때 로봇 **툴 플랜지**가 스캔 호를 도는 속도 [mm/s]. 로봇 태스크의 스캔 속도
+#: 변수(v_scan_set)가 100 mm/s 이고 태스크가 그 위로는 자른다(dus6_init). 307(비율 %)은 이 값에 곱한다.
 SCAN_SPEED_MAX = 100
+#: 툴 플랜지 → 홀더 중심 거리의 기본값 [mm] — 펜던트 eoat5_offset · eoat8_offset 의 z(245). 로봇이
+#: 349 로 알려 주면 그 값을 쓴다(app `_holder_reach_mm`).
+DEFAULT_HOLDER_REACH_MM = 245.0
+
+
+def holder_scan_speed_max(radius_mm: float, reach_mm: float,
+                          flange_max: float = SCAN_SPEED_MAX) -> float:
+    """홀더 중심이 검사면을 지나는 최고 스캔 속도 [mm/s] (evt/info timings.scan_speed_max_mm_s, if-0.15).
+
+    if-0.15 부터 스캔 속도는 탐촉자(홀더) 중심이 검사면을 지나는 속도(호 길이 기준)다. 로봇은 툴
+    플랜지를 `flange_max` × 비율로 돌리는데, 바깥면을 훑으면 플랜지는 곡률 중심에서
+    반지름 + 홀더 거리에 있어 홀더 중심은 R / (R + 거리) 배로 느리다(2026-12-08 — 11/11 현장에서 30 %
+    요청에 약 20 mm/s, Q-58). 그래서 100 % 를 이 값으로 알리면 비율 그대로 홀더 중심 속도가 된다.
+    반지름 0(평면) · 거리 0(노그리퍼)이면 플랜지 속도 그대로. 0.1 mm/s 아래는 버린다(알린 값보다
+    빨리 가지 않게). 실제 홀더 거리는 눌림에 따라 달라 이 값은 공칭값이다.
+    """
+    radius = float(radius_mm)
+    reach = float(reach_mm)
+    if radius <= 0 or reach <= 0:
+        return float(flange_max)
+    return math.floor(float(flange_max) * radius / (radius + reach) * 10.0) / 10.0
+
 #: 로봇 속도 비율의 하한 [%] — RCS 속도 바 · 29999 `speed -v` 와 같다. 더 느리게는
 #: 못 가므로 거절한다(탭8 45행 「못 하면 400 E6001 로 분명히 거절」).
 SPEED_PCT_MIN = 2
@@ -327,6 +348,8 @@ class ErutSession(QObject):
         self.max_area_height: Callable[[], float] = lambda: 0.0
         # 그 한계를 정한 모재 지름 [mm] (evt/info area_limit.diameter). 0 이면 모름.
         self.area_diameter: Callable[[], float] = lambda: 0.0
+        # 100 % 일 때 홀더 중심이 검사면을 지나는 속도 [mm/s] (if-0.15 — 모재 지름 · 홀더에 따라 다르다).
+        self.scan_speed_max: Callable[[], float] = lambda: float(SCAN_SPEED_MAX)
         # 좌·우 끝 이동높이(if-0.12)를 지금 로봇 태스크가 못 쓰면 그 까닭, 쓰면 "".
         self.side_pitch_blocker: Callable[[], str] = lambda: ""
         # 그 구간(277)에서 움직일 남은 거리 [mm] — 재개할 때 evt/motion 에 다시 싣는다.
@@ -435,7 +458,7 @@ class ErutSession(QObject):
             "timings": {
                 "progress_interval_ms": PROGRESS_PERIOD_MS,
                 "stop_latency_ms": STOP_LATENCY_MS,
-                "scan_speed_max_mm_s": SCAN_SPEED_MAX,
+                "scan_speed_max_mm_s": self._speed_max(),
             },
         }
         home_ms = int(self.home_within_ms() or 0)
@@ -453,6 +476,16 @@ class ErutSession(QObject):
         if limit:
             content["area_limit"] = limit
         return content
+
+    def _speed_max(self) -> float:
+        """100 % 스캔 속도 [mm/s] — 홀더 중심 기준(if-0.15). 정수면 정수로 싣는다."""
+        try:
+            value = float(self.scan_speed_max() or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value <= 0:
+            value = float(SCAN_SPEED_MAX)
+        return int(value) if value == int(value) else value
 
     def _area_limit(self) -> dict:
         """한 구간으로 검사할 수 있는 최대 가로·세로 (if-0.7 탭2 13행, 선택).
@@ -1903,27 +1936,28 @@ class ErutSession(QObject):
                                 f"{SCAN_ROW_LIMIT} 줄 넘게 걸립니다")
         return (left, right), ""
 
-    @staticmethod
-    def _read_speed(scan: dict) -> tuple[int | None, str, dict]:
+    def _read_speed(self, scan: dict) -> tuple[int | None, str, dict]:
         """요청의 스캔 속도 → (로봇 속도 비율 %, 거절 까닭, error 에 덧붙일 칸).
 
         if-0.11 부터 같은 속도를 두 칸으로 함께 싣는다(탭8 73~79행):
           scan.speed_pct  [%]    0 < 값 ≤ 100 — 로봇은 비율로 움직이므로 **이 값을 쓴다**
-          scan.speed_mm_s [mm/s] 0 < 값 ≤ 100(SCAN_SPEED_MAX) — 비율이 없을 때만
-                                  100 mm/s = 100 % 로 바꿔 쓴다(로봇이 아는 자기 최고 속도)
+          scan.speed_mm_s [mm/s] 0 < 값 ≤ 최고 속도(`_speed_max`) — 비율이 없을 때만
+                                  최고 속도 = 100 % 로 바꿔 쓴다(if-0.15 — 홀더 중심 기준)
         두 값을 곱하거나 함께 걸지 않는다. 실린 칸은 쓰지 않는 쪽이라도 검사한다 —
         잘못 실린 값은 다른 칸이 멀쩡해도 400 E6001(탭10 50번). 새 칸이 둘 다 없을
         때만 옛 칸 scan.speed(0.10 브릿지 · mm/s)를 본다(탭8 79행). 셋 다 없으면 400.
         비율은 정수 % 로 걸리므로 반올림하고, 2 % 보다 느리면 낼 수 없어 거절한다.
         """
+        top = self._speed_max()
+
         def bad_mm(key: str) -> tuple[float | None, str, dict]:
             value = _number(scan[key])
             if value is None or value <= 0:
                 return None, (f"scan.{key} 는 0 보다 큰 수(mm/s)여야 합니다 "
                               f"(받은 값 {scan[key]!r})"), {}
-            if value > SCAN_SPEED_MAX:
-                return None, (f"scan.{key} {value:g} mm/s 가 최고 {SCAN_SPEED_MAX} mm/s 를 "
-                              f"넘습니다"), {"max_speed_mm_s": SCAN_SPEED_MAX}
+            if value > top:
+                return None, (f"scan.{key} {value:g} mm/s 가 최고 {top:g} mm/s(홀더 중심 기준)를 "
+                              f"넘습니다"), {"max_speed_mm_s": top}
             return value, "", {}
 
         percent: float | None = None
@@ -1937,7 +1971,7 @@ class ErutSession(QObject):
             if reason:
                 return None, reason, fields
             if percent is None:
-                percent = mm_s / SCAN_SPEED_MAX * 100
+                percent = mm_s / top * 100
         if percent is None:
             if "speed" not in scan:
                 return None, ("스캔 속도가 없습니다 — scan.speed_pct(%) · scan.speed_mm_s(mm/s) "
@@ -1945,17 +1979,18 @@ class ErutSession(QObject):
             mm_s, reason, fields = bad_mm("speed")
             if reason:
                 return None, reason, fields
-            percent = mm_s / SCAN_SPEED_MAX * 100
+            percent = mm_s / top * 100
         whole = math.floor(percent + 0.5)
         if whole < SPEED_PCT_MIN:
             return None, (f"스캔 속도 {percent:g} % 는 장비 최저 {SPEED_PCT_MIN} % "
-                          f"({SPEED_PCT_MIN} mm/s) 보다 느립니다"), {"min_speed_pct": SPEED_PCT_MIN}
+                          f"({top * SPEED_PCT_MIN / 100:g} mm/s) 보다 느립니다"), {"min_speed_pct": SPEED_PCT_MIN}
         return whole, "", {}
 
     def _apply_speed(self, content: dict) -> None:
         """요청의 스캔 속도를 로봇 속도 비율(%)로 건다 — `_read_speed` 참고.
 
-        로봇의 스캔 속도는 100 mm/s 고정이고(dus5_init), 컨트롤러 비율로만 줄인다.
+        로봇의 스캔 속도는 플랜지 100 mm/s 고정이고(dus6_init), 307 비율로만 줄인다. 100 % 를 홀더 중심
+        최고 속도로 알리므로(`holder_scan_speed_max`) 비율이 곧 홀더 중심 속도의 비율이다.
         값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다.
         """
         scan = content.get("scan")

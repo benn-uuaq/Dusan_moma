@@ -22,7 +22,7 @@ def _window(qtbot):
 
 def _set(window, **values):
     vehicle = window.screens["vehicle"]
-    fields = {"width": vehicle.WIDTH_FIELD, "standoff": vehicle.STANDOFF_FIELD,
+    fields = {"width": vehicle.WIDTH_FIELD,
               "lift_max": vehicle.LIFT_MAX_FIELD, "reach": vehicle.REACH_FIELD,
               "contact": vehicle.CONTACT_FIELD, "speed": vehicle.SPEED_FIELD}
     for key, value in values.items():
@@ -63,20 +63,23 @@ def test_defaults_keep_todays_behaviour_and_lift_limit_is_5000(qtbot) -> None:
     assert vehicle.contact_height_mm() == 0 and not vehicle.contact_from_saved_pose()
     assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6600
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
-    assert (vehicle.width_mm(), vehicle.standoff_mm()) == (0, 0)
-    assert vehicle.travel_scale(1300) == 1.0          # 폭 · 거리 0 이면 예전처럼 1 배
+    # 모재 거리는 850 mm 고정(2026-12-08) — 화면 입력칸은 없다.
+    assert (vehicle.width_mm(), vehicle.standoff_mm()) == (0, 850)
+    assert vehicle.field(vehicle.STANDOFF_FIELD) is None
+    assert vehicle.travel_scale(1300) == pytest.approx((650 + 850) / 650)
     window.close()
 
 
 def test_surface_move_becomes_a_longer_vehicle_move(qtbot) -> None:
-    """지름 1300, 거리 유지 500, 차량 폭 1000 → 차량 중심 1000 mm, 배율 (650 + 1000) ÷ 650."""
+    """지름 1300, 모재 거리 850(고정), 차량 폭 1000 → 차량 중심 1350 mm, 배율 (650 + 1350) ÷ 650."""
     window = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(1.3, 6.0)
-    vehicle = _set(window, width=1000, standoff=500)
+    vehicle = _set(window, width=1000)
     vehicle.set_target_diameter(1300)
 
-    assert vehicle.center_distance_mm() == 1000
-    scale = (650 + 1000) / 650
+    assert vehicle.center_distance_mm() == 1350
+    assert "850" in vehicle.center_label.text()
+    scale = (650 + 1350) / 650
     assert vehicle.travel_scale() == pytest.approx(scale)
     assert window._vehicle_x(200) == pytest.approx(200 * scale)        # 표면 200 → 차량 508
     assert f"× {scale:.3f}" in vehicle.scale_label.text()
@@ -170,7 +173,7 @@ def test_calibration_does_not_drive_a_lap_and_reports_the_surface(qtbot) -> None
     events, _responses = _tap(window)
     window._start_robot_scan = lambda: None
     window.outrigger.reset(0)
-    _set(window, width=1000, standoff=500)
+    _set(window, width=1000)
     targets: list[float] = []
     original = window.amr.move_to
 
@@ -283,9 +286,22 @@ def test_default_align_time_is_announced_and_old_plate_value_carries_over(qtbot)
 
 
 def test_vehicle_keeps_the_standoff_the_rcs_sends(qtbot) -> None:
-    """거리 유지는 RCS 가 SetJob.standoff 로 보낸다(2026-11-12)."""
+    """거리 유지는 RCS 가 SetJob.standoff 로 보낸다(2026-11-12) — 850 mm 고정(2026-12-08), 옛 저장값은 무시."""
     window = _window(qtbot)
-    vehicle = _set(window, standoff=1500)
+    vehicle = window.screens["vehicle"]
+    vehicle.apply_values({vehicle.STANDOFF_FIELD: 1500})      # 예전 설정 파일에 남은 값
     vehicle.save_requested.emit("vehicle", vehicle.values())
-    assert window._vehicle_amr.standoff_m == pytest.approx(1.5)
+    assert vehicle.STANDOFF_FIELD not in vehicle.values()
+    assert window._vehicle_amr.standoff_m == pytest.approx(0.85)
+    window.close()
+
+
+def test_align_result_shows_the_guide_sensors_against_850(qtbot, monkeypatch) -> None:
+    """정렬 뒤 가이드 센서(sen1 · sen2)를 기준 850 mm 와 함께 보이기만 한다(2026-12-08) — 값으로 막지 않는다."""
+    window = _window(qtbot)
+    monkeypatch.setattr(type(window.vehicle), "last_status",
+                        property(lambda _self: {"sen1_dist": 0.852, "sen2_dist": 0.847}))
+    assert window._guide_distance_text() == " · 가이드 센서 852 / 847 mm, 기준 850 mm"
+    monkeypatch.setattr(type(window.vehicle), "last_status", property(lambda _self: {}))
+    assert window._guide_distance_text() == ""
     window.close()

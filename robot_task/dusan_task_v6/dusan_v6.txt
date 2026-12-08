@@ -10,18 +10,15 @@ Current Task: dusan_v6
         4 [스크립트파일] dus6_probe_c.script
             Script: dus6_probe_c.script
         5 move_start
-            MoveL
-                start_pose
+            Script: dus6_move_start.script
         6 [스크립트파일] dus6_probe_l.script
             Script: dus6_probe_l.script
-        7 move_start
-            MoveL
-                start_pose
+        7 move_start_waypoint
+            Script: dus6_move_start_waypoint.script
         8 [스크립트파일] dus6_probe_r.script
             Script: dus6_probe_r.script
-        9 move_start
-            MoveL
-                start_pose
+        9 move_start_waypoint
+            Script: dus6_move_start_waypoint.script
         10 [스크립트파일] dus6_goto_zero.script
             Script: dus6_goto_zero.script
         Loop 200 times

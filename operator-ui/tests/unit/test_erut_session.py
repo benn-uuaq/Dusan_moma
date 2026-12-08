@@ -8,7 +8,7 @@ import pytest
 
 from smr_operator_ui.services import JobSequencer, SequencerState
 from smr_operator_ui.services.erut_session import (
-    CAPABILITIES, INTERFACE_VERSION, ErutSession,
+    CAPABILITIES, INTERFACE_VERSION, ErutSession, holder_scan_speed_max,
 )
 
 
@@ -226,6 +226,50 @@ def test_speed_above_the_robot_limit_is_refused(session):
     assert client.res[-1]["status_code"] == 400
     error = client.res[-1]["error"]
     assert error["max_speed_mm_s"] == 100 and "mm/s" in error["detail"]
+
+
+# ---- 스캔 속도 기준 = 홀더 중심 (if-0.15 · Q-58, 2026-12-08) ------------------------------
+def test_holder_speed_max_follows_the_wall_radius():
+    """플랜지 100 mm/s 일 때 바깥면 홀더 중심은 R / (R + 홀더 거리) 배 — 11/11 현장(지름 1066)."""
+    assert holder_scan_speed_max(533.0, 245.0) == 68.5
+    assert holder_scan_speed_max(845.0, 245.0) == 77.5
+    # 평면(반지름 0) · 노그리퍼(거리 0)는 플랜지 속도 그대로
+    assert holder_scan_speed_max(0.0, 245.0) == 100
+    assert holder_scan_speed_max(845.0, 0.0) == 100
+    # 30 % 요청이면 홀더 중심 약 20 mm/s — 현장 기록(19.98 ~ 20.21)과 같다
+    assert 19.9 < holder_scan_speed_max(533.0, 245.0) * 0.30 < 20.7
+
+
+def test_info_and_speed_use_the_holder_speed_max(session):
+    s, client, _seq = session
+    s.scan_speed_max = lambda: 68.5
+    ratios = _ratios(s)
+    s.publish_info()
+    assert client.info[-1]["timings"]["scan_speed_max_mm_s"] == 68.5
+
+    # mm/s 만 오면 홀더 중심 최고 속도를 100 % 로 바꾼다 — 34.25 / 68.5 = 50 %
+    _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "overlap": 20, "speed_mm_s": 34.25})
+    assert client.res[-1]["status_code"] == 202 and ratios == [50]
+
+
+def test_speed_above_the_holder_speed_max_is_refused(session):
+    s, client, _seq = session
+    s.scan_speed_max = lambda: 68.5
+    _start(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 80, "overlap": 20})
+
+    assert client.res[-1]["status_code"] == 400
+    assert client.res[-1]["error"]["max_speed_mm_s"] == 68.5
+
+
+def test_job_id_with_a_start_time_is_echoed_as_is(session):
+    """if-0.15: job_id 에 검사 시작 시각이 붙는다(Q-59) — 풀어 읽지 않고 그대로 되돌린다."""
+    s, client, _seq = session
+    job_id = "jb-A-01-t261206053005Z#2"
+    _start(s, job_id=job_id)
+
+    assert client.res[-1]["status_code"] == 202
+    s.publish_status()
+    assert client.status[-1]["job_id"] == job_id
 
 
 # ---- 속도 두 칸 (if-0.11 탭8 73~79행 · 탭10 47~51 · 56번) --------------------------
@@ -790,7 +834,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.14"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.15"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1342,7 +1386,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.14"
+    assert infos[-1]["interface_version"] == "0.15"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -1891,7 +1935,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.14"
+    assert content["interface_version"] == "0.15"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}

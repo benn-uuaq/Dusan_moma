@@ -330,23 +330,23 @@ def test_saved_speed_and_standoff_go_out_with_the_next_drive_job(qtbot, tmp_path
         assert window.amr.active == "vehicle"
         vehicle = window.screens["vehicle"]
 
-        def save(speed, standoff):
+        def save(speed, _standoff=None):
+            # 모재 거리는 850 mm 고정(2026-12-08) — 속도만 바꾼다.
             vehicle.field(vehicle.SPEED_FIELD).setValue(speed)
-            vehicle.field(vehicle.STANDOFF_FIELD).setValue(standoff)
             vehicle.save_requested.emit("vehicle", vehicle.values())
 
         said: list[str] = []
         window.main_screen.show_activity = said.append
         save(300, 400)
         assert sim.job is None or sim.job.set_speed != pytest.approx(0.3), "저장만으로는 차량에 아무것도 안 간다"
-        assert any("다음 주행 작업(SetJob)부터" in t and "300 mm/s" in t and "400 mm" in t for t in said)
+        assert any("다음 주행 작업(SetJob)부터" in t and "300 mm/s" in t and "850 mm" in t for t in said)
         window.amr.move_to(window.amr.position + 600, " mm")
         qtbot.waitUntil(lambda: sim.job is not None and sim.state == "RUNNING", timeout=5000)
-        assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.4))
+        assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85))
 
         save(500, 600)                                         # 달리는 중에 저장
         assert "처음 받은 값 그대로" in said[-1]
-        assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.4)), \
+        assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85)), \
             "달리는 작업은 바뀌지 않는다"
         qtbot.waitUntil(lambda: not window.amr.moving, timeout=10000)
 
@@ -357,7 +357,7 @@ def test_saved_speed_and_standoff_go_out_with_the_next_drive_job(qtbot, tmp_path
         qtbot.waitUntil(lambda: bool(finished), timeout=5000)
         window.amr.move_to(window.amr.position + 100, " mm")
         qtbot.waitUntil(lambda: sim.job is not None and sim.job.set_speed == pytest.approx(0.5), timeout=5000)
-        assert sim.job.standoff == pytest.approx(0.6)
+        assert sim.job.standoff == pytest.approx(0.85)
         qtbot.waitUntil(lambda: not window.amr.moving, timeout=10000)
     finally:
         close()
@@ -368,13 +368,12 @@ def test_calibration_alignment_uses_saved_not_typed_values(qtbot) -> None:
     window = _window(qtbot)
     vehicle = window.screens["vehicle"]
     vehicle.field(vehicle.SPEED_FIELD).setValue(250)
-    vehicle.field(vehicle.STANDOFF_FIELD).setValue(300)
     vehicle.save_requested.emit("vehicle", vehicle.values())
     vehicle.field(vehicle.SPEED_FIELD).setValue(900)           # 저장 안 함
     sent: list[tuple] = []
     window.vehicle.measure_lap = lambda job_id, speed, standoff, dist, mode="": sent.append((speed, standoff, mode)) or True
     window._start_measured_lap({"limit_s": 0})
-    assert sent == [(pytest.approx(0.25), pytest.approx(0.3), "ALIGN")]
+    assert sent == [(pytest.approx(0.25), pytest.approx(0.85), "ALIGN")]     # 모재 거리 850 고정
     window._lap_timer().stop()
     window.close()
 

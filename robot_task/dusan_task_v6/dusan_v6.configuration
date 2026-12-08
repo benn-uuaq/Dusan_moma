@@ -1,4 +1,4 @@
-<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-12-02 15:20:35">
+<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-12-08 12:58:25">
   <versionInfo>
     <lastSavedVersion project="RT ROBOT" major="2" minor="16" bugfix="1" commitHashInfo="49efb41A" additionalInfo="" buildDate="2026-08-13 07:47:09"/>
     <createdVersion project="RT ROBOT" major="2" minor="15" bugfix="0" commitHashInfo="00cb5e6" additionalInfo="" buildDate="2026-01-16 06:45:14"/>
@@ -20,7 +20,7 @@
   </StartupConfigsManager>
   <PeriodicPulseConfigManger/>
   <PayloadConfigManager Active="e9221440-48d7-4bc9-b6bc-2baf2643507d">
-    <PayloadConfig name="페이로드" uuid="e9221440-48d7-4bc9-b6bc-2baf2643507d" Mass="0.0" InertiaBox="false" CoG="0.0, 0.0, 0.0" InertiaMatrix="0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0"/>
+    <PayloadConfig name="페이로드" uuid="e9221440-48d7-4bc9-b6bc-2baf2643507d" Mass="6.2" InertiaBox="false" CoG="0.0, -140.0, 265.0" InertiaMatrix="0.03221, 0.0, 0.0, 0.0, 0.03221, 0.0, 0.0, 0.0, 0.03221"/>
   </PayloadConfigManager>
   <ModbusManager/>
   <IOConfig>
@@ -63,6 +63,66 @@
     </CameraFrame>
     <RobotBaseFrame name="Ctrl_base_frame" isValid="true" isVariable="false" uuid="9f2b2bac-968d-4294-96a9-f4b99b83e4d7"/>
     <ToolFrame name="Ctrl_tool_frame" isValid="true" isVariable="false" uuid="c43fffc4-a4e4-4c0e-9597-e73d1492e338"/>
+    <Frame name="Back_Frame" isValid="true" isVariable="true" uuid="79a56afe-c163-41a6-bc10-7de964cad6f0">
+      <PlaneOriginPoint name="Point" isValid="true" isVariable="false" uuid="c32b7dfe-980f-40a3-a42e-a01efae74960">
+        <ToolPose value="-415.1799587911917, 120.33989000506423, 154.1131045252614, 1.5500188657466498, -0.003056736554348298, -1.5709602503099047"/>
+        <JointsPose value="-2.9489979145661316, -1.6480064116007513, -2.663998088595456, -1.9500112281843993, -1.3780162864692933, -9.990281918903184E-4"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_1" isValid="true" isVariable="false" uuid="94937cb8-0f4b-422b-87f1-1655088e3dbd">
+        <ToolPose value="-415.1801693742603, 120.33984893886048, 122.88424699097256, 1.5500138722040364, -0.0030577111996895243, -1.5709602350435508"/>
+        <JointsPose value="-2.9489979145661316, -1.753726846198569, -2.677367527028863, -1.830916267406296, -1.3780162864692933, -9.990281918903184E-4"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_2" isValid="true" isVariable="false" uuid="ade09c18-917f-43e0-b983-c3eaf8bf2fda">
+        <ToolPose value="-415.1790512129828, 67.15050520167381, 122.88400902626425, 1.550015824833965, -0.0030550395669536982, -1.5709594355933378"/>
+        <JointsPose value="-2.755555753281688, -1.7343172703744791, -2.7100022991994184, -1.8164330587000808, -1.1846206289764933, -0.00539475223620772"/>
+      </PlaneYAxisPoint>
+      <Transform value="-415.1799587911917, 120.33989000506423, 154.1131045252614, 0.1925737166401551, 1.5707894565498022, -2.9489979146350316"/>
+    </Frame>
+    <Frame name="Left_Frame" isValid="true" isVariable="true" uuid="d9bea946-bedd-4a2d-b184-1a87e6abdd89">
+      <PlaneOriginPoint name="Point_3" isValid="true" isVariable="false" uuid="fee37382-e1c1-49af-a9e6-2171e2ed21ba">
+        <ToolPose value="-528.5579059961416, -745.1549255851398, 238.0885373861323, 1.5501303166802682, -0.003022633692161211, -0.0475987001363855"/>
+        <JointsPose value="-2.046128094050336, -2.1568654489396972, -1.626969604528247, -2.4766394892727006, -1.9983695924140723, 0.012441951103325914"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_4" isValid="true" isVariable="false" uuid="acc32263-f4cb-4825-8d27-d2a9be24df95">
+        <ToolPose value="-528.5581396379939, -745.1553795303925, 284.52919847339473, 1.5501298293744874, -0.003022411540155638, -0.047598698663495025"/>
+        <JointsPose value="-2.046128094050336, -2.113610853118061, -1.6017227317482363, -2.545140422322045, -1.9983695924140723, 0.012441951103325914"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_5" isValid="true" isVariable="false" uuid="79dc9e97-0694-4069-ac0d-b681c96adbdc">
+        <ToolPose value="-487.7030188124998, -745.1508439313825, 284.5249200285285, 1.5501334339026889, -0.0030192277239371617, -0.04760746374751873"/>
+        <JointsPose value="-1.9995108545768714, -2.0782399888608305, -1.6598703230466012, -2.5228161923475874, -1.951755476995709, 0.011297118796943494"/>
+      </PlaneYAxisPoint>
+      <Transform value="-528.5579059961416, -745.1549255851398, 238.0885373861323, 0.4754427831625257, -1.5707853333329769, -2.04612809434722"/>
+    </Frame>
+    <Frame name="Right_Frame" isValid="true" isVariable="true" uuid="fc0227de-601b-4d72-8ac4-6a8bb9c5e16f">
+      <PlaneOriginPoint name="Point_6" isValid="true" isVariable="false" uuid="d67808ee-17d5-459d-9226-5aab6b7e8fca">
+        <ToolPose value="-617.922182098107, 452.4279230038907, 284.63800825265355, 1.5501495795950107, -0.003018306152141792, -3.1144553653073506"/>
+        <JointsPose value="-3.3926685437378716, -1.942242238700911, -1.873190846937695, -2.3926887202395823, -0.278896270056342, -0.06915435148836444"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_7" isValid="true" isVariable="false" uuid="7ef79836-8714-45f9-8628-96a2304fde53">
+        <ToolPose value="-617.9232128554181, 452.42818738105456, 336.0302849521335, 1.5501480719873764, -0.0030235844827732413, -3.1144553607529573"/>
+        <JointsPose value="-3.3926685437378716, -1.8908650103583713, -1.8367021065066669, -2.480549199602044, -0.278896270056342, -0.06915435148836444"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_8" isValid="true" isVariable="false" uuid="f933e58a-dd22-46ae-9899-61f1f77ed7cf">
+        <ToolPose value="-694.6925335559708, 452.4265624142797, 336.03012840766684, 1.5501492021898533, -0.0030176957949464233, -3.1144577225248824"/>
+        <JointsPose value="-3.367308981827438, -1.988183343391836, -1.6951104679125404, -2.517513242701986, -0.25361275657293403, -0.07673616544195365"/>
+      </PlaneYAxisPoint>
+      <Transform value="-617.922182098107, 452.4279230038907, 284.63800825265355, -1.3196992697780958, -1.5707756209183785, 2.8905167634911715"/>
+    </Frame>
+    <Frame name="Bottom_Frame" isValid="true" isVariable="true" uuid="6ae9a4c1-b824-460d-827d-0fda90cff8ed">
+      <PlaneOriginPoint name="Point_9" isValid="true" isVariable="false" uuid="4c5f573c-1444-431f-9fb6-168030bc5492">
+        <ToolPose value="-801.4103313374952, -5.4359310745120615, -675.9750072365039, 1.5503266799961828, -0.00295536701944013, -1.6991736256221366"/>
+        <JointsPose value="-2.8547041577932255, -3.435283065503808, -1.1435783106649415, -1.6819530637668667, -1.1555624089734566, -0.006069771284782259"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_10" isValid="true" isVariable="false" uuid="80fdf25c-11d5-4cab-bf63-52c044e01277">
+        <ToolPose value="-861.9835941112052, -5.435439184688338, -675.9736416740697, 1.55032348634852, -0.0029585400717828557, -1.6991751468041842"/>
+        <JointsPose value="-2.878283231442973, -3.4574557788058744, -1.0030820104185283, -1.800497209001333, -1.1791340741496792, -0.00549735513159105"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_11" isValid="true" isVariable="false" uuid="61020380-b9ce-4233-8006-7e3e1eb1faa9">
+        <ToolPose value="-861.9612975211395, -123.33072982756492, -675.9964965973426, 1.5503470166248696, -0.002945551052138681, -1.699170576960215"/>
+        <JointsPose value="-2.726937221719415, -3.4638294760226103, -0.9720609465956332, -1.8234100555861472, -1.027832604525988, -0.009396265156157591"/>
+      </PlaneYAxisPoint>
+      <Transform value="-801.4103313374952, -5.4359310745120615, -675.9750072365039, -1.9385336475330082E-4, -2.2543980155757563E-5, 3.1415845330131362"/>
+    </Frame>
   </FramesManager>
   <ConveyorConfig>
     <Conveyor>
@@ -99,52 +159,6 @@
     </Conveyor>
   </ConveyorConfig>
   <SafetyConfigurationSettings>
-[Safety Tool 0]
-name = \ud234
-sourceToolId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
-radius = 0.0
-toolPosition = [0.0,0.0,0.0]
-
-[SafetyHome]
-sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
-homePosition = [NaN,NaN,NaN,NaN,NaN,NaN]
-
-[MiscConfiguration]
-teachPendant = 1
-
-[NormalModeSafetyLimits]
-maxTcpSpeed = 0.25
-maxForce = 100.0
-maxElbowSpeed = 0.25
-maxElbowForce = 100.0
-maxStoppingDistance = 0.2
-maxStoppingTime = 0.2
-maxPower = 80.0
-maxMomentum = 5.0
-maxJointSpeed = [2.6179938779739,2.6179938779739,2.8545508489005673,3.926990747000567,3.926990747000567,3.926990747000567]
-minJointPosition = [6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.230825429619756]
-maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987755983018]
-minJointRevolutions = [-2,-2,-2,-2,-2,-2]
-maxJointRevolutions = [1,1,1,1,1,1]
-
-[ReducedModeSafetyLimits]
-maxTcpSpeed = 0.25
-maxForce = 100.0
-maxElbowSpeed = 0.25
-maxElbowForce = 100.0
-maxStoppingDistance = 0.2
-maxStoppingTime = 0.2
-maxPower = 80.0
-maxMomentum = 5.0
-maxJointSpeed = [2.268928027575034,2.268928027575034,2.5054849985017014,3.577924896601701,3.577924896601701,3.577924896601701]
-minJointPosition = [6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.230825429619756]
-maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987755983018]
-minJointRevolutions = [-2,-2,-2,-2,-2,-2]
-maxJointRevolutions = [1,1,1,1,1,1]
-
-[ThreePositionEnabling]
-allowManualHighSpeed = 1
-
 [SafetyIOConfigurationInputs]
 emergencyStopInputA = 255
 emergencyStopInputB = 255
@@ -179,6 +193,9 @@ configOut2and3_OSSD = 0
 configOut4and5_OSSD = 0
 configOut6and7_OSSD = 0
 
+[MiscConfiguration]
+teachPendant = 1
+
 [ToolOrientation]
 sourceFrameId = a18fa869-44e6-4446-904b-9265d7edf270
 planeNormal = [0.0,0.0,0.0]
@@ -187,6 +204,89 @@ sourceTcpId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
 inclination = 0.0
 azimuth = 0.0
 mode = DISABLED
+
+[ThreePositionEnabling]
+allowManualHighSpeed = 1
+
+[Safety Tool 0]
+name = \ud234
+sourceToolId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
+radius = 0.0
+toolPosition = [0.0,0.0,0.0]
+
+[SafetyHome]
+sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
+homePosition = [NaN,NaN,NaN,NaN,NaN,NaN]
+
+[NormalModeSafetyLimits]
+maxTcpSpeed = 0.25
+maxForce = 100.0
+maxElbowSpeed = 0.25
+maxElbowForce = 100.0
+maxStoppingDistance = 0.2
+maxStoppingTime = 0.2
+maxPower = 80.0
+maxMomentum = 5.0
+maxJointSpeed = [2.6179938779739,2.6179938779739,2.8545508489005673,3.926990747000567,3.926990747000567,3.926990747000567]
+minJointPosition = [6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.230825429619756]
+maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987755983018]
+minJointRevolutions = [-2,-2,-2,-2,-2,-2]
+maxJointRevolutions = [1,1,1,1,1,1]
+
+[ReducedModeSafetyLimits]
+maxTcpSpeed = 0.25
+maxForce = 100.0
+maxElbowSpeed = 0.25
+maxElbowForce = 100.0
+maxStoppingDistance = 0.2
+maxStoppingTime = 0.2
+maxPower = 80.0
+maxMomentum = 5.0
+maxJointSpeed = [2.268928027575034,2.268928027575034,2.5054849985017014,3.577924896601701,3.577924896601701,3.577924896601701]
+minJointPosition = [6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.230825429619756]
+maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987755983018]
+minJointRevolutions = [-2,-2,-2,-2,-2,-2]
+maxJointRevolutions = [1,1,1,1,1,1]
+
+[Safety Plane 0]
+name = Back_Plane
+sourceFeatureId = 79a56afe-c163-41a6-bc10-7de964cad6f0
+displacement = -600.0
+mode = BOTH
+planeNormal = [-0.9999999997562955,-2.102231815843344E-5,6.743248230689504E-6]
+distanceToOrigin = -184.82153191052504
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 1]
+name = Left_Plane
+sourceFeatureId = d9bea946-bedd-4a2d-b184-1a87e6abdd89
+displacement = -150.0
+mode = BOTH
+planeNormal = [-1.1101563456106245E-4,0.9999999937899973,9.774178517052423E-6]
+distanceToOrigin = -895.0939156465221
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 2]
+name = Right_Plane
+sourceFeatureId = fc0227de-601b-4d72-8ac4-6a8bb9c5e16f
+displacement = -320.0
+mode = BOTH
+planeNormal = [2.1166866584376717E-5,-0.9999999997627478,5.144722099670317E-6]
+distanceToOrigin = -772.4395379894878
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 3]
+name = Bottom_Plane
+sourceFeatureId = 6ae9a4c1-b824-460d-827d-0fda90cff8ed
+displacement = 0.0
+mode = BOTH
+planeNormal = [2.2542405527440725E-5,-1.938535466023252E-4,0.9999999809563211]
+distanceToOrigin = -675.9920063056178
+elbowRestricted = true
+safetyIOMode = 0
 
 [Checksum]
 robotType = 6212

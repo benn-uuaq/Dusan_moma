@@ -244,7 +244,7 @@ class OrbitView(QWidget):
         else:
             target_text = (
                 "검사 대상\n"
-                + (f"바깥 Ø {self._target_diameter_m:.2f} m\n" if self._target_diameter_m > 0
+                + (f"Ø {self._target_diameter_m:.2f} m\n" if self._target_diameter_m > 0
                    else "지름 0 (평면)\n") +
                 f"H {self._target_height_m:.2f} m\n"
                 f"{self._current_row} / {self._total_rows} 층"
