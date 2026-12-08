@@ -19,6 +19,9 @@ def window(qtbot):
     w.commands = []
     w.ros_status.send_value = lambda name, value: True
     w.ros_status.call_command = lambda name: w.commands.append(name) or True
+    # 리프트 목표 = 구역 아래 끝인 v6 으로 본다(v7 은 스캔 시작 높이로 셈한다 — test_scan_start_height).
+    qtbot.waitUntil(lambda: not w._initial_scopes, timeout=5000)
+    w._task_version = "dusan_v6"
     yield w
     w.close()
 

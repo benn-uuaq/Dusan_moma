@@ -50,6 +50,9 @@ class MainScreen(QWidget):
     # 너비 · 높이 · 스캐너 높이 · 겹침 · 왼쪽 끝 상승 · 오른쪽 끝 상승 [mm].
     # 상승 두 값이 모두 0 이면 「자동」(스캐너 높이로 고르게 나눔)이다(2026-11-12).
     work_area_changed = pyqtSignal(float, float, float, float, float, float)
+    # 스캔 시작 높이 [mm] — 바닥에서 첫 줄 탐촉자 중심까지(= ERUT 구역 y 0, 2026-12-08). 작업 영역
+    # 대화상자에서 바꿨을 때만 나간다.
+    scan_start_changed = pyqtSignal(float)
     # 세로 속도 바에서 로봇 동작 속도 비율(2~100 %)을 바꿨다.
     speed_changed = pyqtSignal(int)
 
@@ -319,6 +322,12 @@ class MainScreen(QWidget):
             return field
 
         pitch_left, pitch_right = getattr(self, "_side_pitch", None) or (0.0, 0.0)
+        start_before = self.scan_start_mm()
+        # 스캔 시작 높이(2026-12-08) — 가장 먼저 묻는다. 0 도 받는다(바닥).
+        start_input = mm_field(start_before, "스캔 시작 높이 입력 (바닥 → 첫 줄 탐촉자 중심)", minimum=0)
+        start_note = QLabel("")
+        start_note.setObjectName("Muted")
+        start_note.setWordWrap(True)
         width_input = mm_field(width_mm, "작업 영역 너비 입력")
         height_input = mm_field(height_mm, "작업 영역 높이 입력")
         scan_h_input = mm_field(scan_h_mm, "스캐너 세로 유효높이 입력")
@@ -327,6 +336,8 @@ class MainScreen(QWidget):
         # 성립하지 않아 1 이 하한이다.
         overlap_input = mm_field(overlap_mm, "세로 최소 겹침 입력", minimum=0)
 
+        form.addRow("스캔 시작 높이 (바닥)", start_input)
+        form.addRow("", start_note)
         form.addRow("너비", width_input)
         form.addRow("높이", height_input)
         form.addRow("스캐너 높이", scan_h_input)
@@ -342,6 +353,15 @@ class MainScreen(QWidget):
         form.addRow("오른쪽 끝 상승", right_input)
         layout.addLayout(form)
 
+        def show_start_note() -> None:
+            # 리프트 · 플랜지 Z · 홀더 맨 아래를 바로 보인다 — 계산은 app 이 준다(start_height_preview).
+            start_note.setText(self.start_height_preview(
+                float(start_input.value()), float(height_input.value())))
+
+        start_input.valueChanged.connect(lambda _v: show_start_note())
+        height_input.valueChanged.connect(lambda _v: show_start_note())
+        show_start_note()
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -352,9 +372,24 @@ class MainScreen(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             values = (width_input.value(), height_input.value(),
                       scan_h_input.value(), overlap_input.value())
+            if float(start_input.value()) != start_before:
+                self.set_scan_start(float(start_input.value()))
+                self.scan_start_changed.emit(float(start_input.value()))
             self.set_work_area(*values)
             self.work_area_changed.emit(*(float(v) for v in values),
                                         float(left_input.value()), float(right_input.value()))
+
+    #: 작업 영역 대화상자에 보일 시작 높이 계산 (시작 높이, 구역 세로) → 문구. app 이 바꿔 단다.
+    start_height_preview = staticmethod(lambda _start_mm, _span_mm: "")
+
+    def scan_start_mm(self) -> float:
+        """스캔 시작 높이 [mm] — 바닥 기준."""
+        return float(getattr(self, "_scan_start_mm", 0.0))
+
+    def set_scan_start(self, mm: float) -> None:
+        """스캔 시작 높이를 받아 두고 작업 영역 제목에 보인다."""
+        self._scan_start_mm = float(mm)
+        self.rect_view.set_start_height(self._scan_start_mm)
 
     def set_work_area(
         self, width_mm: float, height_mm: float, scan_h_mm: float, overlap_mm: float,

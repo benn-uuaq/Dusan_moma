@@ -479,9 +479,9 @@ def test_every_settings_screen_scrolls_both_ways_instead_of_cutting(qtbot) -> No
         assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded, key
         assert scroll.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded, key
         assert screen.minimumSizeHint().width() < 200, f"{key}: 화면이 창 최소 폭을 밀어 올리지 않는다"
-    # 내용보다 작게 줄이면 막대가 생긴다 — Cobot 조그(내용 최소 폭이 가장 넓다).
-    jog = window.screens["cobot_jog"]
-    window.navigate("cobot_jog")
+    # 내용보다 작게 줄이면 막대가 생긴다 — 연결 설정(구역이 가장 많다).
+    jog = window.screens["connection"]
+    window.navigate("connection")
     need = jog.page.minimumSizeHint()
     jog.page_scroll.resize(need.width() // 2, need.height() // 2)
     qtbot.wait(20)

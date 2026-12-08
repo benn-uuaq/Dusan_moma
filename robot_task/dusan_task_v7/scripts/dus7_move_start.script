@@ -1,0 +1,48 @@
+# =============================================================================
+#  dus7_move_start.script — dusan_v7
+#  각 프로브 동작 사이의 대기 자세로 이동한다 (Home_joint 이 아니라 start_pose)
+#
+#  펜던트에서 "2 move_home" 다음 자리(각 프로브 동작 앞)에 스크립트 노드를
+#  파일(File) 모드로 넣고 지정한다. 펜던트의 Move/Waypoint 노드를 쓰지 않고
+#  스크립트로 두는 이유는, 티칭 값이 태스크 XML 안에 숨지 않고 설정 변수
+#  (start_pose, a_l, v_l, r_l)로 한곳에 모이기 때문이다.
+#
+#  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
+#  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
+#  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  start_pose 는 **툴 플랜지 TCP [0, 0, 0, 0, 0, 0] 기준**이다 — 장착 홀더(5축 · 8축)와
+#  무관하다(2026-11-09). 그리퍼 접촉 위치에서 probe_dist 만큼 물러난 자리(dus7_init).
+#
+#  move_home 과 같은 이유로 두 단계로 나눈다: 먼저 현재 위치에서 Z 만
+#  start_pose 높이까지 올린 뒤(자세는 그대로 두고 벽/바닥을 스치지
+#  않게), 그다음 start_pose 자세로 재배치한다. 좌우 이동은 movel(직선)로
+#  가도록 한다.
+#
+#  이 판은 **블렌드 없이** 정확히 start_pose 에 선다. 홈에서 처음 들어올
+#  때와 probe_c 로 넘어갈 때처럼, 다음 동작이 접촉 탐색이라 시작점이
+#  흔들리면 안 되는 자리에 쓴다. 블렌드가 필요한 자리는
+#  dus7_move_start_waypoint.script 를 쓴다.
+def ms_flange_movel(target, blend):
+  # 접근 시작 자세(start_pose — v7 은 티칭값 + RCS 높이)로는 **툴 플랜지 TCP** 로 간다
+  # (2026-11-09) — 홈 · 스캔 대기 위치 · 그리퍼 접촉 위치는 홀더 오프셋과 무관하다. 홀더
+  # 끝점 TCP 는 3점 측정 · 스캔 동작(dus7_probe_* · dus7_goto_zero)에서만 쓴다.
+  set_tcp([0, 0, 0, 0, 0, 0])
+  movel(target, a = a_move, v = v_move, r = blend)
+end
+
+
+# 현재 높이도 플랜지로 본다 — 앞 동작이 끝점 TCP 를 남겼어도 높이가 어긋나지 않게.
+set_tcp([0, 0, 0, 0, 0, 0])
+# v7(2026-12-08): 접근 시작 높이는 구역마다 RCS 가 바닥 기준으로 정해 대기 위치보다 한참 낮을 수도,
+# 높을 수도 있다. 그래서 **지금 X · Y(벽에서 떨어진 대기 쪽)에서 높이부터 맞추고**, 그 높이에서 접근
+# 시작 자세로 간다 — 벽 쪽으로 다가가는 동작이 늘 시작 높이에서 일어나 모재 아래 끝 · 받침대 위로
+# 비스듬히 내려앉지 않는다. (v6 은 올라갈 때만 먼저 올렸다.)
+if (get_actual_tcp_pose()[2] < start_pose[2] - 0.001 or get_actual_tcp_pose()[2] > start_pose[2] + 0.001):
+  z_fix = get_actual_tcp_pose()
+  z_fix[2] = start_pose[2]
+  movel(z_fix, a = a_move, v = v_move)
+end
+ms_flange_movel(start_pose, 0)
+# 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
+set_tcp([0, 0, 0, 0, 0, 0])

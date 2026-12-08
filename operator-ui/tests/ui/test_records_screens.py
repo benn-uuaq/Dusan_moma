@@ -25,7 +25,7 @@ def window(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(w)
     # 로봇 명령은 가로챈다(로봇 없이 알람이 쌓이지 않게).
     w.ros_status.call_command = lambda name: True
-    w.ros_status.set_task_paths = lambda scan, mark: True
+    w.ros_status.set_task_paths = lambda scan, mark, *_park: True
     yield w
     w.close()
 
@@ -292,20 +292,19 @@ def test_manual_status_panel(window) -> None:
     assert screen.status_blocks["error"].value_label.text() == "정상"
 
 
-def test_mode_slot_carries_connection_system_vehicle_and_robot_poses(window) -> None:
-    """2026-11-24 — 운전 모드에 연결 · 시스템 · 차량 설정과 로봇 기준 위치도 같이 넣는다."""
+def test_mode_slot_carries_connection_system_vehicle_and_scan_start(window) -> None:
+    """운전 모드에 연결 · 시스템 · 차량 설정(2026-11-24)과 스캔 시작 높이(2026-12-08)를 넣는다 — 로봇 기준
+    위치는 더 넣지 않는다(펜던트 값을 쓰고 높이는 시작 높이로 셈한다)."""
     from smr_operator_ui.screens.records_screens import describe_mode
-    from smr_operator_ui.services.reference_poses import load_reference_poses
 
     screen = _modes(window, "현장 A")
-    conn, system, vehicle = (window.screens[k] for k in ("connection", "system", "vehicle"))
+    conn, system, vehicle, setup = (window.screens[k] for k in ("connection", "system", "vehicle", "scan_setup"))
     conn.field("협동로봇 IP").setText("192.168.11.30")
     conn.field("PLC 포트").setValue(8501)
     conn.field("ERUT 비밀번호").setText("secret-pw")
     system.field("장비 이름").setText("SMR-A")
     vehicle.field(vehicle.SPEED_FIELD).setValue(300)
-    standby = {"values": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0], "saved_at": "2026-11-20T10:00:00"}
-    window._reference_poses = {"standby_joint": dict(standby)}
+    setup.set_start_height(1450)
     sent: list[tuple] = []
     window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
 
@@ -314,35 +313,43 @@ def test_mode_slot_carries_connection_system_vehicle_and_robot_poses(window) -> 
     assert snap["connection"]["협동로봇 IP"] == "192.168.11.30" and snap["connection"]["PLC 포트"] == 8501
     assert snap["system"]["장비 이름"] == "SMR-A"
     assert snap["vehicle"]["차량 주행 속도"] == 300
-    assert snap["reference_poses"] == {"standby_joint": standby}
+    assert snap["scan_setup"][setup.START_FIELD] == 1450
+    assert "reference_poses" not in snap
+    assert "스캔 시작 높이 1,450 mm" in screen.status_label.text()
     text = describe_mode(snap)
     assert "연결: 로봇 192.168.11.30" in text and "PLC 192.168.11.10:8501" in text
-    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text and "로봇 기준 위치: 스캔 대기" in text
+    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text and "스캔 시작 높이: 1,450 mm" in text
     assert "secret-pw" not in text, "비밀번호는 보이지 않는다"
 
-    # 바꿔 놓고 불러오면 슬롯 값으로 돌아온다 — 기준 위치는 파일 · 로봇에도.
+    # 바꿔 놓고 불러오면 슬롯 값으로 돌아온다 — 메인 화면 제목 줄도.
     conn.field("협동로봇 IP").setText("10.0.0.9")
     system.field("장비 이름").setText("다른 장비")
     vehicle.field(vehicle.SPEED_FIELD).setValue(700)
-    window._reference_poses = {"standby_joint": {"values": [1.0] * 6, "saved_at": "x"}}
+    setup.set_start_height(600)
     screen._load_clicked()
     assert conn.robot_ip() == "192.168.11.30" and system.values()["장비 이름"] == "SMR-A"
     assert vehicle.speed_mm_s() == 300 and window._vehicle_amr.speed_mps == 0.3, "저장 버튼과 같이 적용"
-    assert window._reference_poses["standby_joint"] == standby
-    assert ("standby_joint", standby["values"]) in sent
-    assert load_reference_poses()["standby_joint"] == standby, "저장 시각 그대로 파일에"
-    assert "기준 위치 1개" in screen.status_label.text()
+    assert setup.start_height_mm() == 1450 and window.main_screen.scan_start_mm() == 1450
+    assert sent == [], "기준 위치는 로봇에 보내지 않는다"
 
 
-def test_mode_slot_with_poses_waits_for_the_robot_task_to_stop(window) -> None:
-    screen = _modes(window)
-    window._reference_poses = {"standby_joint": {"values": [0.0] * 6, "saved_at": "s"}}
+def test_old_mode_slot_with_reference_poses_is_loaded_without_them(window) -> None:
+    """2026-12-08 전 슬롯(기준 위치는 있고 시작 높이는 없다)도 불러온다 — 위치는 보내지 않고 알린다."""
+    screen = _modes(window, "옛 모재")
     screen._save_clicked()
-    window._robot_task_running = lambda: True
-    window.screens["cobot"].field("작업 속도").setValue(66)
+    snap = window._mode_slots["1"]
+    snap.pop("scan_setup")
+    snap["reference_poses"] = {"start_pose": {"values": [-900.5, -23.7, -343.6, 86.3, -0.3, -89.8],
+                                              "saved_at": "s"}}
+    window.screens["scan_setup"].set_start_height(777)
+    sent: list[tuple] = []
+    window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
     screen._load_clicked()
-    assert window.screens["cobot"].field("작업 속도").value() == 66
-    assert "로봇 태스크가 도는 중" in screen.status_label.text()
+    text = screen.status_label.text()
+    assert sent == []
+    assert "예전 슬롯의 로봇 기준 위치는 쓰지 않습니다" in text and "지금 값을 그대로" in text
+    assert window.screens["scan_setup"].start_height_mm() == 777
+    assert screen.status_label.objectName() == "StatusWarn"
 
 
 def test_manual_lift_has_stop_and_the_amr_jog_has_none(window) -> None:
@@ -377,82 +384,6 @@ def test_outrigger_hold_lamp_follows_the_vehicle_status(window) -> None:
     assert screen.hold_lamp.property("lamp") == "unknown"
 
 
-# ---- 운전 모드 — 모재마다 다른 기준 위치 2개 (2026-11-25 검토, 2026-12-03 부터 홈 · 조립 위치는 슬롯에 없다) ----
-POSES_A = {"standby_joint": [10.0, -80.0, 80.0, 0.0, 90.0, 0.0],
-           "start_pose": [-900.5, -23.7, -343.6, 86.3, -0.3, -89.8]}
-
-
-def test_mode_slot_restores_both_reference_poses(window) -> None:
-    """받침대 높이가 다른 모재마다 슬롯에 저장 — 스캔 대기 · 그리퍼 접촉 2개가 파일 · 화면 · 로봇에 돌아온다."""
-    from smr_operator_ui.services.reference_poses import load_reference_poses
-
-    screen = _modes(window, "모재 A (받침대 높음)")
-    window._reference_poses = {k: {"values": list(v), "saved_at": "2026-11-20T10:00:00"} for k, v in POSES_A.items()}
-    sent: list[tuple] = []
-    window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
-    screen._save_clicked()
-    assert set(window._mode_slots["1"]["reference_poses"]) == set(POSES_A)
-
-    window._reference_poses = {k: {"values": [1.0] * 6, "saved_at": "다른 모재"} for k in POSES_A}
-    screen._load_clicked()
-    assert {k: v["values"] for k, v in window._reference_poses.items()} == POSES_A
-    assert sorted(t for t, _ in sent) == sorted(POSES_A), "2개 모두 로봇으로 보낸다"
-    saved = load_reference_poses()
-    assert {k: saved[k]["values"] for k in POSES_A} == POSES_A, "기준 위치 파일에도"
-    assert window.screens["vehicle"].contact_height_mm() == -343.6, "그리퍼 접촉 높이도 그 모재 값으로"
-    vehicle = window.screens["vehicle"]
-    box = vehicle.field(vehicle.CONTACT_FIELD)
-    assert box.value() == -344 and not box.isEnabled(), "차량 설정 칸에 그 값이 들어가고 잠긴다"
-    for command, (target, _labels) in window.POSE_TARGETS.items():
-        assert window.cobot_jog_screen.saved_labels[command].text(), f"{target} 카드에 값이 보인다"
-
-
-def test_old_mode_slot_with_home_and_assembly_restores_the_rest(window) -> None:
-    """홈 · 조립 위치가 있던 때 저장한 슬롯(2026-12-03 전)도 불러온다 — 그 둘만 빼고."""
-    screen = _modes(window, "옛 모재")
-    window._reference_poses = {k: {"values": list(v), "saved_at": "s"} for k, v in POSES_A.items()}
-    screen._save_clicked()
-    window._mode_slots["1"]["reference_poses"]["assembly_joint"] = {
-        "values": [20.0, -70.0, 70.0, 0.0, 90.0, 0.0], "saved_at": "s"}
-    window._mode_slots["1"]["reference_poses"]["home_joint"] = {
-        "values": [0.0, -90.0, 90.0, 0.0, 90.0, 0.0], "saved_at": "s"}
-    sent: list[tuple] = []
-    window.ros_status.send_pose = lambda target, values: sent.append((target, list(values))) or True
-    screen._load_clicked()
-    assert sorted(t for t, _ in sent) == sorted(POSES_A)
-    assert "assembly_joint" not in window._reference_poses and "home_joint" not in window._reference_poses
-    assert "기준 위치 2개" in screen.status_label.text()
-
-
-def test_mode_slot_warns_about_reference_poses_it_does_not_have(window) -> None:
-    """빠진 위치는 불러와도 앞 모재의 값이 남는다 — 저장할 때 · 불러올 때 알린다(2026-11-25)."""
-    from smr_operator_ui.screens.records_screens import describe_mode
-
-    screen = _modes(window, "모재 B")
-    window.ros_status.send_pose = lambda target, values: True
-    without_contact = {k: v for k, v in POSES_A.items() if k != "start_pose"}
-    window._reference_poses = {k: {"values": list(v), "saved_at": "s"} for k, v in without_contact.items()}
-    screen._save_clicked()
-    text = screen.status_label.text()
-    assert "저장 안 된 기준 위치: 그리퍼 접촉" in text and screen.status_label.objectName() == "StatusWarn"
-    assert "없음(불러와도 지금 값 유지): 그리퍼 접촉" in describe_mode(window._mode_slots["1"])
-
-    window._reference_poses["start_pose"] = {"values": list(POSES_A["start_pose"]), "saved_at": "모재 A"}
-    screen._load_clicked()
-    assert "슬롯에 없어 지금 값을 그대로 둔 위치: 그리퍼 접촉" in screen.status_label.text()
-    assert window._reference_poses["start_pose"]["saved_at"] == "모재 A", "지우지 않는다(티칭값 보호)"
-
-
-def test_mode_slot_summary_shows_the_gripper_contact_height(window) -> None:
-    from smr_operator_ui.screens.records_screens import describe_mode
-
-    screen = _modes(window, "모재 A")
-    window._reference_poses = {k: {"values": list(v), "saved_at": "s"} for k, v in POSES_A.items()}
-    screen._save_clicked()
-    assert "기준 위치 2개 포함" in screen.status_label.text()
-    assert "그리퍼 접촉(z -343.6 mm)" in describe_mode(window._mode_slots["1"])
-
-
 # ---- 지금 운전 모드 표시 · 켤 때 다시 불러오기 (2026-11-25) ---------------------------------
 def test_main_screen_shows_the_current_mode(window) -> None:
     screen = _modes(window, "모재 A")
@@ -469,7 +400,7 @@ def test_main_screen_shows_the_current_mode(window) -> None:
 
 
 def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monkeypatch) -> None:
-    """껐다 켜면 마지막 운전 모드를 다시 불러온다 — 그 슬롯의 값(작업 속도 · 기준 위치)이 돌아온다."""
+    """껐다 켜면 마지막 운전 모드를 다시 불러온다 — 그 슬롯의 값(작업 속도 · 스캔 시작 높이)이 돌아온다."""
     import json
 
     settings = tmp_path / "settings.json"
@@ -480,7 +411,7 @@ def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monk
     qtbot.addWidget(first)
     first.ros_status.send_pose = lambda target, values: True
     first.screens["cobot"].field("작업 속도").setValue(73)
-    first._reference_poses = {"start_pose": {"values": list(POSES_A["start_pose"]), "saved_at": "s"}}
+    first.screens["scan_setup"].set_start_height(1234)
     modes = _modes(first, "모재 A")
     modes._save_clicked()
 
@@ -497,6 +428,7 @@ def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monk
     # 껐다 켠 사이 다른 값으로 바뀌어 있었다(파일에 남은 개별 설정).
     data = stored()
     data.setdefault("cobot", {})["작업 속도"] = 40
+    data.setdefault("scan_setup", {})["스캔 시작 높이"] = 500
     settings.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "robot_config").mkdir(exist_ok=True)
 
@@ -505,5 +437,6 @@ def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monk
     second.ros_status.send_pose = lambda target, values: True
     qtbot.waitUntil(lambda: second.main_screen.mode_label.text() == "슬롯 1 · 모재 A", timeout=5000)
     assert second.screens["cobot"].field("작업 속도").value() == 73, "슬롯 값이 돌아온다"
-    assert second._reference_poses["start_pose"]["values"] == POSES_A["start_pose"]
+    assert second.screens["scan_setup"].start_height_mm() == 1234
+    assert second.main_screen.scan_start_mm() == 1234
     second.close()

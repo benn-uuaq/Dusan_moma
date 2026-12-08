@@ -13,12 +13,13 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QListWidget, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
 from smr_operator_ui.components import MetricRow
 from smr_operator_ui.folder_picker import FolderPathEdit
+from smr_operator_ui.services.scan_height import DEFAULT_BASE_HEIGHT_MM, DEFAULT_HOLDER_DROP_MM
 from smr_operator_ui.keypad import (
     TouchComboBox, TouchDoubleSpinBox, TouchLineEdit, TouchSpinBox,
 )
@@ -651,206 +652,6 @@ class CobotManualScreen(BaseScreen):
         self.alarm_added.emit(text, code)
 
 
-class CobotJogScreen(BaseScreen):
-    """관절과 TCP를 조그로 움직이고 기준 위치를 저장하는 화면.
-
-    조그는 누르는 동안 움직이는 동작이므로 누름과 뗌을 각각 알린다.
-    화면은 장비를 직접 호출하지 않고 시그널로 요청만 전달한다.
-    """
-
-    # (종류, 축 번호, 방향) — 종류는 joint 또는 tcp, 방향은 +1 / -1.
-    jog_pressed = pyqtSignal(str, int, int)
-    jog_released = pyqtSignal(str, int)
-    command_requested = pyqtSignal(str)
-    # 위치 카드의 「이동」 · 「삭제」(2026-11-12). 값은 그 카드의 저장 명령(save_*_pose).
-    move_requested = pyqtSignal(str)
-    delete_requested = pyqtSignal(str)
-
-    # 관절 이름은 Modbus 레지스터 73~78의 순서를 그대로 따른다.
-    _JOINTS = (("베이스", "mrad"), ("어깨", "mrad"), ("엘보", "mrad"),
-               ("손목 1", "mrad"), ("손목 2", "mrad"), ("손목 3", "mrad"))
-    _TCP_AXES = (("X", "mm"), ("Y", "mm"), ("Z", "mm"),
-                 ("RX", "mrad"), ("RY", "mrad"), ("RZ", "mrad"))
-    # 작업(모재 · 받침대 높이)마다 달라지는 두 위치만 둔다(2026-12-03) — 운전 모드 슬롯도 이 둘만
-    # 바꾼다. 홈(접힌 자세)은 작업과 무관해 로봇 변수 Home_joint 를 쓴다(로봇 화면에서 티칭).
-    # 로봇은 홈과 작업 자리 사이를 언제나 스캔 대기 위치를 거쳐 오간다.
-    _SAVE = (("스캔 대기 위치 저장", "save_standby_pose"),
-             # 그리퍼를 벽 중앙에 붙인 자리 → 레지스터 316~321 → 태스크 gripper_target_pose.
-             # 로봇은 여기서 probe_dist 만큼 물러난 자리(태스크 start_pose)에 먼저 선다.
-             ("그리퍼 접촉 위치 저장", "save_start_pose"))
-
-    def __init__(self) -> None:
-        super().__init__("Cobot 조그 / 위치 저장",
-                         "점검 모드에서만 사용합니다. 버튼을 누르는 동안에만 움직입니다.")
-        self.jog_buttons: dict[tuple[str, int, int], QPushButton] = {}
-        # speedj/speedl을 누를 때마다(예전에는 held 동안 150ms마다) 다시
-        # 보내면, 로봇이 그때마다 새 스크립트를 실행하느라 STOPPED →
-        # RUNNING을 반복해 움직임이 덜컹거린다. 그래서 누른 순간 딱 한 번만
-        # 보내고, 뗄 때 29999 stop으로 멈춘다 — held 동안 되풀이하지 않는다.
-        # 로봇 노드의 jog_hold_time은 이제 "혹시 stop이 안 갔을 때"의
-        # 안전 타임아웃일 뿐이니 충분히 길게 잡혀 있어야 한다.
-        self.joint_values: dict[int, QLabel] = {}
-        self.tcp_values: dict[str, QLabel] = {}
-
-        columns = QHBoxLayout(); columns.setSpacing(12); self.body.addLayout(columns, 1)
-
-        joint_card, jc = self.surface("관절 조그")
-        jc.addLayout(self._jog_grid("joint", self._JOINTS, self.joint_values))
-        jc.addStretch()
-        columns.addWidget(joint_card, 4)
-
-        tcp_card, tc = self.surface("TCP 조그")
-        tc.addLayout(self._jog_grid("tcp", self._TCP_AXES, self.tcp_values))
-        tc.addStretch()
-        columns.addWidget(tcp_card, 4)
-
-        # 저장된 기준 위치는 조그 값과 헷갈리지 않도록 오른쪽에 따로 둔다.
-        right = QVBoxLayout(); right.setSpacing(10); columns.addLayout(right, 3)
-        self.save_buttons: dict[str, QPushButton] = {}
-        self.move_buttons: dict[str, QPushButton] = {}
-        self.delete_buttons: dict[str, QPushButton] = {}
-        self.saved_labels: dict[str, QLabel] = {}
-        # 삭제는 되돌릴 수 없다 — 묻고 지운다. 시험에서는 이 함수를 바꿔 끼운다.
-        self.confirm = lambda text: QMessageBox.question(
-            self, "기준 위치 삭제", text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
-        for text, command in self._SAVE:
-            title = text.replace(" 저장", "")
-            card, cl = self.surface(title)
-            # 제목 줄 오른쪽에 「이동 · 저장 · 삭제」(2026-11-12) — 카드가 여럿이어도 768
-            # 보다 낮은 창에서 잘리지 않게 줄을 늘리지 않는다.
-            heading = cl.takeAt(0).widget()
-            row = QHBoxLayout(); row.setSpacing(6)
-            row.addWidget(heading, 1)
-            for caption, store, slot in (
-                    ("이동", self.move_buttons,
-                     lambda _, key=command, name=title: self._request_move(key, name)),
-                    ("저장", self.save_buttons,
-                     lambda _, key=command, label=text: self._request(key, label)),
-                    ("삭제", self.delete_buttons,
-                     lambda _, key=command, name=title: self._request_delete(key, name))):
-                button = QPushButton(caption)
-                button.setMinimumHeight(44); button.setMinimumWidth(58)
-                button.setToolTip(f"{title} {caption}")
-                button.clicked.connect(slot)
-                store[command] = button
-                row.addWidget(button)
-            cl.addLayout(row)
-            saved = QLabel("저장된 값 없음")
-            saved.setObjectName("Muted"); saved.setWordWrap(True)
-            self.saved_labels[command] = saved
-            cl.addWidget(saved)
-            cl.addStretch()
-            right.addWidget(card, 1)
-
-        self.activity_label = QLabel("장비에 연결되어 있지 않습니다. 화면 동작만 확인할 수 있습니다.")
-        self.activity_label.setObjectName("Muted"); self.activity_label.setWordWrap(True)
-        self.body.addWidget(self.activity_label)
-
-    def _jog_grid(self, kind: str, axes, values: dict) -> QGridLayout:
-        """축마다 [-] 이름 현재값 [+] 를 한 줄로 배치한다.
-
-        현재값을 버튼 사이에 두어 움직이는 축의 값을 바로 볼 수 있게 한다.
-        """
-        grid = QGridLayout(); grid.setSpacing(6)
-        for index, (name, unit) in enumerate(axes):
-            label = QLabel(f"{name} ({unit})")
-            label.setObjectName("MetricLabel")
-            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            grid.addWidget(label, index, 1)
-
-            value = QLabel("-")
-            value.setObjectName("MetricValue")
-            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            value.setMinimumWidth(72)
-            values[index if kind == "joint" else name.lower()] = value
-            grid.addWidget(value, index, 2)
-
-            for column, direction, text in ((0, -1, "−"), (3, 1, "＋")):
-                button = QPushButton(text)
-                button.setMinimumHeight(44); button.setMinimumWidth(52)
-                # kind/index/direction을 기본 인자로 고정하지 않으면 모든
-                # 버튼이 반복문의 마지막 축을 전달하게 된다.
-                button.pressed.connect(
-                    lambda k=kind, i=index, d=direction: self._on_jog_pressed(k, i, d)
-                )
-                button.released.connect(
-                    lambda k=kind, i=index: self._on_jog_released(k, i)
-                )
-                self.jog_buttons[(kind, index, direction)] = button
-                grid.addWidget(button, index, column)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 1)
-        return grid
-
-    def _axis_name(self, kind: str, index: int) -> str:
-        return (self._JOINTS if kind == "joint" else self._TCP_AXES)[index][0]
-
-    def _on_jog_pressed(self, kind: str, index: int, direction: int) -> None:
-        self.activity_label.setText(
-            f"{self._axis_name(kind, index)} 축을 "
-            f"{'＋' if direction > 0 else '−'} 방향으로 조그 중입니다."
-        )
-        self.jog_pressed.emit(kind, index, direction)
-
-    def _on_jog_released(self, kind: str, index: int) -> None:
-        self.jog_released.emit(kind, index)
-
-    def _request(self, command: str, label: str) -> None:
-        self.activity_label.setText(f"'{label}'을 요청했습니다.")
-        self.command_requested.emit(command)
-
-    def _request_move(self, command: str, name: str) -> None:
-        self.activity_label.setText(f"'{name}'(으)로 이동을 요청했습니다.")
-        self.move_requested.emit(command)
-
-    def _request_delete(self, command: str, name: str) -> None:
-        if not self.confirm(f"저장한 「{name}」을(를) 지울까요?\n"
-                            "지우면 로봇은 펜던트에서 티칭한 값을 씁니다."):
-            self.activity_label.setText(f"'{name}' 삭제를 취소했습니다.")
-            return
-        self.delete_requested.emit(command)
-
-    def apply_joint_position(self, values: list) -> None:
-        """관절 각도를 축 이름 옆에 표시한다. 순서는 레지스터 순서와 같다."""
-        for index, value in enumerate(values):
-            label = self.joint_values.get(index)
-            if label is not None:
-                label.setText(f"{value:.1f}" if isinstance(value, (int, float)) else str(value))
-
-    def apply_position(self, values: dict[str, str]) -> None:
-        """TCP 현재값을 축 이름 옆에 표시한다. 키는 x, y, z, rx, ry, rz이다."""
-        for axis, label in self.tcp_values.items():
-            if axis in values:
-                label.setText(values[axis])
-
-    def title_of(self, command: str) -> str:
-        """저장 명령(save_*_pose)의 카드 제목 — 「홈 위치」 등."""
-        for text, key in self._SAVE:
-            if key == command:
-                return text.replace(" 저장", "")
-        return command
-
-    def set_saved_pose(self, command: str, text: str) -> None:
-        """저장되어 있는 기준 위치를 보여준다."""
-        label = self.saved_labels.get(command)
-        if label is not None:
-            label.setText(text or "저장된 값 없음")
-
-    def set_enabled_commands(self, available: set[str]) -> None:
-        """레지스터 주소가 정해진 조그만 누를 수 있게 한다.
-
-        위치 저장은 로봇에 쓰지 못해도 화면에 기록을 남길 수 있으므로
-        잠그지 않는다. 조그는 로봇을 실제로 움직이므로 잠근다.
-        """
-        for (kind, _index, _direction), button in self.jog_buttons.items():
-            button.setEnabled(f"jog_{kind}" in available)
-
-    def show_result(self, message: str) -> None:
-        self.activity_label.setText(message)
-
-
 class RunScreen(BaseScreen):
     """검사 계획과 사전 조건을 확인하는 화면."""
 
@@ -882,7 +683,7 @@ class SettingsMenuScreen(BaseScreen):
         super().__init__("설정 / 진단", "장비 설정과 운전 기록을 관리합니다.")
         self.setObjectName("SettingsScreen")
         grid=QGridLayout(); grid.setSpacing(14); self.body.addLayout(grid,1)
-        items=(("manual","수동 제어","AMR·리프트·아웃트리거"),("cobot_manual","Cobot 수동 제어","연결·전원·프로그램 제어"),("cobot_jog","Cobot 조그 / 위치 저장","관절·TCP 이동, 기준 위치"),("io","I/O 상태","로봇·PLC 입출력 진단"),("connection","연결 설정","협동로봇·PLC·ERUT"),("system","시스템 설정","장비·기록 위치·보존 기간"),("cobot","Cobot 설정","검사 작업 슬롯"),("vehicle","차량 설정","폭·거리 유지·리프트·속도"),("tpac_bridge","TPAC 설정 / TCP 인코딩","로봇 값을 외부 Modbus로 중계"),("errors","오류 로그","활성 오류 해제·과거 기록"),("logs","로그 파일","기록 파일 보기·내보내기·삭제"),("modes","운전 모드 저장","작업 조건 묶음 저장·불러오기"))
+        items=(("manual","수동 제어","AMR·리프트·아웃트리거"),("cobot_manual","Cobot 수동 제어","연결·전원·프로그램 제어"),("scan_setup","스캔 작업 설정","시작 높이·로봇 베이스·홀더 치수"),("io","I/O 상태","로봇·PLC 입출력 진단"),("connection","연결 설정","협동로봇·PLC·ERUT"),("system","시스템 설정","장비·기록 위치·보존 기간"),("cobot","Cobot 설정","검사 작업 슬롯"),("vehicle","차량 설정","폭·거리 유지·리프트·속도"),("tpac_bridge","TPAC 설정 / TCP 인코딩","로봇 값을 외부 Modbus로 중계"),("errors","오류 로그","활성 오류 해제·과거 기록"),("logs","로그 파일","기록 파일 보기·내보내기·삭제"),("modes","운전 모드 저장","작업 조건 묶음 저장·불러오기"))
         for i,(key,title,desc) in enumerate(items):
             # key를 기본 인자로 고정한다. 그렇지 않으면 모든 lambda가
             # 반복문의 마지막 key만 참조하게 된다.
@@ -1281,7 +1082,7 @@ class VehicleSettingsScreen(FormScreen):
     LIFT_MAX_FIELD = "리프트 한계 높이"
     #: 그리퍼 접촉 위치(작업 높이 0 = 모재 아래 끝, 리프트 최하단에서 티칭)의 높이 — 로봇 베이스 기준 [mm],
     #: 베이스보다 아래면 음수(2026-11-23). 예전 「로봇 베이스 높이」(시작 위치 ↔ 베이스, 손으로 넣던 값)를 바꿨다.
-    #: RCS 에 그리퍼 접촉 위치를 저장했으면 그 Z 를 그대로 쓴다(set_saved_contact_height).
+    #: 2026-12-08 부터 「로봇팔 하강 한계」로 보인다(저장 키는 그대로) — RCS 는 그리퍼 접촉 위치를 더 저장하지 않는다.
     CONTACT_FIELD = "그리퍼 접촉 높이"
     REACH_FIELD = "로봇 상승 한계"
     SPEED_FIELD = "차량 주행 속도"
@@ -1311,7 +1112,7 @@ class VehicleSettingsScreen(FormScreen):
         WIDTH_FIELD: "차량 폭 (모재 쪽 면 ↔ 바깥 면)",
         LIFT_MAX_FIELD: "리프트 한계 높이",
         LIFT_SPEED_FIELD: "리프트 속도",
-        CONTACT_FIELD: "그리퍼 접촉 위치 높이 (로봇 베이스 기준, 아래면 −)",
+        CONTACT_FIELD: "로봇팔 하강 한계 (로봇 베이스 기준 플랜지 높이, 아래면 −)",
         REACH_FIELD: "로봇팔 상승 한계 (로봇 베이스 기준 플랜지 높이)",
         SPEED_FIELD: "차량 주행 속도",
         ALIGN_FIELD: "정렬 최대 시간 (QR 정렬 + 아웃트리거 고정)",
@@ -1352,15 +1153,13 @@ class VehicleSettingsScreen(FormScreen):
         contact = mm(self.DEFAULTS[self.CONTACT_FIELD], 3000)
         contact.setMinimum(-3000)
         reach = mm(self.DEFAULTS[self.REACH_FIELD], 3000)
-        self._saved_contact_mm: float | None = None
         super().__init__(
             "vehicle", "차량 설정",
             f"차량은 모재(벽)에서 {self.STANDOFF_MM:,.0f} mm(고정) 떨어져 차량 폭의 가운데를 기준으로 모재를 돕니다 — "
             "모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 차량 폭으로 이동 거리를 환산합니다. "
-            "높이 0 은 모재 아래 끝 = 리프트 최하단에서 그리퍼를 붙인 그리퍼 접촉 위치입니다. 리프트를 그대로 두고 팔로 "
-            "닿는 높이 = 로봇팔 상승 한계 − 그리퍼 접촉 위치 높이(로봇 베이스 기준) — 구역 위 끝이 그 안이면 리프트를 "
-            "올리지 않고 로봇이 팔을 들어 스캔하고, 리프트는 한계 높이까지만 올립니다. 그리퍼 접촉 위치를 조그 화면에서 "
-            "저장했으면 그 Z 를 씁니다.",
+            "로봇팔 하강 · 상승 한계는 로봇 베이스 기준 플랜지 높이입니다. 태스크 v7 은 스캔 작업 설정의 스캔 시작 "
+            "높이로 리프트와 그리퍼 부착 높이(플랜지 Z)를 정하는데, 플랜지 Z 가 이 두 한계 안에 들도록 합니다 — "
+            "지금 리프트로 되면 리프트를 그대로 두고, 리프트는 한계 높이까지만 올립니다.",
             [
                 ("주행 · 원주 이동 환산", None),
                 (self.WIDTH_FIELD, width),
@@ -1380,7 +1179,6 @@ class VehicleSettingsScreen(FormScreen):
         )
         for box in (width, lift_max, contact, reach, speed):
             box.valueChanged.connect(lambda _v: self._update_derived())
-        self.set_saved_contact_height(None)
         self._update_derived()
 
     def _number(self, field: str) -> float:
@@ -1401,34 +1199,11 @@ class VehicleSettingsScreen(FormScreen):
         return self._number(self.REACH_FIELD)
 
     def contact_height_mm(self) -> float:
-        """그리퍼 접촉 위치(높이 0)의 높이 — 로봇 베이스 기준 [mm], 아래면 음수.
+        """로봇팔 하강 한계 — 로봇 베이스 기준 플랜지 높이 [mm], 베이스보다 아래면 음수.
 
-        RCS 에 저장한 그리퍼 접촉 위치가 있으면 그 Z, 없으면 이 화면에 넣은 값(펜던트 티칭값의 Z).
+        예전에는 그리퍼 접촉 위치(높이 0)의 높이였다 — 같은 칸을 그대로 쓴다(2026-12-08).
         """
-        if self._saved_contact_mm is not None:
-            return self._saved_contact_mm
         return self._number(self.CONTACT_FIELD)
-
-    def contact_from_saved_pose(self) -> bool:
-        return self._saved_contact_mm is not None
-
-    def set_saved_contact_height(self, z_mm: float | None) -> None:
-        """저장된 그리퍼 접촉 위치의 Z [mm](로봇 베이스 기준)를 쓴다. None 이면 이 화면 값을 쓴다."""
-        self._saved_contact_mm = None if z_mm is None else float(z_mm)
-        box = self.field(self.CONTACT_FIELD)
-        if box is None:
-            return
-        if self._saved_contact_mm is not None:
-            box.blockSignals(True)
-            box.setValue(int(round(self._saved_contact_mm)))
-            box.blockSignals(False)
-            box.setEnabled(False)
-            box.setToolTip("조그 화면에 저장한 그리퍼 접촉 위치의 Z 를 씁니다 — 다시 저장하면 바뀝니다.")
-        else:
-            box.setEnabled(True)
-            box.setToolTip("그리퍼 접촉 위치를 RCS 에 저장하지 않았을 때 씁니다 — 펜던트에서 티칭한 그리퍼 접촉 "
-                           "위치의 Z(로봇 베이스 기준, 아래면 −)를 넣으세요.")
-        self._update_derived()
 
     def arm_reach_mm(self) -> float:
         """리프트를 그대로 두고 그리퍼 접촉 위치(높이 0)에서 팔로 닿는 높이 = 상승 한계 − 접촉 위치 높이.
@@ -1484,10 +1259,10 @@ class VehicleSettingsScreen(FormScreen):
     def _update_derived(self) -> None:
         self.center_label.setText(
             f"{self.center_distance_mm():,.0f} mm (모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2)")
-        source = "저장한 그리퍼 접촉 위치" if self.contact_from_saved_pose() else "이 화면 값"
         self.reach_label.setText(
-            f"리프트 그대로 {self.arm_reach_mm():,.0f} mm (상승 한계 − 접촉 높이 {self.contact_height_mm():,.0f}, "
-            f"{source}) · 최대 작업 가능 높이 {self.top_limit_mm():,.0f} mm (+ 리프트 한계)")
+            f"리프트를 세운 채 팔로 {self.arm_reach_mm():,.0f} mm (상승 한계 − 하강 한계 "
+            f"{self.contact_height_mm():,.0f}) · 리프트까지 {self.top_limit_mm():,.0f} mm (+ 리프트 한계, "
+            f"바닥 높이는 스캔 작업 설정의 로봇 베이스 높이를 더합니다)")
         if self._diameter_mm > 0:
             scale = self.travel_scale()
             # 예시 거리(표면 200)는 빼고 쓰는 값만 적는다 — 배율은 입력한 폭 · 거리 유지로 바로 바뀐다.
@@ -1503,8 +1278,76 @@ class VehicleSettingsScreen(FormScreen):
         if self.ALIGN_FIELD not in values and values.get(self.OLD_ALIGN_FIELD):
             values[self.ALIGN_FIELD] = values[self.OLD_ALIGN_FIELD]     # 예전 「곡판 QR 정렬 최대 시간」
         super().apply_values(values)
-        # 저장한 그리퍼 접촉 위치가 있으면 그 값이 이긴다(설정 파일의 옛 값으로 덮지 않는다).
-        self.set_saved_contact_height(self._saved_contact_mm)
+        self._update_derived()
+
+
+class ScanSetupScreen(FormScreen):
+    """스캔 작업 설정(2026-12-08, v7) — 스캔 시작 높이와 높이 계산에 쓰는 로봇 · 홀더 치수.
+
+    예전 「Cobot 조그 / 위치 저장」 화면 자리다. v7 로봇 태스크는 펜던트에서 티칭한 그리퍼 부착 위치의
+    X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z)만 RCS 가 여기 값으로 계산해 준다(services/scan_height).
+    스캔 시작 높이는 운전 모드 슬롯에 함께 저장된다.
+    """
+
+    START_FIELD = "스캔 시작 높이"
+    BASE_FIELD = "로봇 베이스 높이"
+    DROP5_FIELD = "5축 홀더 아래 끝"
+    DROP8_FIELD = "8축 홀더 아래 끝"
+    DEFAULTS = {START_FIELD: 1000, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM),
+                DROP5_FIELD: int(DEFAULT_HOLDER_DROP_MM[5]), DROP8_FIELD: int(DEFAULT_HOLDER_DROP_MM[8])}
+    DISPLAY_LABELS = {
+        START_FIELD: "스캔 시작 높이 (바닥 → 첫 줄 탐촉자 중심 = ERUT y 0)",
+        BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
+        DROP5_FIELD: "5축 홀더 아래 끝 (플랜지 축 → 홀더 맨 아래)",
+        DROP8_FIELD: "8축 홀더 아래 끝 (플랜지 축 → 홀더 맨 아래)",
+    }
+
+    def __init__(self) -> None:
+        def mm(value: int, hi: int) -> TouchSpinBox:
+            box = spin(value, 0, hi)
+            box.setSuffix(" mm")
+            return box
+
+        self.summary_label = QLabel("-")
+        self.summary_label.setWordWrap(True)
+        super().__init__(
+            "scan_setup", "스캔 작업 설정",
+            "스캔 시작 높이는 바닥에서 첫 줄 탐촉자 중심까지입니다(ERUT 구역 y 0). 로봇 태스크 v7 은 펜던트에서 "
+            "티칭한 그리퍼 부착 위치의 X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z = 시작 높이 − 로봇 베이스 높이 − "
+            "리프트)만 RCS 가 계산해 줍니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 하강 · 상승 "
+            "한계와 리프트 한계는 차량 설정 값을 씁니다.",
+            [
+                ("스캔 시작", None),
+                (self.START_FIELD, mm(self.DEFAULTS[self.START_FIELD], 20000)),
+                ("계산", self.summary_label),
+                ("로봇 · 홀더 치수", None),
+                (self.BASE_FIELD, mm(self.DEFAULTS[self.BASE_FIELD], 5000)),
+                (self.DROP5_FIELD, mm(self.DEFAULTS[self.DROP5_FIELD], 1000)),
+                (self.DROP8_FIELD, mm(self.DEFAULTS[self.DROP8_FIELD], 1000)),
+            ],
+            columns=2,
+        )
+
+    def _number(self, field: str) -> float:
+        return float(self.values().get(field, self.DEFAULTS[field]) or 0.0)
+
+    def start_height_mm(self) -> float:
+        return self._number(self.START_FIELD)
+
+    def set_start_height(self, mm: float) -> None:
+        """메인 화면에서 넣은 시작 높이를 칸에 넣는다(저장은 app 이 한다)."""
+        self.field(self.START_FIELD).setValue(int(round(float(mm))))
+
+    def base_height_mm(self) -> float:
+        return self._number(self.BASE_FIELD)
+
+    def holder_drop_mm(self, eoat_type: int) -> float:
+        """홀더 맨 아래가 플랜지 축보다 아래인 거리 — 노그리퍼(0)는 0."""
+        field = {5: self.DROP5_FIELD, 8: self.DROP8_FIELD}.get(int(eoat_type))
+        return self._number(field) if field else 0.0
+
+    def set_summary(self, text: str) -> None:
+        self.summary_label.setText(text)
 
 
 class CobotSettingsScreen(FormScreen):
@@ -1539,10 +1382,11 @@ class CobotSettingsScreen(FormScreen):
     task_version_changed = pyqtSignal(str)
 
     #: 고를 수 있는 태스크 버전 = 로봇의 Dusan/<버전> 폴더. 앞의 것이 기본값.
-    #: v6 이 기준이다 — v5(servoj 스캔 · 센서 눌림 유지)와 같고, 로봇을 반대로 설치해
+    #: v7 이 기준이다(2026-12-08) — v6 과 같고, 그리퍼 부착 위치의 높이(Z)를 RCS 가 스캔 시작 높이로
+    #: 계산해 준다(361 · 362). v6 은 v5(servoj 스캔 · 센서 눌림 유지)와 같고, 로봇을 반대로 설치해
     #: 벽이 베이스 -X 쪽이고 원점(왼쪽 끝)이 베이스 Y 가 작은 쪽이다(2026-11-04).
     #: v5 는 예전 설치 방향(벽이 +X)이다.
-    TASK_VERSIONS = ("dusan_v6", "dusan_v5", "dusan_v4")
+    TASK_VERSIONS = ("dusan_v7", "dusan_v6", "dusan_v5", "dusan_v4")
 
     def __init__(self):
         # pyqtSignal은 QObject.__init__()이 돌기 전에는 바인딩되지 않으므로,

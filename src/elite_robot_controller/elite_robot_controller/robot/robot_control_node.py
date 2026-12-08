@@ -247,6 +247,9 @@ class RobotControlNode(Node):
         # 줄 바꿈에서 벽에서 물러섰다 오르는 데 쓴다.
         self.create_subscription(
             Int32, 'robot/command/scan_y_base', self.cb_scan_y_base, 10)
+        # 접근 시작 높이 = 툴 플랜지 Z [0.1 mm, 베이스 기준, 음수 가능] -> 361, 362 = 1 (v7, 2026-12-08).
+        self.create_subscription(
+            Int32, 'robot/command/start_z', self.cb_start_z, 10)
         # 스캔 시작 허가(267). 로봇이 원점에서 멈춰 기다리는 것을 풀어 준다.
         self.create_subscription(Int32, 'robot/command/scan_go', self.cb_scan_go, 10)
         # 차량 고정 확인(309). 차량이 서고 아웃트리거가 고정되고 리프트가
@@ -266,13 +269,14 @@ class RobotControlNode(Node):
             Int32MultiArray, 'robot/command/digital_out', self.cb_digital_out, 10)
         # 태스크 바꿔 끼우기. 마킹은 스캔과 다른 태스크라 29999 로 불러온다.
         # 경로는 컨트롤러 안의 실제 위치라 현장에서 한 번 확인해야 한다.
-        # 기준 판은 v6 이다(v5 와 같은 servoj 스캔, 로봇 반대 설치). RCS 가 고른 판으로
+        # 기준 판은 v7 이다(v6 + 바닥 기준 접근 시작 높이 361 · 362, 2026-12-08). RCS 가 고른 판으로
         # 바로 덮어쓴다.
-        self.declare_parameter('mark_task_path', 'Dusan/dusan_v6/dusan_v6_mark.task')
-        self.declare_parameter('scan_task_path', 'Dusan/dusan_v6/dusan_v6.task')
+        self.declare_parameter('mark_task_path', 'Dusan/dusan_v7/dusan_v7_mark.task')
+        self.declare_parameter('scan_task_path', 'Dusan/dusan_v7/dusan_v7.task')
         # 받침대 → 홈 되돌리기 태스크(2026-11-26). 팔이 받침대 길에 있을 때 「로봇 홈」이 이걸 돌린다.
-        self.declare_parameter('unpark_task_path', 'Dusan/dusan_v6/dusan_v6_unpark.task')
-        self.declare_parameter('park_task_path', 'Dusan/dusan_v6/dusan_v6_park.task')
+        # 받침대 태스크도 스캔 태스크와 같은 설치(변수)를 쓰도록 버전마다 있다 — RCS 가 고른 버전으로 덮는다.
+        self.declare_parameter('unpark_task_path', 'Dusan/dusan_v7/dusan_v7_unpark.task')
+        self.declare_parameter('park_task_path', 'Dusan/dusan_v7/dusan_v7_park.task')
         self.create_service(Trigger, 'robot/dashboard/load_mark_task', self.cb_load_mark_task)
         self.create_service(Trigger, 'robot/dashboard/load_scan_task', self.cb_load_scan_task)
 
@@ -806,6 +810,23 @@ class RobotControlNode(Node):
         """이번 구역 아래 끝 높이(모재 아래 끝에서) [mm] 를 359 에 쓴다. 음수는 0, 위는 32000 까지."""
         self._write_topic('scan_y_base', type(msg)(data=min(max(int(msg.data), 0), 32000)))
 
+    #: 361 에 담을 수 있는 범위 [0.1 mm] — 16 bit 부호 있는 값(±3.2 m).
+    START_Z_LIMIT = 32000
+
+    def cb_start_z(self, msg):
+        """접근 시작 높이(툴 플랜지 Z, 0.1 mm)를 361 에, 쓰라는 표시 1 을 362 에 쓴다(v7).
+
+        v7 태스크는 266 = 1 · 362 = 1 일 때 접근 시작 자세의 Z 를 이 값으로 바꾼다. 범위 밖은 자르지 않고
+        버린다 — 잘린 높이로 팔이 엉뚱한 곳에 가는 것보다 티칭 Z 그대로가 낫다.
+        """
+        value = int(msg.data)
+        if abs(value) > self.START_Z_LIMIT:
+            self.get_logger().warn(f"[start_z] {value} (0.1 mm) 는 범위 밖이라 쓰지 않습니다")
+            return
+        success, message = self.write_pose('start_z', [value, 1])
+        if not success:
+            self.get_logger().warn(message)
+
     def cb_mark_target(self, msg):
         """마킹 자리 [u, v] (mm)를 268~269 에 쓴다."""
         success, message = self.write_pose('mark_target', list(msg.data))
@@ -816,8 +837,8 @@ class RobotControlNode(Node):
         """29999 `task -p <경로>` 로 태스크를 불러온다.
 
         경로는 파라미터(mark_task_path / scan_task_path)다. 센서가 없을 때는
-        scan_task_path 를 dusan_v6_nosensor_seq.task, mark_task_path 를
-        dusan_v6_nosensor_mark.task 로 바꿔 띄운다.
+        scan_task_path 를 dusan_v7_nosensor.task, mark_task_path 를
+        dusan_v7_nosensor_mark.task 로 바꿔 띄운다.
         """
         path = self._param_str(param_name, '')
         if not path:

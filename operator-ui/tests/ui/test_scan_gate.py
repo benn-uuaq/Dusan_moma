@@ -22,6 +22,8 @@ def test_starting_a_cell_clears_the_scan_permission(qtbot) -> None:
 
     window._start_robot_scan()
 
+    # v7 은 그 앞에 그리퍼 부착 높이(start_z)를 다시 셈해 보낸다.
+    sent = [item for item in sent if item[0] not in ("start_z", "scan_y_base")]
     assert sent[0] == ("scan_go", 0), sent
     # 허가를 지운 뒤에 stop → play 순서로 간다.
     assert commands[:2] == ["remote_control_on", "stop"]

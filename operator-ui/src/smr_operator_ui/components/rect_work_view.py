@@ -203,6 +203,8 @@ class RectWorkView(QWidget):
         self._pos_along_arc = False
         self._has_position = False
         self._cell_label = ""
+        # 스캔 시작 높이(바닥 → 첫 줄 탐촉자 중심) [mm] — 제목 줄에 보인다(2026-12-08). None 이면 안 보인다.
+        self._start_height_mm: float | None = None
         # 최소 폭은 실제로 쓸 수 있는 공간에 맞춘다.
         # 메인 화면 기준은 1024x768 이다(2026-10-16). 우측 레일(272)·속도 바(90)·
         # 여백을 빼면 원통·작업영역 둘이 나눠 쓸 폭이 640 남짓이다 — 둘이 합쳐
@@ -288,6 +290,11 @@ class RectWorkView(QWidget):
         self._cell_label = text
         self.update()
 
+    def set_start_height(self, mm: float | None) -> None:
+        """스캔 시작 높이(바닥 기준 mm)를 제목 줄에 보인다. None 이면 뺀다."""
+        self._start_height_mm = None if mm is None else float(mm)
+        self.update()
+
     def park_position(self) -> None:
         """대기 자리(ㄹ자 시작점)로 되돌린다.
 
@@ -369,6 +376,8 @@ class RectWorkView(QWidget):
         painter.setPen(QColor(COLORS["text"]))
         painter.setFont(QFont("Malgun Gothic", 11, 600))
         title = f"작업 영역  {self._cell_label}" if self._cell_label else "작업 영역"
+        if self._start_height_mm is not None:
+            title += f"  · 시작 높이 {self._start_height_mm:,.0f} mm"
         painter.drawText(
             QRectF(text_area.x(), text_area.y(), text_area.width(), 20),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title,

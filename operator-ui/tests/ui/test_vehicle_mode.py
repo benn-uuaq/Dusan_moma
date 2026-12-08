@@ -18,7 +18,10 @@ def window(qtbot, tmp_path, monkeypatch):
     w = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(w)
     w.ros_status.call_command = lambda name: True
-    w.ros_status.set_task_paths = lambda scan, mark: True
+    w.ros_status.set_task_paths = lambda scan, mark, *_park: True
+    # 리프트 목표 = 구역 아래 끝인 v6 으로 본다(v7 은 스캔 시작 높이로 리프트를 셈한다 — test_scan_start_height).
+    qtbot.waitUntil(lambda: not w._initial_scopes, timeout=5000)
+    w._task_version = "dusan_v6"
     yield w
     w.close()
 

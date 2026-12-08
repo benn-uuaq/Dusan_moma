@@ -33,11 +33,10 @@ from smr_operator_ui.components import ConnectionBadge
 from smr_operator_ui.components.rect_work_view import (
     MAX_PROBE_CHORD_MM, max_safe_arc_mm, probe_chord_mm,
 )
-from smr_operator_ui.screens.records_screens import POSE_NAMES
 from smr_operator_ui.screens import (
-    CobotJogScreen, CobotManualScreen, CobotSettingsScreen, ConnectionSettingsScreen,
+    CobotManualScreen, CobotSettingsScreen, ConnectionSettingsScreen,
     ErrorLogScreen, IOStatusScreen, LogFilesScreen, MainScreen, ManualScreen,
-    ModeSlotsScreen, RunScreen, SettingsMenuScreen, SystemSettingsScreen,
+    ModeSlotsScreen, RunScreen, ScanSetupScreen, SettingsMenuScreen, SystemSettingsScreen,
     TpacBridgeScreen, VehicleSettingsScreen,
 )
 from smr_operator_ui.gc_guard import install_gc_guard
@@ -86,11 +85,8 @@ from smr_operator_ui.services.erut_session import (
 )
 from smr_operator_ui.services.ros_status_client import TASK_STATE_NAMES
 from smr_operator_ui.services.robot_vnc import open_robot_vnc
-from smr_operator_ui.services.reference_poses import (
-    delete_reference_pose,
-    load_reference_poses,
-    restore_reference_poses,
-    save_reference_poses,
+from smr_operator_ui.services.scan_height import (
+    HeightLimits, check_at_lift, plan_start_height, reach_problem,
 )
 from smr_operator_ui.styles import load_stylesheet
 
@@ -114,8 +110,11 @@ ROBOT_RESTART_DELAY_MS = 1200
 #: 그대로 두면 ERUT 는 running · 진행률 0 으로 완료를 끝없이 기다린다(Q-29).
 ROBOT_START_TIMEOUT_MS = 20_000
 
-#: 기본 태스크 버전. Cobot 설정의 '태스크 선택'으로 바꾼다(dusan_v6 / v5 / v4).
-DEFAULT_TASK_VERSION = "dusan_v6"
+#: 기본 태스크 버전. Cobot 설정의 '태스크 선택'으로 바꾼다(dusan_v7 / v6 / v5 / v4).
+#: v7(2026-12-08)은 그리퍼 부착 위치의 높이를 RCS 가 스캔 시작 높이로 계산해 준다(361 · 362).
+DEFAULT_TASK_VERSION = "dusan_v7"
+#: 논센서판 파일 이름이 `<버전>_nosensor.task` 인 판(v7 부터 — 그 전은 `_nosensor_seq`).
+PLAIN_NOSENSOR_TASKS = frozenset({"dusan_v7"})
 
 
 def robot_task_paths(version: str, nosensor: bool) -> tuple[str, str]:
@@ -125,13 +124,22 @@ def robot_task_paths(version: str, nosensor: bool) -> tuple[str, str]:
     시작한다(robot_task/dusan_task_v4, dusan_task_v5 와 같은 구성).
       센서판   : <버전>.task,               <버전>_mark.task
       논센서판 : <버전>_nosensor_seq.task,  <버전>_nosensor_mark.task
+                 (v7 부터 <버전>_nosensor.task — 팝업판 · 루프판은 없앴다, 2026-12-08)
     현장에서 실제 경로를 한 번 확인해야 한다(펜던트의 태스크 목록 기준).
     """
     folder = f"Dusan/{version}"
     if nosensor:
-        return (f"{folder}/{version}_nosensor_seq.task",
+        scan = "nosensor" if version in PLAIN_NOSENSOR_TASKS else "nosensor_seq"
+        return (f"{folder}/{version}_{scan}.task",
                 f"{folder}/{version}_nosensor_mark.task")
     return f"{folder}/{version}.task", f"{folder}/{version}_mark.task"
+
+
+def park_task_paths(version: str) -> tuple[str, str]:
+    """(받침대 거치, 되돌리기) 태스크 경로. v7 은 자기 폴더에 있고(설치 변수 Home_joint 등을 같이 쓴다),
+    그 전 판은 모두 v6 것을 쓴다(2026-12-08)."""
+    folder = version if version in PLAIN_NOSENSOR_TASKS else "dusan_v6"
+    return (f"Dusan/{folder}/{folder}_park.task", f"Dusan/{folder}/{folder}_unpark.task")
 
 
 #: 로봇에 보낼 수 있는 가장 큰 벽 바깥 반지름 [mm] — 261 이 16bit(32767 m)라 넉넉하다. 화면 · ERUT 의
@@ -630,7 +638,6 @@ class OperatorWindow(QMainWindow):
         # 화면 키를 탐색 시그널에도 사용하여, 화면 전환 로직이 구체적인
         # QWidget 인스턴스에 직접 의존하지 않게 한다.
         self.cobot_manual_screen = CobotManualScreen()
-        self.cobot_jog_screen = CobotJogScreen()
         self.screens = {
             "main": self.main_screen,
             "manual": ManualScreen(), "run": RunScreen(),
@@ -641,7 +648,7 @@ class OperatorWindow(QMainWindow):
             "errors": ErrorLogScreen(),
             "logs": LogFilesScreen(), "modes": ModeSlotsScreen(),
             "cobot_manual": self.cobot_manual_screen,
-            "cobot_jog": self.cobot_jog_screen,
+            "scan_setup": ScanSetupScreen(),
             "tpac_bridge": TpacBridgeScreen(),
         }
         self._current_screen_key = "main"
@@ -669,6 +676,9 @@ class OperatorWindow(QMainWindow):
             lambda percent: self._apply_speed_ratio(percent, source="속도 바")
         )
         self.main_screen.work_area_changed.connect(self._apply_work_area_edit)
+        # 스캔 시작 높이(2026-12-08) — 메인 화면 작업 영역 대화상자와 「스캔 작업 설정」이 같은 값을 쓴다.
+        self.main_screen.scan_start_changed.connect(self._on_scan_start_edit)
+        self.main_screen.start_height_preview = self._start_height_preview
         self.simulator.snapshot_changed.connect(self.main_screen.update_snapshot)
         self.simulator.activity.connect(self.main_screen.show_activity)
         self.main_screen.update_snapshot(self.simulator.snapshot)
@@ -725,10 +735,6 @@ class OperatorWindow(QMainWindow):
         for scope in startup_scopes:
             self.settings_service.load(scope)
 
-        # 기준 위치의 원본은 로봇 쪽 설정 파일이다. 레지스터는 휘발성이라
-        # 연결될 때마다 이 값을 다시 올린다.
-        self._reference_poses: dict[str, dict] = {}
-        self._load_reference_poses()
 
         # Paho 네트워크 스레드에서 수신한 명령은 Qt 시그널을 통해 GUI
         # 스레드의 이 처리기로 전달된다.
@@ -801,14 +807,11 @@ class OperatorWindow(QMainWindow):
         self.ros_status.connected_changed.connect(conn_screen.set_link_state)
         self.ros_status.connected_changed.connect(self._announce_robot_link)
         self.ros_status.link_detail_changed.connect(self._on_robot_link_detail)
-        self.cobot_jog_screen.jog_pressed.connect(self._send_jog)
-        self.cobot_jog_screen.jog_released.connect(self._stop_jog)
-        self.cobot_jog_screen.command_requested.connect(self._save_reference_pose)
-        self.cobot_jog_screen.move_requested.connect(self._goto_reference_pose)
-        self.cobot_jog_screen.delete_requested.connect(self._delete_reference_pose)
         self.cobot_manual_screen.command_requested.connect(self._handle_cobot_command)
         self.screens["cobot"].save_requested.connect(self._send_linear_speed)
         self.screens["vehicle"].save_requested.connect(self._on_vehicle_settings_saved)
+        self.screens["vehicle"].save_requested.connect(lambda *_a: self._refresh_scan_setup())
+        self.screens["scan_setup"].save_requested.connect(lambda *_a: self._refresh_scan_setup())
         self.screens["cobot"].eoat_changed.connect(self._apply_eoat_choice)
         self.screens["cobot"].task_refresh_requested.connect(
             lambda: self.ros_status.call_command("task_status")
@@ -821,7 +824,6 @@ class OperatorWindow(QMainWindow):
         self.ros_status.connected_changed.connect(
             lambda connected: self.ros_status.call_command("task_status") if connected else None
         )
-        self.ros_status.connected_changed.connect(self._update_jog_enabled)
         # 작업 영역을 실시간으로 밀어 주려면 연결·태스크 상태를 알아야 한다.
         self.ros_status.connected_changed.connect(self._on_robot_link_changed)
         self.ros_status.task_state_changed.connect(self._on_robot_task_state)
@@ -829,7 +831,6 @@ class OperatorWindow(QMainWindow):
         self.ros_status.arm_park_changed.connect(self._on_arm_park)
         # I/O 화면은 모니터링만 한다(2026-11-12) — 밀착 센서 · 안전 입력은 레지스터 1(_on_config_inputs),
         # 차량 값은 차량 상태.
-        self._update_jog_enabled(False)
         self.ros_status.speed_scale_changed.connect(self._show_speed_scale)
         self.ros_status.error_occurred.connect(self._show_ros_error)
         if start_ros:
@@ -1678,6 +1679,8 @@ class OperatorWindow(QMainWindow):
                                       *(side if side else (-1.0, -1.0)))
         # 지름 · 홀더가 바뀌면 100 % 스캔 속도(홀더 중심 기준)도 바뀐다 — ERUT 자기소개 · 화면 mm/s.
         self._scan_speed_max_changed()
+        # 홀더 · 구역 세로가 바뀌면 시작 높이 계산(홀더 맨 아래 · 팔 범위)도 바뀐다.
+        self._refresh_scan_setup()
 
     #: 지금 작업 계획의 좌 · 우 끝 상승 [mm] — ERUT 에서 받았거나 화면에서 넣은 값. None = 자동.
     _side_pitch: tuple[float, float] | None = None
@@ -1807,7 +1810,7 @@ class OperatorWindow(QMainWindow):
         self.ros_status.send_pose("scan_pitch", values)
 
     #: 좌·우 끝 이동높이(356 · 357)를 읽는 로봇 태스크 판.
-    SIDE_PITCH_TASKS = frozenset({"dusan_v6"})
+    SIDE_PITCH_TASKS = frozenset({"dusan_v6", "dusan_v7"})
 
     def _side_pitch_blocker(self) -> str:
         """ERUT 좌·우 이동높이를 지금 못 쓰면 그 까닭(→ 400 E6001 detail). 쓰면 ""."""
@@ -1867,9 +1870,10 @@ class OperatorWindow(QMainWindow):
         })
 
     def _push_task_paths(self) -> bool:
-        """고른 판의 태스크 경로를 로봇 노드 파라미터로 넘긴다."""
+        """고른 판의 태스크 경로(스캔 · 마킹 · 받침대 거치 · 되돌리기)를 로봇 노드 파라미터로 넘긴다."""
         scan, mark = self._task_paths()
-        return self.ros_status.set_task_paths(scan, mark)
+        park, unpark = park_task_paths(getattr(self, "_task_version", DEFAULT_TASK_VERSION))
+        return self.ros_status.set_task_paths(scan, mark, park, unpark)
 
     def _set_nosensor(self, on: bool) -> None:
         """Cobot 설정의 '논센서 태스크' 체크가 바뀌었다.
@@ -1889,6 +1893,7 @@ class OperatorWindow(QMainWindow):
         """
         self._task_version = str(version)
         self._apply_task_choice(self._task_version, "태스크")
+        self._refresh_scan_setup()
 
     def _apply_task_choice(self, label: str, what: str) -> None:
         self._save_robot_task()
@@ -2430,6 +2435,8 @@ class OperatorWindow(QMainWindow):
         로봇이 레지스터에 쓰는 상태(`robot/status/scan_state`)로만 본다.
         """
         if not self._work_area_ready_for_scan():
+            return
+        if self._uses_start_z() and not self._confirm_start_z():
             return
         if self._arm_on_park_path():
             # 받침대 위에서 스캔 태스크를 틀면 홈에서 나가는 길(대기 위치)로 받침대를 끌고 간다 —
@@ -3494,6 +3501,8 @@ class OperatorWindow(QMainWindow):
         screen = self._settings_screens.get(scope)
         if screen is not None:
             screen.apply_values(values)
+        if scope in ("scan_setup", "vehicle"):
+            self._refresh_scan_setup()
         if scope == "system":
             self._apply_system_settings(scope, values)
         if scope in ("vehicle", "inspection_target"):
@@ -4110,12 +4119,11 @@ class OperatorWindow(QMainWindow):
         return int(-(-ms // 1000) * 1000)        # 초 단위로 올림
 
     def _remember_joint(self, values: list) -> None:
-        """조그 화면 표시와 기준 위치 저장에 쓸 관절값을 기억한다."""
+        """마지막으로 받은 관절값을 기억한다."""
         self._last_joint = list(values)
-        self.cobot_jog_screen.apply_joint_position(values)
 
     def _show_tcp_pose(self, values: list) -> None:
-        """현재 TCP 자세를 수동 제어와 조그 화면에 함께 표시한다."""
+        """현재 TCP 자세를 수동 제어 화면에 표시한다."""
         previous = getattr(self, "_last_tcp_pose", None)
         if previous is None or self._tcp_distance(previous, values) > self.TCP_STILL_MM:
             self._tcp_moved_at = time.monotonic()
@@ -4123,7 +4131,6 @@ class OperatorWindow(QMainWindow):
         self._on_pause_tick()
         formatted = self._format_pose(values)
         self.cobot_manual_screen.apply_tcp(formatted)
-        self.cobot_jog_screen.apply_position(formatted)
 
     def _show_tcp_pose_zero(self, values: list) -> None:
         """원점 기준 상대 자세(cur-zero)를 화면에 표시한다.
@@ -4163,164 +4170,23 @@ class OperatorWindow(QMainWindow):
         axes = ("x", "y", "z", "rx", "ry", "rz")
         return {axis: f"{value:.1f}" for axis, value in zip(axes, values)}
 
-    # 저장 버튼과 실제 저장 항목, 그리고 표시에 쓸 축 이름.
-    # 스캔 대기 위치는 movej로 가므로 관절값을, 시작 포즈는 TCP 좌표를 쓴다.
-    # 홈은 RCS 가 저장하지 않는다(2026-12-03) — 작업마다 달라지지 않아 로봇 변수 Home_joint 를 쓴다.
-    POSE_TARGETS = {
-        "save_standby_pose": ("standby_joint", _JOINT_LABELS),
-        "save_start_pose": ("start_pose", _POSE_LABELS),
-    }
-
-    #: 관절값으로 저장하는 기준 위치(나머지는 TCP pose).
-    _JOINT_TARGETS = ("standby_joint",)
-
-    #: 로봇 TCP 를 툴 플랜지로 맞춘 뒤 TCP 좌표(384~389)가 새로 들어올 때까지 [ms].
-    FLANGE_SETTLE_MS = 600
-
-    def _save_reference_pose(self, command: str) -> None:
-        """현재 자세를 기준 위치로 기록하고 로봇 레지스터에도 쓴다.
-
-        저장하는 위치는 모두 **툴 플랜지 TCP [0, 0, 0, 0, 0, 0]** 기준이다(2026-11-09) — 홀더
-        오프셋과 무관하다. 관절값(스캔 대기)은 TCP 와 상관없고, TCP 좌표로
-        저장하는 시작 포즈(그리퍼 접촉 위치)는 로봇 TCP 를 먼저 플랜지로 맞추고 잠시 뒤 읽는다
-        — 태스크가 홀더 끝점 TCP 로 움직이다 멈추면 그 TCP 가 남아 있을 수 있다.
-        """
-        target, _labels = self.POSE_TARGETS.get(command, (None, ()))
-        if target is None:
-            return
-        if target not in self._JOINT_TARGETS:
-            if self._robot_task_running():
-                self.cobot_jog_screen.show_result(
-                    "로봇 태스크가 도는 중에는 그리퍼 접촉 위치를 저장하지 않습니다 — 멈춘 뒤 저장하세요.")
-                return
-            if self.ros_status.call_command("flange_tcp"):
-                self.cobot_jog_screen.show_result("로봇 TCP 를 툴 플랜지로 맞춘 뒤 저장합니다.")
-                QTimer.singleShot(self.FLANGE_SETTLE_MS,
-                                  lambda: self._store_reference_pose(command, target))
-                return
-        self._store_reference_pose(command, target)
-
-    def _store_reference_pose(self, command: str, target: str) -> None:
-        values = (
-            getattr(self, "_last_joint", None) if target in self._JOINT_TARGETS
-            else getattr(self, "_last_tcp_pose", None)
-        )
-        if not values:
-            self.cobot_jog_screen.show_result("로봇에서 현재 값을 아직 받지 못했습니다.")
-            return
-
-        entry = {"values": [float(v) for v in values],
-                 "saved_at": datetime.now().isoformat(timespec="seconds")}
-        self._reference_poses[target] = entry
-        self._show_saved_pose(command, entry)
-        if target == "start_pose":
-            self._sync_contact_height()
-        if save_reference_poses({target: entry["values"]}) is None:
-            self.cobot_jog_screen.show_result("기준 위치 파일을 저장하지 못했습니다.")
-        self.ros_status.send_pose(target, values)
-
-    #: 위치 카드 「이동」이 부르는 노드 명령(홈은 기존 경로를 탄다).
-    _GOTO_SERVICES = {"save_standby_pose": "move_standby", "save_start_pose": "move_gripper"}
-
-    def _goto_reference_pose(self, command: str) -> None:
-        """조그 화면 위치 카드의 「이동」(2026-11-12).
-
-        스캔 대기 위치는 홈 이동처럼 벽에서 물러나 movej, 그리퍼 접촉 위치는 태스크처럼
-        대기 위치를 거쳐 접촉 위치 **앞**(probe_dist)까지만 간다 — 마지막은 조그로 본다.
-        로봇이 동작 중이거나 차량 · 리프트가 움직이면 보내지 않는다.
-        """
-        target, _labels = self.POSE_TARGETS.get(command, (None, ()))
-        if target is None:
-            return
-        name = "스캔 대기 위치" if command == "save_standby_pose" else "그리퍼 접촉 위치 앞"
-        refuse = ""
-        if self._robot_busy():
-            refuse = "로봇이 동작 중이므로 이동할 수 없습니다 — 정지한 뒤 누르세요."
-        elif any(m.moving for m in (self.amr, self.lift)):
-            refuse = "차량·리프트가 움직이는 중이라 팔을 움직이지 않습니다."
-        if refuse:
-            self.cobot_jog_screen.show_result(f"{name} 이동 거절 — {refuse}")
-            self.main_screen.show_activity(f"{name} 이동 거절 — {refuse}")
-            return
-        self.main_screen.show_activity(f"로봇을 {name}(으)로 보냅니다.")
-        self.cobot_jog_screen.show_result(f"로봇을 {name}(으)로 보냅니다.")
-        self.ros_status.call_command(self._GOTO_SERVICES[command])
-
-    def _delete_reference_pose(self, command: str) -> None:
-        """조그 화면 위치 카드의 「삭제」(2026-11-12) — 파일 · 화면 · 로봇 레지스터에서 지운다.
-
-        로봇에는 그 칸을 0 으로 쓴다 — 태스크와 노드는 0 인 칸을 「저장 안 함」으로 보고
-        펜던트에서 티칭한 값(Standby_joint · gripper_target_pose)을 쓴다.
-        태스크가 도는 중에는 지우지 않는다.
-        """
-        target, _labels = self.POSE_TARGETS.get(command, (None, ()))
-        if target is None:
-            return
-        name = self.cobot_jog_screen.title_of(command)
-        if not self._reference_poses.get(target):
-            self.cobot_jog_screen.show_result(f"「{name}」은(는) 저장된 값이 없습니다.")
-            return
-        if self._robot_task_running():
-            self.cobot_jog_screen.show_result(
-                f"로봇 태스크가 도는 중에는 「{name}」을(를) 지우지 않습니다 — 멈춘 뒤 지우세요.")
-            return
-        self._reference_poses.pop(target, None)
-        self.cobot_jog_screen.set_saved_pose(command, "")
-        if target == "start_pose":
-            self._sync_contact_height()
-        saved = delete_reference_pose(target) is not None
-        sent = self.ros_status.send_pose(target, [0] * 6)
-        notes = []
-        if not saved:
-            notes.append("기준 위치 파일을 고치지 못했습니다")
-        if not sent:
-            notes.append("로봇에 연결되어 있지 않아 다음 연결 때 비웁니다")
-        tail = f" ({' · '.join(notes)})" if notes else ""
-        self.cobot_jog_screen.show_result(
-            f"「{name}」을(를) 지웠습니다 — 로봇은 펜던트에서 티칭한 값을 씁니다.{tail}")
-
-    def _show_saved_pose(self, command: str, entry: dict) -> None:
-        """저장된 값을 축 이름과 함께 보여준다."""
-        _target, labels = self.POSE_TARGETS[command]
-        values = entry.get("values") or []
-        text = "  ".join(f"{name} {value:.1f}" for name, value in zip(labels, values))
-        stamp = str(entry.get("saved_at", "")).replace("T", " ")[:16]
-        self.cobot_jog_screen.set_saved_pose(command, f"{text}\n{stamp}" if text else "")
-
-    def _load_reference_poses(self) -> None:
-        """파일에 남아 있는 기준 위치를 읽어 화면에 표시한다."""
-        self._reference_poses = load_reference_poses()
-        for command, (target, _labels) in self.POSE_TARGETS.items():
-            entry = self._reference_poses.get(target)
-            if isinstance(entry, dict) and entry.get("values"):
-                self._show_saved_pose(command, entry)
-        self._sync_contact_height()
+    #: 로봇 기준 위치 레지스터(스캔 대기 310~315 · 그리퍼 부착 316~321 · 홈 322~327). RCS 는 더는 저장하지
+    #: 않는다(2026-12-08 — 조그 / 위치 저장 화면을 없앴다). 붙을 때마다 0 을 써 펜던트 값(Standby_joint ·
+    #: gripper_target_pose · Home_joint)을 쓰게 한다 — 예전에 RCS 가 쓴 값이 레지스터에 남아 있을 수 있다.
+    PENDANT_POSE_TARGETS = ("standby_joint", "start_pose", "home_joint")
 
     def _restore_robot_settings(self, connected: bool) -> None:
         """로봇에 붙으면 저장해 둔 값을 레지스터에 다시 쓴다.
 
-        레지스터는 전원을 내리면 사라진다. 파일에 남은 기준 위치와 설정
-        화면의 속도를 다시 올려야 태스크가 같은 값으로 동작한다.
+        레지스터는 전원을 내리면 사라진다. 설정 화면의 속도를 다시 올려야 태스크가 같은 값으로
+        동작한다. 기준 위치 칸은 비운다(PENDANT_POSE_TARGETS).
         """
         if not connected:
             return
 
         restored = []
-        # 아는 위치만 보낸다 — 파일에 옛 항목(없앤 조립 위치 assembly_joint 등)이 남아 있어도
-        # 보낼 곳이 없어 「연결 안 됨」 오류만 났다(2026-12-03).
-        for target, _labels in self.POSE_TARGETS.values():
-            entry = self._reference_poses.get(target)
-            values = entry.get("values") if isinstance(entry, dict) else None
-            if values:
-                if self.ros_status.send_pose(target, values):
-                    restored.append(target)
-            else:
-                # RCS 에 없는(지운) 위치는 로봇 칸을 비운다 — 연결이 끊긴 사이 지웠으면 레지스터에
-                # 옛 값이 남아 로봇이 지운 위치로 갔다(2026-11-12). 0 = 펜던트 값을 쓴다.
-                self.ros_status.send_pose(target, [0] * 6)
-        # 홈은 RCS 가 더는 저장하지 않는다(2026-12-03) — 예전에 RCS 가 쓴 홈(322~327)이 레지스터에 남아
-        # 있으면 로봇 화면에서 Home_joint 를 다시 티칭해도 로봇이 옛 값으로 간다. 늘 비워 Home_joint 를 쓰게 한다.
-        self.ros_status.send_pose("home_joint", [0] * 6)
+        for target in self.PENDANT_POSE_TARGETS:
+            self.ros_status.send_pose(target, [0] * 6)
 
         cobot = self.screens["cobot"]
         # 속도 바의 mm/s 는 ㄹ자 스캔 속도로 보인다 — 홀더 중심 기준 100 % 속도(2026-12-08, 지름 · 홀더에
@@ -4340,36 +4206,6 @@ class OperatorWindow(QMainWindow):
             self.cobot_manual_screen.activity_label.setText(
                 f"저장된 설정을 로봇에 다시 적용했습니다: {', '.join(restored)}"
             )
-
-    def _available_writes(self) -> list[str]:
-        """주소가 정해져 실제로 보낼 수 있는 명령 이름을 모은다.
-
-        조그(jog_joint/jog_tcp)는 여기 넣지 않는다 — Modbus 레지스터가
-        아니라 30001 소켓의 speedj/speedl로 나가므로 레지스터 주소 유무와
-        무관하다. 조그 버튼의 활성화는 `_update_jog_enabled()`가 로봇
-        연결 여부로 따로 관리한다.
-        """
-        names = ("save_standby_pose", "save_start_pose", "move_home", "linear_speed")
-        return [name for name in names if self.ros_status.writable(name)]
-
-    def _update_jog_enabled(self, connected: bool) -> None:
-        """로봇 연결 여부로 조그 버튼을 잠그거나 연다.
-
-        레지스터 주소로 잠그면(예전 방식) 조그는 레지스터를 안 쓰므로
-        항상 잠긴 채로 남는다 — 실제 연결과 무관한 기준이었다.
-        """
-        names = set(self._available_writes())
-        if connected:
-            names |= {"jog_joint", "jog_tcp"}
-        self.cobot_jog_screen.set_enabled_commands(names)
-
-    def _send_jog(self, kind: str, axis: int, direction: int) -> None:
-        """조그 시작을 알린다. 노드가 30001로 speedj/speedl을 보낸다."""
-        self.ros_status.send_jog(kind, axis, direction)
-
-    def _stop_jog(self, kind: str, _axis: int) -> None:
-        """버튼에서 손을 떼면 즉시 멈춘다. 노드가 29999 stop을 쓴다."""
-        self.ros_status.send_jog(kind, 0, 0)
 
     def _handle_cobot_command(self, command: str) -> None:
         """수동 제어 화면의 명령을 robot/dashboard/* 서비스로 보낸다."""
@@ -4455,9 +4291,6 @@ class OperatorWindow(QMainWindow):
         self.main_screen.show_activity(
             f"장착 홀더를 {names.get(probes, probes)}(으)로 바꿨습니다 — 로봇 264 = {probes}.")
 
-    # 위치 저장은 조그 화면에서, 나머지는 수동 제어 화면에서 요청한다.
-    _JOG_COMMANDS = ("save_standby_pose", "save_start_pose", "move_standby", "move_gripper")
-
     #: 스캔을 띄우고 멈추는 명령. 실패가 메인 화면에도 보여야 한다.
     _SCAN_COMMANDS = ("play", "stop", "remote_control_on",
                       "load_mark_task", "load_scan_task", "home",
@@ -4466,9 +4299,7 @@ class OperatorWindow(QMainWindow):
     def _show_command_result(self, name: str, success: bool, message: str) -> None:
         """명령 결과를 요청한 화면의 안내 문구로 보여준다."""
         text = message if success else f"실패: {message}"
-        if name in self._JOG_COMMANDS:
-            self.cobot_jog_screen.show_result(text)
-        elif name in ("connect", "disconnect"):
+        if name in ("connect", "disconnect"):
             # 연결 설정 화면에서 누른 경우 결과가 거기 보여야 한다.
             self.screens["connection"].set_link_message(text)
             self.cobot_manual_screen.activity_label.setText(text)
@@ -5665,6 +5496,8 @@ class OperatorWindow(QMainWindow):
 
     def _zone_reach_blocker(self, bottom_mm: float, height_mm: float) -> str:
         """ERUT 구역을 리프트 · 팔로 닿을 수 없으면 그 까닭(→ 400 E6003). 지금 리프트와 무관하다."""
+        if self._uses_start_z():
+            return reach_problem(self._zone_floor_mm(bottom_mm), height_mm, self._height_limits())
         vehicle = self.screens["vehicle"]
         bottom = max(float(bottom_mm), 0.0)
         top = bottom + max(float(height_mm), 0.0)
@@ -5686,7 +5519,8 @@ class OperatorWindow(QMainWindow):
         self.ros_status.send_value("scan_z_offset", value)
 
     def _send_scan_y_base(self, bottom_mm: float) -> None:
-        """이번 구역 아래 끝의 모재 높이 [mm] 를 로봇에 쓴다(359, 2026-11-23).
+        """이번 구역 아래 끝의 모재 높이 [mm] 를 로봇에 쓴다(359, 2026-11-23). v7 은 바닥 기준 높이다
+        (스캔 시작 높이 + 구역 아래 끝, 2026-12-08).
 
         로봇은 「이 값 + 지금 줄 높이」가 태스크 변수 up_clear_h 안이면 줄 바꿈에서 벽에서 up_clear_d
         만큼 물러섰다 오른다 — 받침대 위에 뜬 모재 아래 끝에 스캐너 홀더가 걸리지 않게. 노드가 칸을
@@ -5697,19 +5531,130 @@ class OperatorWindow(QMainWindow):
         if self.ros_status.writable("scan_y_base"):
             self.ros_status.send_value("scan_y_base", value)
 
-    def _sync_contact_height(self) -> None:
-        """저장한 그리퍼 접촉 위치의 Z(로봇 베이스 기준 mm)를 차량 설정의 「그리퍼 접촉 위치 높이」로 쓴다."""
-        vehicle = self.screens.get("vehicle") if hasattr(self, "screens") else None
-        if vehicle is None:
+    # ---- v7 스캔 시작 높이(2026-12-08) ------------------------------------------------
+    #: 그리퍼 부착 위치의 높이(플랜지 Z)를 RCS 가 정해 361 · 362 로 주는 로봇 태스크 판.
+    START_Z_TASKS = frozenset({"dusan_v7"})
+    #: 이번 구역 (첫 줄 바닥 높이, 세로) [mm] — 리프트가 선 뒤 로봇을 틀 때 다시 셈한다.
+    _start_z_zone: tuple[float, float] | None = None
+    #: 마지막으로 보낸 플랜지 Z [mm].
+    _start_z_mm: float | None = None
+
+    def _uses_start_z(self) -> bool:
+        version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
+        return version in self.START_Z_TASKS
+
+    def _height_limits(self) -> HeightLimits:
+        """높이 계산에 쓰는 한계 — 로봇 베이스 · 홀더는 스캔 작업 설정, 리프트 · 팔은 차량 설정.
+
+        팔 하강 한계 = 차량 설정 「그리퍼 접촉 위치 높이」, 상승 한계 = 「로봇팔 상승 한계」(둘 다 로봇 베이스
+        기준 플랜지 높이) — 지금 저장된 값을 그대로 쓴다(2026-12-08).
+        """
+        vehicle = self.screens["vehicle"]
+        setup = self.screens["scan_setup"]
+        eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
+        return HeightLimits(base_mm=setup.base_height_mm(), lift_max_mm=vehicle.lift_max_mm(),
+                            z_min_mm=vehicle.contact_height_mm(), z_max_mm=vehicle.reach_mm(),
+                            holder_drop_mm=setup.holder_drop_mm(eoat))
+
+    def _zone_floor_mm(self, bottom_mm: float) -> float:
+        """구역 첫 줄 탐촉자 중심의 바닥 높이 = 스캔 시작 높이(ERUT y 0) + 구역 아래 끝 y."""
+        return self.screens["scan_setup"].start_height_mm() + max(float(bottom_mm), 0.0)
+
+    def _cell_span_mm(self) -> float:
+        sequencer = getattr(self, "sequencer", None)
+        plan = sequencer.plan if sequencer is not None else None
+        if plan is not None:
+            return float(plan.cell_height)
+        return float(self.main_screen.rect_view.work_area()[1])
+
+    def _send_start_z(self, z_mm: float) -> bool:
+        """플랜지 Z 를 로봇에 쓴다(361 = 0.1 mm, 362 = 1 은 노드가 함께 쓴다)."""
+        self._start_z_mm = float(z_mm)
+        return self.ros_status.send_value("start_z", int(round(float(z_mm) * 10.0)))
+
+    def _start_z_blocker(self) -> str:
+        if self.ros_status.lacks_write("start_z"):
+            return ("로봇 제어 노드가 그리퍼 부착 높이 칸(레지스터 361 · 362)을 모릅니다 — RCS PC 에서 "
+                    "colcon build 를 다시 해야 합니다")
+        return ""
+
+    def _on_scan_start_edit(self, mm: float) -> None:
+        """메인 화면에서 스캔 시작 높이를 바꿨다 — 「스캔 작업 설정」에 넣고 저장한다(운전 모드 슬롯에도 들어간다)."""
+        setup = self.screens["scan_setup"]
+        setup.set_start_height(mm)
+        setup.save_requested.emit(setup.settings_scope, setup.values())
+        self.main_screen.show_activity(
+            f"스캔 시작 높이를 {float(mm):,.0f} mm (바닥 기준)로 바꿨습니다 — 다음 구역부터 로봇 높이를 이 값으로 셈합니다.")
+
+    def _refresh_scan_setup(self) -> None:
+        """메인 화면 제목 줄과 「스캔 작업 설정」의 계산 칸을 지금 값으로 맞춘다."""
+        if not hasattr(self, "screens") or "scan_setup" not in self.screens:
             return
-        entry = self._reference_poses.get("start_pose")
-        values = entry.get("values") if isinstance(entry, dict) else None
-        vehicle.set_saved_contact_height(float(values[2]) if values and len(values) > 2 else None)
+        setup = self.screens["scan_setup"]
+        start = setup.start_height_mm()
+        self.main_screen.set_scan_start(start)
+        setup.set_summary(self._start_height_preview(start, self._cell_span_mm()))
+
+    def _start_height_preview(self, start_mm: float, span_mm: float) -> str:
+        """시작 높이 · 구역 세로로 정해지는 리프트 · 플랜지 Z · 홀더 맨 아래를 한 문단으로(화면 표시용)."""
+        if not self._uses_start_z():
+            version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
+            return (f"로봇 태스크 {version} 은(는) 시작 높이를 쓰지 않습니다 — "
+                    f"{', '.join(sorted(self.START_Z_TASKS))} 에서만 씁니다.")
+        limits = self._height_limits()
+        plan = plan_start_height(start_mm, span_mm, max(float(self.lift.position), 0.0), limits)
+        eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
+        holder = {5: "5축 홀더", 8: "8축 홀더"}.get(eoat, "노그리퍼")
+        text = (f"첫 구역: 리프트 {plan.lift_mm:,.0f} mm · 플랜지 Z {plan.start_z_mm:,.0f} mm "
+                f"(= {start_mm:,.0f} − 베이스 {limits.base_mm:,.0f} − 리프트) · {holder} 맨 아래 "
+                f"{plan.holder_bottom_mm:,.0f} mm\n"
+                f"갈 수 있는 첫 줄 높이 {max(limits.lowest_mm, limits.holder_drop_mm):,.0f} mm ~ 구역 위 끝 "
+                f"{limits.top_mm:,.0f} mm (팔 {limits.z_min_mm:,.0f} ~ {limits.z_max_mm:,.0f} · 리프트 "
+                f"0 ~ {limits.lift_max_mm:,.0f})")
+        if plan.reason:
+            text += f"\n⚠ {plan.reason}"
+        return text
+
+    def _move_lift_for_cell_v7(self, bottom_mm: float, height: float) -> None:
+        """v7 — 구역 첫 줄 바닥 높이 H 에서 리프트 · 플랜지 Z 를 정한다(services/scan_height)."""
+        floor = self._zone_floor_mm(bottom_mm)
+        plan = plan_start_height(floor, height, max(float(self.lift.position), 0.0),
+                                 self._height_limits())
+        reason = plan.reason or self._start_z_blocker()
+        if reason:
+            self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
+            return
+        self._start_z_zone = (floor, height)
+        self._send_start_z(plan.start_z_mm)
+        self._send_scan_y_base(floor)
+        self.main_screen.show_activity(
+            f"구역 {floor:,.0f}~{floor + height:,.0f} mm (바닥 기준) — 리프트 {plan.lift_mm:,.0f} mm, "
+            f"그리퍼 부착 높이(플랜지 Z) {plan.start_z_mm:,.0f} mm 로 스캔합니다.")
+        self.lift.move_to(plan.lift_mm, " mm")
+
+    def _confirm_start_z(self) -> bool:
+        """로봇을 틀기 전에 리프트가 실제로 선 높이에서 플랜지 Z 를 다시 셈해 보낸다(v7).
+
+        리프트는 목표에서 조금 어긋나 설 수 있다 — 그만큼 Z 로 맞춘다. 못 닿으면 틀지 않는다.
+        """
+        zone = self._start_z_zone or (self._zone_floor_mm(0.0), self._cell_span_mm())
+        plan = check_at_lift(zone[0], zone[1], max(float(self.lift.position), 0.0),
+                             self._height_limits())
+        reason = plan.reason or self._start_z_blocker()
+        if reason:
+            self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
+            return False
+        self._send_start_z(plan.start_z_mm)
+        self._send_scan_y_base(zone[0])
+        return True
 
     def _move_lift_for_cell(self, bottom_mm: float) -> None:
         """이번 구역 높이로 — 팔이 닿으면 리프트는 그대로 두고 팔을 든다(_plan_lift)."""
         plan = self.sequencer.plan
         height = float(plan.cell_height) if plan is not None else 0.0
+        if self._uses_start_z():
+            self._move_lift_for_cell_v7(bottom_mm, height)
+            return
         lift, offset, reason = self._plan_lift(bottom_mm, height)
         if reason:
             self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
@@ -6362,7 +6307,8 @@ class OperatorWindow(QMainWindow):
     # ---- 운전 모드 슬롯 --------------------------------------------------------
     #: 슬롯에 넣는 폼 화면 — 불러올 때 이 순서로 적용한다(2026-11-24: 연결 · 시스템 · 차량 설정도 넣는다.
     #: 예전에는 장비 고유값이라 뺐다). 연결이 먼저라야 차량 · 로봇 값이 맞는 장비로 간다.
-    MODE_FORM_SCOPES = ("system", "connection", "vehicle", "cobot")
+    #: 스캔 작업 설정(스캔 시작 높이 · 로봇 베이스 · 홀더 치수, 2026-12-08)도 넣는다 — 모재마다 시작 높이가 다르다.
+    MODE_FORM_SCOPES = ("system", "connection", "vehicle", "cobot", "scan_setup")
     #: 폼에 있어도 슬롯에서 빼는 항목 — 태스크 판은 robot_task 에 따로 있다.
     MODE_SKIP_FIELDS = ("태스크 판",)
 
@@ -6383,11 +6329,7 @@ class OperatorWindow(QMainWindow):
             for key in self.MODE_SKIP_FIELDS:      # 태스크 판은 robot_task 에 있다
                 values.pop(key, None)
             snap[scope] = values
-        # 로봇 기준 위치(스캔 대기 · 그리퍼 접촉) — 조그 화면에 저장한 값(2026-11-24). 작업마다 이 둘만 다르다.
-        snap["reference_poses"] = {
-            target: {"values": [float(v) for v in entry["values"]], "saved_at": entry.get("saved_at", "")}
-            for target, _labels in self.POSE_TARGETS.values()
-            if isinstance(entry := self._reference_poses.get(target), dict) and entry.get("values")}
+        # 로봇 기준 위치는 더 넣지 않는다(2026-12-08) — 펜던트 값을 쓰고, 높이는 스캔 시작 높이로 정한다.
         return snap
 
     def _save_mode_slot(self, slot: int, name: str) -> None:
@@ -6400,15 +6342,9 @@ class OperatorWindow(QMainWindow):
         modes = self.screens["modes"]
         modes.set_slots(self._mode_slots)
         self._set_current_mode(slot, name)
-        missing = [label for key, label in POSE_NAMES if key not in snap.get("reference_poses", {})]
-        if missing:
-            # 이 슬롯을 불러와도 빠진 위치는 그때의 값이 그대로 남는다 — 모재마다 다른 그리퍼 접촉 위치가 특히(2026-11-25).
-            modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다 — 저장 안 된 기준 위치: {' · '.join(missing)}"
-                              "(조그 화면에서 저장한 뒤 다시 저장하세요. 불러와도 그 위치는 바뀌지 않습니다).",
-                              "StatusWarn")
-        else:
-            modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(기준 위치 {len(POSE_NAMES)}개 포함).",
-                              "StatusGood")
+        start = float(snap.get("scan_setup", {}).get(ScanSetupScreen.START_FIELD, 0) or 0)
+        modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(스캔 시작 높이 {start:,.0f} mm 포함).",
+                          "StatusGood")
         self.data_recorder.log_event("정보", f"운전 모드 저장: 슬롯 {slot} '{name}'")
 
     def _clear_mode_slot(self, slot: int) -> None:
@@ -6433,11 +6369,6 @@ class OperatorWindow(QMainWindow):
             modes.show_status(f"슬롯 {slot}은(는) 비어 있습니다.", "StatusWarn")
             return
         name = snap.get("name", f"슬롯 {slot}")
-        poses = snap.get("reference_poses") or {}
-        if poses and self._robot_task_running():
-            modes.show_status("로봇 태스크가 도는 중에는 기준 위치가 든 운전 모드를 불러오지 않습니다 — 멈춘 뒤 "
-                              "불러오세요.", "StatusDanger")
-            return
         domain_before = self.screens["connection"].ros_domain_setting()
         # 0) 시스템 · 연결 · 차량 · Cobot 폼 — 저장 버튼을 누른 것과 같다(MODE_FORM_SCOPES 순서). 연결이 바뀌면
         #    ERUT · 로봇 · AGV 노드가 저장할 때처럼 다시 붙고, Cobot 속도는 로봇으로 간다.
@@ -6464,16 +6395,16 @@ class OperatorWindow(QMainWindow):
         # 3) 태스크 — 저장하고 경로를 넘기고, 한가하면 그 스캔 태스크를 불러온다
         if task:
             self._apply_task_choice(self._task_version, "운전 모드 태스크")
-        # 4) 로봇 기준 위치 — 파일 · 화면 · 로봇 레지스터(조그 화면 「저장」과 같다)
-        restored = self._restore_mode_poses(poses)
-        note = f" · 기준 위치 {restored}개({' · '.join(self._pose_names(poses))})" if restored else ""
-        kept = [name for key, name in POSE_NAMES if key not in poses and self._reference_poses.get(key)]
-        if kept:
-            # 받침대 높이가 다른 모재로 바꿀 때 가장 위험하다 — 앞 모재의 값이 남는다(2026-11-25).
-            note += f" · 슬롯에 없어 지금 값을 그대로 둔 위치: {' · '.join(kept)}"
+        # 4) 예전 슬롯의 로봇 기준 위치(reference_poses)는 쓰지 않는다(2026-12-08) — 펜던트 값 + 스캔 시작 높이.
+        note = ""
+        if snap.get("reference_poses"):
+            note += " · 예전 슬롯의 로봇 기준 위치는 쓰지 않습니다(펜던트 값 + 스캔 시작 높이)"
+        if "scan_setup" not in snap:
+            note += " · 스캔 시작 높이가 없는 예전 슬롯이라 지금 값을 그대로 둡니다"
         if self.screens["connection"].ros_domain_setting() != domain_before:
             note += " · ROS 도메인 ID 가 바뀌어 새 도메인으로 다시 붙습니다"
-        modes.show_status(f"슬롯 {slot} '{name}'을(를) 불러왔습니다{note}.", "StatusWarn" if kept else "StatusGood")
+        modes.show_status(f"슬롯 {slot} '{name}'을(를) 불러왔습니다{note}.",
+                          "StatusWarn" if "scan_setup" not in snap else "StatusGood")
         self._set_current_mode(slot, name)
         self.main_screen.show_activity(
             f"{'지난번 ' if startup else ''}운전 모드 '{name}'을(를) {'다시 ' if startup else ''}불러왔습니다{note}.")
@@ -6510,31 +6441,6 @@ class OperatorWindow(QMainWindow):
         if not self._current_mode:
             self.main_screen.set_current_mode(
                 f"슬롯 {slot} · {name} (불러오지 못함 — 설정 / 로그 › 운전 모드 저장에서 다시 불러오세요)")
-
-    @staticmethod
-    def _pose_names(poses: dict) -> list[str]:
-        return [name for key, name in POSE_NAMES if key in poses]
-
-    def _restore_mode_poses(self, poses: dict) -> int:
-        """슬롯의 기준 위치를 되살린다 — 슬롯에 있는 것만(없는 위치는 지우지 않는다). 되살린 개수."""
-        entries = {}
-        for command, (target, _labels) in self.POSE_TARGETS.items():
-            entry = poses.get(target)
-            values = entry.get("values") if isinstance(entry, dict) else None
-            if not values or len(values) != 6:
-                continue
-            entry = {"values": [float(v) for v in values], "saved_at": str(entry.get("saved_at") or "")}
-            entries[target] = entry
-            self._reference_poses[target] = entry
-            self._show_saved_pose(command, entry)
-            self.ros_status.send_pose(target, entry["values"])
-        if not entries:
-            return 0
-        if "start_pose" in entries:
-            self._sync_contact_height()
-        if restore_reference_poses(entries) is None:
-            self.main_screen.show_activity("운전 모드의 기준 위치를 파일에 저장하지 못했습니다(화면 · 로봇에는 넣었습니다).")
-        return len(entries)
 
     def _show_recorder_problem(self, message: str) -> None:
         self.main_screen.show_activity(f"운영 기록 문제: {message}")

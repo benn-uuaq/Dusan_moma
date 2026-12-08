@@ -708,3 +708,21 @@ def test_scan_y_base_goes_to_359_in_mm_and_is_clamped():
     node.cb_scan_y_base(Msg(-5))
     node.cb_scan_y_base(Msg(99999))
     assert node.robot_modbus.writes == [(359, 1100), (359, 0), (359, 32000)]
+
+
+def test_start_z_goes_to_361_signed_with_the_use_flag_on_362():
+    """v7 접근 시작 높이(툴 플랜지 Z, 0.1 mm, 음수 가능) → 361, 362 = 1. 범위 밖은 쓰지 않는다(2026-12-08)."""
+    import os
+    source = os.path.join(os.path.dirname(__file__), "..", "config", "modbus_registers.json")
+    entry = register_map.load(source).write_entry("start_z")
+    assert (entry.address, entry.count) == (361, 2)
+
+    node = make_node(map_data={
+        "scale": {"position_per_count": 0.1, "rotation_per_count": 1.0},
+        "read": {},
+        "write": {"start_z": {"address": 361, "count": 2, "kind": "raw"}},
+    })
+    Msg = type("Int32", (), {"__init__": lambda self, data=0: setattr(self, "data", data)})
+    node.cb_start_z(Msg(-1500))
+    node.cb_start_z(Msg(40000))
+    assert node.robot_modbus.writes == [(361, -1500), (362, 1)]

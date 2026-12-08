@@ -94,6 +94,9 @@ class RosTopics:
     # 이번 구역 아래 끝 높이 — 모재 아래 끝에서 [mm] (레지스터 359, 2026-11-23). 로봇이 바닥 근처
     # 줄 바꿈에서 벽에서 물러섰다 오르는 데 쓴다.
     SCAN_Y_BASE = "robot/command/scan_y_base"
+    # v7 그리퍼 부착 위치의 높이 = 플랜지 Z [0.1 mm, 부호 있음] (레지스터 361, 362 = 1 이면 씀 — 2026-12-08).
+    # RCS 가 스캔 시작 높이 − 로봇 베이스 높이 − 리프트로 계산한다(services/scan_height).
+    START_Z = "robot/command/start_z"
     JOG_JOINT = "robot/command/jog_joint"
     # 스캔 시작 허가(레지스터 267). 로봇이 원점에서 기다리는 것을 푼다.
     SCAN_GO = "robot/command/scan_go"
@@ -408,6 +411,7 @@ class RosStatusClient(QObject):
                     Int32, RosTopics.SCAN_Z_OFFSET, 10),
                 "scan_y_base": self._node.create_publisher(
                     Int32, RosTopics.SCAN_Y_BASE, 10),
+                "start_z": self._node.create_publisher(Int32, RosTopics.START_Z, 10),
                 "mark_go": self._node.create_publisher(Int32, RosTopics.MARK_GO, 10),
                 "vehicle_ready": self._node.create_publisher(
                     Int32, RosTopics.VEHICLE_READY, 10),
@@ -610,11 +614,14 @@ class RosStatusClient(QObject):
         client.call_async(request)
         return True
 
-    def set_task_paths(self, scan_path: str, mark_path: str) -> bool:
+    def set_task_paths(self, scan_path: str, mark_path: str,
+                       park_path: str = "", unpark_path: str = "") -> bool:
         """노드가 29999 `task -p` 로 불러올 스캔·마킹 태스크 경로를 바꾼다.
 
         노드는 load_scan_task / load_mark_task 를 받을 때마다 이 파라미터를
         다시 읽는다. 센서판·논센서판을 RCS 체크박스 하나로 고르기 위해서다.
+        받침대 거치 · 되돌리기 태스크(park · unpark)도 버전마다 폴더가 달라 함께 넘긴다(2026-12-08,
+        빈 문자열이면 그 파라미터는 그대로 둔다).
         """
         client = getattr(self, "_param_client", None)
         if client is None or not client.service_is_ready():
@@ -624,7 +631,10 @@ class RosStatusClient(QObject):
             Parameter(name=name, value=ParameterValue(
                 type=ParameterType.PARAMETER_STRING, string_value=str(value)))
             for name, value in (("scan_task_path", scan_path),
-                                ("mark_task_path", mark_path))
+                                ("mark_task_path", mark_path),
+                                ("park_task_path", park_path),
+                                ("unpark_task_path", unpark_path))
+            if value
         ]
         client.call_async(request)
         return True

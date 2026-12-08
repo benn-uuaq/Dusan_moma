@@ -534,24 +534,14 @@ def describe_mode(snap: dict[str, Any]) -> str:
         # 모재 거리는 850 mm 고정이다(2026-12-08 — 화면 입력칸을 뺐다).
         lines.append(f"차량: 주행 {num(vehicle.get('차량 주행 속도'))} mm/s · 모재 거리 850 mm(고정) · 리프트 {num(vehicle.get('리프트 한계 높이'))} mm "
                      f"({num(vehicle.get('리프트 속도'))} mm/s) · 정렬 {num(vehicle.get('정렬 최대 시간'))} s")
-    poses = snap.get("reference_poses") or {}
-    if "reference_poses" in snap:
-        names = []
-        for key, name in POSE_NAMES:
-            values = (poses.get(key) or {}).get("values") if key in poses else None
-            if not values:
-                continue
-            # 그리퍼 접촉 위치는 받침대 높이에 따라 달라진다 — 높이(z, 로봇 베이스 기준 mm)를 같이 보인다.
-            names.append(f"{name}(z {float(values[2]):,.1f} mm)" if key == "start_pose" and len(values) > 2 else name)
-        lines.append(f"로봇 기준 위치: {' · '.join(names) if names else '없음'}")
-        missing = [name for key, name in POSE_NAMES if key not in poses]
-        if missing:
-            lines.append(f"  없음(불러와도 지금 값 유지): {' · '.join(missing)}")
+    scan = snap.get("scan_setup") or {}
+    if scan:
+        # 스캔 시작 높이(바닥 기준, 2026-12-08) — 로봇 높이는 이 값으로 RCS 가 계산한다.
+        lines.append(f"스캔 시작 높이: {num(scan.get('스캔 시작 높이'))} mm (바닥) · 로봇 베이스 "
+                     f"{num(scan.get('로봇 베이스 높이'))} mm")
+    else:
+        lines.append("스캔 시작 높이: 없음(예전 슬롯 — 불러와도 지금 값 유지)")
     return "\n".join(lines)
-
-
-#: 로봇 기준 위치(조그 화면 「… 저장」) 이름.
-POSE_NAMES = (("standby_joint", "스캔 대기"), ("start_pose", "그리퍼 접촉"))
 
 
 def mode_timestamp() -> str:

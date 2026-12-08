@@ -344,8 +344,10 @@ def test_next_column_lowers_the_lift_and_frees_the_outrigger_before_driving(qtbo
 
 def test_next_band_up_in_the_same_column_raises_the_arm_not_the_lift(qtbot):
     """같은 세로 줄의 위 구간(y 780~1580): 로봇 세로 작업 범위(1600) 안이라 리프트는 0 그대로,
-    로봇이 팔을 780 mm 들어 스캔한다(2026-11-09 — 예전에는 리프트를 780 으로 올렸다)."""
+    로봇이 팔을 780 mm 들어 스캔한다(2026-11-09 — 예전에는 리프트를 780 으로 올렸다). v6 태스크."""
     window = _window(qtbot)
+    qtbot.waitUntil(lambda: not window._initial_scopes, timeout=5000)   # 켤 때 불러오기가 판을 덮지 않게
+    window._task_version = "dusan_v6"
     _tap(window)
     window.erut_session._calibrated = True
     window.main_screen.orbit_view.set_target_dimensions(1.69, 6.0)

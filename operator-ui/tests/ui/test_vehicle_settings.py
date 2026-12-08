@@ -60,7 +60,7 @@ def test_defaults_keep_todays_behaviour_and_lift_limit_is_5000(qtbot) -> None:
     vehicle.apply_values({vehicle.LIFT_MAX_FIELD: vehicle.DEFAULTS[vehicle.LIFT_MAX_FIELD]})
     assert vehicle.lift_max_mm() == 5000
     assert vehicle.reach_mm() == 1600                  # 로봇 상승 한계 — 베이스 위로
-    assert vehicle.contact_height_mm() == 0 and not vehicle.contact_from_saved_pose()
+    assert vehicle.contact_height_mm() == 0                # 로봇팔 하강 한계(예전 그리퍼 접촉 높이 칸)
     assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6600
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
     # 모재 거리는 850 mm 고정(2026-12-08) — 화면 입력칸은 없다.
@@ -204,7 +204,7 @@ def test_gripper_contact_height_sets_what_the_arm_reaches(qtbot) -> None:
     vehicle = _set(window, reach=960, contact=-300, lift_max=3500)
     assert vehicle.arm_reach_mm() == 1260
     assert vehicle.top_limit_mm() == 4760
-    assert "4,760" in vehicle.reach_label.text() and "이 화면 값" in vehicle.reach_label.text()
+    assert "4,760" in vehicle.reach_label.text() and "-300" in vehicle.reach_label.text()
 
     window.lift.reset(0.0)
     assert window._plan_lift(1100, 150) == (0.0, 1100.0, "")          # 위 끝 1250 — 리프트 그대로, 팔 1100
@@ -212,24 +212,6 @@ def test_gripper_contact_height_sets_what_the_arm_reaches(qtbot) -> None:
     assert window._zone_reach_blocker(4100, 600) == ""                 # 4700 ≤ 4760
     reason = window._zone_reach_blocker(4300, 600)                     # 4900 > 4760
     assert "4,900" in reason and "4,760" in reason and "-300" in reason
-    window.close()
-
-
-def test_saved_gripper_contact_pose_gives_the_contact_height(qtbot) -> None:
-    """조그 화면에 저장한 그리퍼 접촉 위치의 Z(로봇 베이스 기준)를 그대로 쓴다 — 칸은 잠긴다. 지우면 칸 값."""
-    window = _window(qtbot)
-    vehicle = _set(window, reach=960, contact=0)
-    window._reference_poses["start_pose"] = {"values": [700.0, 10.0, -452.4, 90.0, 0.0, -90.0]}
-    window._sync_contact_height()
-    assert vehicle.contact_height_mm() == pytest.approx(-452.4) and vehicle.contact_from_saved_pose()
-    assert not vehicle.field(vehicle.CONTACT_FIELD).isEnabled()
-    assert vehicle.arm_reach_mm() == pytest.approx(1412.4)
-    assert "저장한 그리퍼 접촉 위치" in vehicle.reach_label.text()
-    vehicle.apply_values({vehicle.CONTACT_FIELD: 100})                # 설정 파일의 옛 값이 와도
-    assert vehicle.contact_height_mm() == pytest.approx(-452.4), "저장한 접촉 위치가 이긴다"
-    window._reference_poses.pop("start_pose")
-    window._sync_contact_height()
-    assert vehicle.field(vehicle.CONTACT_FIELD).isEnabled() and not vehicle.contact_from_saved_pose()
     window.close()
 
 
