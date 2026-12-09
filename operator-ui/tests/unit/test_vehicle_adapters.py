@@ -26,6 +26,7 @@ class FakeVehicle(QObject):
         self.calls: list[tuple] = []
         self.last_status: dict = {}
         self.accept = True
+        self.plc_mode = -1          # 진단을 못 받음 — 자동 모드 규칙(HOLD 확인)을 쓰지 않는다
 
     def set_job(self, job_id, set_dist, set_speed, standoff=0.0, radius=0.0):
         self.calls.append(("set_job", job_id, round(set_dist, 6), set_speed))
@@ -325,9 +326,9 @@ def test_finish_waits_for_the_finish_state_even_when_released(car, qtbot) -> Non
     assert got["arrived"] == 0
     car.status(hold="RELEASE", state="FINISH")
     assert got["arrived"] == 1
-    finish.move_to(0)                                   # 이미 FINISH — 받았다는 답으로 끝난다
-    car.command_result.emit("finish", True, "accepted")
-    assert got["arrived"] == 2
+    finish.move_to(0)                                   # 이미 FINISH · RELEASE — 다시 보내지 않고 끝난다
+    qtbot.waitUntil(lambda: got["arrived"] == 2, timeout=1000)
+    assert car.calls.count(("finish",)) == 1, "FINISH 상태에서 또 보내면 PLC STOP 대기로 거절될 수 있다"
 
 
 def test_finish_rejected_or_error_is_a_problem(car, qtbot) -> None:
@@ -515,3 +516,113 @@ def test_finish_clears_a_leftover_align_and_resends(car, qtbot) -> None:
     qtbot.waitUntil(lambda: car.calls.count(("finish",)) == 2, timeout=1000)
     car.command_result.emit("finish", False, "ALIGN is active")      # 두 번째는 실패로 본다
     assert "ALIGN is active" in got["problem"][-1]
+
+
+# ---- 자동 모드(PLC DM001 = 2) 규칙 — 2026-12-09 현장: 홈 → 리프트 명령이 HOLD 아님으로 거절 ----------------
+def _auto_pair(car):
+    car.plc_mode = 2
+    out = VehicleOutriggerAdapter(car)
+    out.job_values = lambda: (0.1, 0.85, 0.0)
+    lift = VehicleLiftAdapter(car, speed_mps=0.05)
+    lift.holder = out
+    return out, lift
+
+
+def test_auto_lift_secures_the_vehicle_first_when_not_on_hold(car, qtbot) -> None:
+    """자동 모드의 리프트는 HOLD + 아웃트리거 고정에서만 받는다 — RCS 가 거리 0 작업으로 먼저 HOLD 를 만든다."""
+    out, lift = _auto_pair(car)
+    got = _spy(lift)
+    car.status(state="FINISH", hold="RELEASE", lift_h=0.5)
+    lift.move_to(0.0, " mm")
+    assert car.calls == [("set_job", "RCS-0001", 0.0, 0.1)], "리프트보다 고정(거리 0 작업)을 먼저"
+    car.command_result.emit("set_job", True, "accepted")
+    car.status(state="STOP", hold="RELEASE", job_id="RCS-0001", lift_h=0.5)
+    assert car.calls[-1] == ("control", "RUNNING", False, False)
+    car.status(state="RUNNING", hold="RELEASE", job_id="RCS-0001", lift_h=0.5)
+    car.status(state="HOLD", hold="SET", job_id="RCS-0001", lift_h=0.5)
+    assert car.calls[-1] == ("lift", "RCS-L0001", 0.0, 0.05), "HOLD 가 되면 리프트를 보낸다"
+    car.status(state="HOLD", hold="SET", lift_h=0.0, lift_state="FINISH")
+    assert got["arrived"] == 1 and got["problem"] == []
+
+
+def test_auto_lift_on_hold_goes_straight(car, qtbot) -> None:
+    _out, lift = _auto_pair(car)
+    car.status(state="HOLD", hold="SET", lift_h=0.0)
+    lift.move_to(800.0)
+    assert car.calls == [("lift", "RCS-L0001", 0.8, 0.05)]
+
+
+def test_lift_stop_keeps_the_vehicle_on_hold(car, qtbot) -> None:
+    """리프트를 세울 때 STOP 을 보내지 않는다 — STOP 이면 차량이 HOLD 를 벗어나 그 뒤 리프트가 모두 거절됐다.
+    지금 높이를 목표로 다시 줘 그 자리에 세운다(AGV 노드의 리프트 정지와 같다)."""
+    _out, lift = _auto_pair(car)
+    car.status(state="HOLD", hold="SET", lift_h=0.0)
+    lift.move_to(1000.0)
+    car.status(state="HOLD", hold="SET", lift_h=0.4, lift_state="RUNNING")
+    lift.pause()
+    assert not [c for c in car.calls if c[0] == "control"], "STOP · PAUSE 를 보내지 않는다"
+    assert car.calls[-1] == ("lift", "RCS-L0002", 0.4, 0.05)
+    lift.move_to(1000.0, label="재개")
+    assert car.calls[-1] == ("lift", "RCS-L0003", 1.0, 0.05), "HOLD 그대로라 재개가 받아들여진다"
+    lift.cancel()
+    assert car.calls[-1] == ("lift", "RCS-L0004", 0.4, 0.05)
+
+
+def test_lift_cancel_while_securing_drops_the_zero_job(car, qtbot) -> None:
+    out, lift = _auto_pair(car)
+    car.status(state="STOP", hold="RELEASE", lift_h=0.0)
+    lift.move_to(500.0)
+    car.command_result.emit("set_job", True, "accepted")
+    lift.cancel()
+    assert not lift.moving and not out.moving
+    assert car.calls[-1] == ("control", "STOP", False, True), "고정 작업은 job_cancel 로 버린다"
+    assert not [c for c in car.calls if c[0] == "lift"]
+
+
+def test_lift_not_sent_when_securing_fails(car, qtbot) -> None:
+    out, lift = _auto_pair(car)
+    got = _spy(lift)
+    out_got = _spy(out)
+    car.status(state="STOP", hold="RELEASE", lift_h=0.0)
+    lift.move_to(500.0)
+    car.command_result.emit("set_job", False, "set_job requires idle automatic mode")
+    assert out_got["problem"] and not got["problem"], "알람은 고정 쪽 한 번만"
+    assert not lift.moving and not [c for c in car.calls if c[0] == "lift"]
+
+
+def test_auto_outrigger_on_stop_with_outriggers_down_releases_then_holds(car, qtbot) -> None:
+    """자동 모드인데 STOP 에 아웃트리거만 내려가 있다(HOLD 에서 STOP 을 받았다) — 리프트 · 출발이 모두 거절되는
+    상태다. 리프트가 내려가 있으면 FINISH 로 풀고 거리 0 작업으로 다시 HOLD 를 만든다."""
+    out, _lift = _auto_pair(car)
+    got = _spy(out)
+    car.status(state="STOP", hold="SET", lift_h=0.0)
+    out.move_to(1)
+    assert car.calls == [("finish",)]
+    car.status(state="STOP", hold="RELEASE", lift_h=0.0)
+    assert len(car.calls) == 1, "FINISH 상태를 보기 전에는 작업을 보내지 않는다"
+    car.status(state="FINISH", hold="RELEASE", lift_h=0.0)
+    assert car.calls[-1] == ("set_job", "RCS-0001", 0.0, 0.1)
+    car.command_result.emit("set_job", True, "accepted")
+    car.status(state="STOP", hold="RELEASE", job_id="RCS-0001")
+    car.status(state="RUNNING", hold="RELEASE", job_id="RCS-0001")
+    car.status(state="HOLD", hold="SET", job_id="RCS-0001")
+    assert got["arrived"] == 1
+
+
+def test_auto_outrigger_down_with_the_lift_up_is_refused(car, qtbot) -> None:
+    out, _lift = _auto_pair(car)
+    got = _spy(out)
+    car.status(state="STOP", hold="SET", lift_h=1.2)
+    out.move_to(1)
+    assert car.calls == [], "리프트가 올라간 채 아웃트리거를 풀지 않는다"
+    assert got["problem"] and "1,200 mm" in got["problem"][0] and "수동" in got["problem"][0]
+
+
+def test_manual_mode_outriggers_down_count_as_secured(car, qtbot) -> None:
+    car.plc_mode = 0
+    out = VehicleOutriggerAdapter(car)
+    got = _spy(out)
+    car.status(state="STOP", hold="SET")
+    out.move_to(1)
+    qtbot.waitUntil(lambda: got["arrived"] == 1, timeout=1000)
+    assert car.calls == []

@@ -21,6 +21,14 @@ vehicle_sim 도 같은 규칙으로 돈다.
 
 차량이 ERROR 가 되거나, 명령이 거절되거나, 제한 시간을 넘기면 도착을 내지
 않고 `problem` 으로 알린다 — 시퀀서는 거기서 기다린 채로 멈춘다(정지로 끝낸다).
+
+자동 모드(PLC DM001 = 2)의 상태 규칙(AGV 노드 job_manager · plc작동조건.md, 2026-12-09 검토):
+  · 리프트는 **HOLD(DM002 = 2) + 아웃트리거 고정**일 때만 움직인다. STOP · FINISH 에서는 거절된다.
+  · HOLD 는 작업(주행 · 거리 0)이 도착해야만 된다 — RCS 가 거리 0 작업으로 스스로 만든다(외부를 기다리지 않는다).
+  · 주행(RUNNING)은 STOP · PAUSE 이고 아웃트리거가 풀렸을 때만 — HOLD 에서는 FINISH 를 먼저 보낸다.
+  · HOLD 에서 STOP · PAUSE 를 보내면 차량이 HOLD 를 벗어나 그 뒤 리프트가 모두 거절된다 — 리프트를 세울 때는
+    STOP 대신 지금 높이를 목표로 다시 준다(AGV 노드가 리프트를 멈출 때 하는 것과 같다).
+  · FINISH 상태에서는 STOP · PAUSE 를 받지 않는다(새 작업이나 job_cancel 만).
 """
 
 from __future__ import annotations
@@ -31,6 +39,20 @@ from .vehicle_client import FINISH_RESULT
 
 #: 차량이 서 있다고 볼 상태 — 이때만 RUNNING 을 보낸다(FINISH 에서 새 작업을 받으면 곧 STOP 이 된다).
 READY_TO_RUN = ("STOP", "PAUSE")
+#: PLC 시스템 모드 자동(DM001 = 2).
+PLC_AUTO = 2
+#: 리프트가 이 안 [mm] 이면 내려가 있다고 본다(아웃트리거를 풀어도 되는 높이).
+LIFT_DOWN_MM = 5.0
+
+
+def vehicle_auto(client) -> bool:
+    """차량 PLC 가 자동 모드(2)인가 — 모르면(진단이 안 옴) 거짓."""
+    return getattr(client, "plc_mode", -1) == PLC_AUTO
+
+
+def vehicle_held(status: dict) -> bool:
+    """자동 모드에서 리프트 · 로봇 작업을 해도 되는 고정 상태 — HOLD 이고 아웃트리거 고정."""
+    return status.get("state") == "HOLD" and status.get("hold") == "SET"
 
 
 class _VehicleStep(QObject):
@@ -350,21 +372,48 @@ class VehicleOutriggerAdapter(_JobStep):
     def __init__(self, client, parent: QObject | None = None) -> None:
         super().__init__("아웃트리거", client, parent)
         self._goal = "SET"
+        self._release_first = False   # 자동 모드인데 HOLD 없이 아웃트리거만 내려가 있다 — FINISH 로 풀고 다시 고정
 
     def _watched_commands(self) -> tuple[str, ...]:
         return ("set_job", "robot_control", FINISH_RESULT)
 
+    def _done(self, status: dict) -> bool:
+        """목표 상태인가. 자동 모드의 고정은 HOLD 까지 봐야 한다 — STOP 에 아웃트리거만 내려가 있으면 리프트가
+        거절된다(2026-12-09). 수동 모드는 아웃트리거만 본다(조작반 · 수동 화면에서 내린 것)."""
+        if self._goal == "RELEASE":
+            return status.get("hold") == "RELEASE"
+        if vehicle_auto(self._client):
+            return vehicle_held(status)
+        return status.get("hold") == "SET"
+
     def move_to(self, target: float | int, unit: str = "", label: str = "") -> None:
         self._target = float(target)
         self._goal = "SET" if self._target else "RELEASE"
+        self._release_first = False
         self._begin(label or ("고정" if self._goal == "SET" else "해제"))
         self._job_id = ""
         status = self._client.last_status
-        if status.get("hold") == self._goal:
+        if self._done(status):
             QTimer.singleShot(0, lambda: self._finish(True))
             return
         if self._goal == "SET" and status.get("state") == "HOLD":
             # 차량이 스스로 HOLD 하는 중이다(도착 · 정렬 끝) — 작업을 또 보내면 거절된다. 고정을 기다린다.
+            return
+        if self._goal == "SET" and status.get("hold") == "SET" and vehicle_auto(self._client):
+            # 자동 모드인데 HOLD 가 아닌 채 아웃트리거만 내려가 있다(HOLD 에서 STOP 을 받았거나 수동으로 내린 뒤
+            # 자동으로 바꿨다). 이대로는 출발(RUNNING)도 리프트도 거절된다 — FINISH 로 풀고 거리 0 작업으로 다시
+            # HOLD 를 만든다. 리프트가 올라가 있으면 아웃트리거를 풀면 안 된다 — 멈추고 알린다.
+            lift_mm = float(status.get("lift_h", 0.0) or 0.0) * 1000.0
+            if lift_mm > LIFT_DOWN_MM:
+                self._fail(f"차량이 HOLD 가 아닌데(state {status.get('state')}) 아웃트리거가 내려가 있고 리프트가 "
+                           f"{lift_mm:,.0f} mm 올라가 있습니다 — 자동 모드에서는 이 상태로 리프트를 움직일 수 없고, "
+                           "리프트가 올라간 채 아웃트리거를 풀 수도 없습니다. 차량 조작반을 수동으로 바꿔 리프트를 "
+                           "내린 뒤 자동으로 돌리세요")
+                return
+            self._release_first = True
+            self.activity.emit("[차량] HOLD 없이 아웃트리거만 내려가 있어 작업 끝(FINISH)으로 풀고 다시 고정합니다.")
+            if not self._client.finish_job():
+                self._fail("작업 끝(FINISH)을 보내지 못했습니다")
             return
         if self._goal == "SET":
             if not self._send_job(0.0):
@@ -384,14 +433,30 @@ class VehicleOutriggerAdapter(_JobStep):
             self._drop_job()
 
     def _track(self, status: dict) -> None:
-        if self._moving and self._goal == "SET":
-            self._try_run(status)
         hold = status.get("hold")
         self._position = 1.0 if hold == "SET" else 0.0
-        if not self._moving or hold != self._goal:
+        if not self._moving:
+            return
+        if self._release_first:
+            # FINISH 로 풀렸다 — 이제 거리 0 작업으로 HOLD 를 만든다.
+            if status.get("state") == "FINISH" and hold == "RELEASE":
+                self._release_first = False
+                if not self._send_job(0.0):
+                    self._fail("고정 작업(거리 0 SetJob)을 보내지 못했습니다")
+            return
+        if self._goal == "SET" and hold == "SET" and status.get("state") == "HOLD":
+            # 이미 HOLD 다(보낼 때 본 상태가 늦었거나 차량이 스스로 고정했다) — 출발 거절로 보지 않고 끝낸다.
+            # 등록만 된 거리 0 작업은 다음 주행 전 작업 끝(FINISH)이 지운다.
+            self._run_pending = False
+            self._finish(True)
+            return
+        if self._goal == "SET":
+            self._try_run(status)
+        if hold != self._goal:
             return
         if status.get("state") != ("HOLD" if self._goal == "SET" else "FINISH"):
-            return
+            if not (self._goal == "SET" and not vehicle_auto(self._client) and self._done(status)):
+                return
         self._finish(True)
 
 
@@ -418,6 +483,11 @@ class VehicleFinishAdapter(_VehicleStep):
         self._accepted = False
         self._align_cleared = False
         self._begin(label or "홀딩 해제 · 아웃트리거 올림")
+        status = self._client.last_status
+        if status.get("state") == "FINISH" and status.get("hold") == "RELEASE":
+            # 이미 작업 끝 상태다 — 다시 보내면 「waiting for PLC STOP feedback」으로 거절될 수 있다(2026-12-09).
+            QTimer.singleShot(0, lambda: self._finish(True))
+            return
         if not self._client.finish_job():
             self._fail("작업 끝(FINISH)을 보내지 못했습니다")
 
@@ -481,18 +551,76 @@ class VehicleLiftAdapter(_VehicleStep):
         #: 전체 속도 비율(메인 화면 속도 바) — 보내는 리프트 속도 = speed_mps × 이 값(2026-11-26).
         self.speed_scale = 1.0
         self._count = 0
+        #: 자동 모드에서 차량을 HOLD 로 만드는 어댑터(VehicleOutriggerAdapter) — 앱이 넣는다. 없으면 고정하지
+        #: 않고 그대로 보낸다(차량이 거절하면 실패).
+        self.holder = None
+        self._waiting_hold = False
+
+    def _speed(self) -> float:
+        return self.speed_mps * max(0.0, min(float(self.speed_scale), 1.0))
 
     def move_to(self, target: float | int, unit: str = "", label: str = "") -> None:
         self._target = float(target)
         self._state_seen = False              # 이번 명령의 RUNNING · PAUSED 를 봤는가 — 지난 명령 것은 지운다
+        self._waiting_hold = False
         self._begin(label or f"{target:g}{unit}")
         if abs(self._position - self._target) <= self.TOLERANCE_MM and self._client.last_status:
             QTimer.singleShot(0, lambda: self._finish(True))
             return
+        status = self._client.last_status
+        if self.holder is not None and vehicle_auto(self._client) and not vehicle_held(status):
+            # 자동 모드의 리프트는 HOLD(아웃트리거 고정)에서만 움직인다 — RCS 가 거리 0 작업으로 먼저 고정한다
+            # (2026-12-09 현장: STOP · FINISH 에서 리프트를 보내 거절됐다).
+            self._waiting_hold = True
+            self.activity.emit(f"[차량] 리프트를 움직이려면 차량이 HOLD(아웃트리거 고정)여야 합니다 — 지금 "
+                               f"{status.get('state') or '?'} · 아웃트리거 {status.get('hold') or '?'}. 먼저 고정합니다.")
+            self._hook_holder()
+            self.holder.move_to(1, " 고정", label="리프트 전 차량 고정")
+            return
+        self._send()
+
+    def _send(self) -> None:
         self._count += 1
-        speed = self.speed_mps * max(0.0, min(float(self.speed_scale), 1.0))
-        if not self._client.lift(f"RCS-L{self._count:04d}", self._target / 1000.0, speed):
+        if not self._client.lift(f"RCS-L{self._count:04d}", self._target / 1000.0, self._speed()):
             self._fail("명령을 보내지 못했습니다")
+
+    def _hook_holder(self) -> None:
+        if getattr(self, "_holder_hooked", None) is self.holder:
+            return
+        self._holder_hooked = self.holder
+        self.holder.arrived.connect(self._on_held)
+        self.holder.problem.connect(self._on_hold_problem)
+
+    def _on_held(self) -> None:
+        if self._moving and self._waiting_hold:
+            self._waiting_hold = False
+            self._timer.start(getattr(self, "_timeout_ms", self.TIMEOUT_MS))
+            self._send()
+
+    def _on_hold_problem(self, _message: str) -> None:
+        # 고정 어댑터가 이미 problem(E2001)을 냈다 — 여기서는 기다림만 접는다(알람을 두 번 내지 않는다).
+        if self._moving and self._waiting_hold:
+            self._waiting_hold = False
+            self._finish(False)
+            self.activity.emit(f"[차량] 리프트 {self._label}: 차량을 고정하지 못해 보내지 않았습니다.")
+
+    def cancel(self) -> None:
+        """멈춤 — STOP 을 보내지 않는다(2026-12-09). 자동 모드에서 STOP 은 차량을 HOLD 에서 빼 그 뒤 리프트가 모두
+        거절됐다. 대신 지금 높이를 목표로 다시 줘 그 자리에 세운다(AGV 노드가 리프트를 멈출 때와 같다)."""
+        if not self._moving:
+            return
+        waiting = self._waiting_hold
+        self._waiting_hold = False
+        self._finish(False)
+        if waiting:
+            if self.holder is not None and self.holder.moving:
+                self.holder.cancel()
+            return
+        status = self._client.last_status
+        if vehicle_auto(self._client) and not vehicle_held(status):
+            return                             # HOLD 가 아니면 차량이 이미 리프트를 세웠다
+        self._count += 1
+        self._client.lift(f"RCS-L{self._count:04d}", self._position / 1000.0, self._speed())
 
     def _track(self, status: dict) -> None:
         self._position = float(status.get("lift_h", 0.0)) * 1000.0

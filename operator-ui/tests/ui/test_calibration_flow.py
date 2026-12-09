@@ -17,9 +17,11 @@ def _window(qtbot):
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     window._work_area_extra = {"eoat_w_mm": 0.0, "eoat_h_mm": 0.0, "eoat_type": 0.0}
-    # 모재 거리는 850 mm 고정이다(2026-12-08). 이 파일은 구역 배치만 보므로 거리 0(배율 = 폭만)으로 둔다 —
-    # 850 환산은 test_vehicle_settings 가 본다.
-    window.screens["vehicle"].STANDOFF_MM = 0.0
+    # 모재 거리는 850 mm 고정이다(2026-12-08). 이 파일은 구역 배치만 보므로 거리 0 · 거리 센서 간격 0(배율 = 폭만)
+    # 으로 둔다 — 850 · 센서 간격 806 환산은 test_vehicle_settings 가 본다.
+    vehicle = window.screens["vehicle"]
+    vehicle.STANDOFF_MM = 0.0
+    vehicle.field(vehicle.SENSOR_GAP_FIELD).setValue(0)
     return window
 
 

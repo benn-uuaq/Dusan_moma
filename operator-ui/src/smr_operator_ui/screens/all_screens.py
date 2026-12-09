@@ -110,7 +110,9 @@ class ManualScreen(BaseScreen):
     화면은 명령만 알린다(manual_requested / lift_requested / odometry_reset_requested /
     stop_requested / reset_requested).
     앱이 차량 제어가 'ROS 차량 노드'이고 상태가 들어올 때만 버튼을 연다.
-    로봇이 동작 중이면 주행·아웃트리거 해제·리프트 이동을 잠근다(set_interlock).
+    버튼은 잠그지 않는다(2026-12-09) — 누를 때 앱의 `blocker(kind)` 로 묻고, 안 되면 보내지 않고
+    `refused` 로 까닭을 알린다(앱이 팝업으로 안내). kind: drive · lift · outrigger_set · outrigger_release · pose.
+    set_interlock 은 안내 줄과, 조그 중 인터락이 걸리면 조그를 놓는 데만 쓴다.
     """
 
     manual_requested = pyqtSignal(dict)
@@ -120,6 +122,8 @@ class ManualScreen(BaseScreen):
     odometry_reset_requested = pyqtSignal(float, float, float)
     stop_requested = pyqtSignal()
     reset_requested = pyqtSignal()
+    #: 누른 동작을 보내지 않았다 — 까닭(앱이 팝업으로 안내한다, 2026-12-09).
+    refused = pyqtSignal(str)
 
     REPEAT_MS = 200
 
@@ -132,6 +136,8 @@ class ManualScreen(BaseScreen):
         # 리프트만 따로 잠근다(2026-11-26) — 팔이 받침대 위면 주행은 되지만 리프트는 안 된다.
         self._lift_interlock = False
         self._lift_interlock_reason = ""
+        #: 누를 때 묻는 거절 까닭 — 앱이 바꿔 넣는다(모드 · 로봇 자세). 기본은 set_interlock 으로 받은 까닭.
+        self.blocker = self._interlock_block
         self.confirm = lambda text: QMessageBox.question(
             self, "차량 원점/초기화", text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -192,8 +198,8 @@ class ManualScreen(BaseScreen):
         self.outrigger_release_button = QPushButton("전체 올리기 (해제)")
         for b in (self.outrigger_set_button, self.outrigger_release_button):
             b.setMinimumHeight(56)
-        self.outrigger_set_button.clicked.connect(lambda: self._send({"cmd_outrg_set": 2}))
-        self.outrigger_release_button.clicked.connect(lambda: self._send({"cmd_outrg_set": 1}))
+        self.outrigger_set_button.clicked.connect(lambda: self._outrigger(2))
+        self.outrigger_release_button.clicked.connect(lambda: self._outrigger(1))
         sets.addWidget(self.outrigger_set_button); sets.addWidget(self.outrigger_release_button)
         o.addLayout(sets)
         # 홀드 확인 램프(2026-11-24) — 차량 상태의 hold(SET · RELEASE) · state(HOLD).
@@ -289,25 +295,23 @@ class ManualScreen(BaseScreen):
         self._refresh_enabled()
 
     def _refresh_enabled(self, reason: str = "") -> None:
-        free = self._enabled and not self._interlock
-        for b in (*self.jog_buttons.values(), self.outrigger_release_button, self.pose_button):
-            b.setEnabled(free)
-        self.lift_button.setEnabled(free and not self._lift_interlock)
-        for b in (self.outrigger_set_button, self.reset_button, self.init_button, self.stop_button):
+        # 버튼은 잠그지 않는다(2026-12-09) — 차량에 보낼 수 있으면 다 연다. 안 되는 것은 누를 때 거절 · 안내.
+        for b in (*self.jog_buttons.values(), self.outrigger_release_button, self.pose_button, self.lift_button,
+                  self.outrigger_set_button, self.reset_button, self.init_button, self.stop_button):
             b.setEnabled(self._enabled)
-        if not free and self._held is not None:
-            self._release()
+        if (not self._enabled or self._interlock) and self._held is not None:
+            self._release()                     # 조그 중에 로봇이 움직이기 시작했다 — 놓는다
         if not self._enabled:
             self.set_hold_lamp(None)
             self.notice.setText(reason or "차량 상태가 들어오지 않습니다 — 차량 제어 노드를 확인하세요.")
         elif self._interlock:
             why = getattr(self, "_interlock_reason", "") or "로봇이 동작 중입니다"
             self.notice.setText(
-                f"안전 인터락 — {why}. 주행·아웃트리거 해제·리프트 이동을 잠갔습니다.")
+                f"안전 인터락 — {why}. 지금은 주행 · 아웃트리거 해제 · 리프트 이동을 거절합니다.")
         elif self._lift_interlock:
             why = self._lift_interlock_reason or "로봇이 홈 위치에 있지 않습니다"
             self.notice.setText(
-                f"안전 인터락 — {why}. 리프트 이동을 잠갔습니다(주행은 됩니다) — "
+                f"안전 인터락 — {why}. 지금은 리프트 이동을 거절합니다 — "
                 "「로봇 홈」으로 팔을 받침대에서 되돌린 뒤 움직이세요.")
         else:
             self.notice.setText("")
@@ -334,12 +338,36 @@ class ManualScreen(BaseScreen):
         self.set_hold_lamp(status)
 
     # ---- 명령 --------------------------------------------------------------
+    def _interlock_block(self, kind: str) -> str:
+        """기본 거절 까닭 — set_interlock 으로 받은 것. 앱은 blocker 를 자기 판단으로 바꿔 넣는다."""
+        if kind in ("drive", "outrigger_release", "pose") and self._interlock:
+            return self._interlock_reason or "로봇이 동작 중입니다"
+        if kind == "lift" and self._lift_interlock:
+            return self._lift_interlock_reason or "로봇이 홈 위치에 있지 않습니다"
+        return ""
+
+    def _allowed(self, kind: str) -> bool:
+        """보내도 되는가 — 안 되면 까닭을 refused 로 알리고 결과 줄에도 남긴다."""
+        if not self._enabled:
+            return False
+        reason = self.blocker(kind)
+        if reason:
+            self.show_result(f"거절 — {reason}")
+            self.refused.emit(reason)
+            return False
+        return True
+
     def _send(self, fields: dict) -> None:
         if self._enabled:
             self.manual_requested.emit(dict(fields))
 
+    def _outrigger(self, value: int) -> None:
+        """2 = 전체 내리기(고정), 1 = 전체 올리기(해제)."""
+        if self._allowed("outrigger_set" if value == 2 else "outrigger_release"):
+            self._send({"cmd_outrg_set": value})
+
     def _hold(self, fields: dict) -> None:
-        if not self._enabled or self._interlock:
+        if not self._allowed("drive"):
             return
         self._held = dict(fields)
         self._send(self._held)
@@ -360,7 +388,7 @@ class ManualScreen(BaseScreen):
         self.stop_requested.emit()
 
     def _move_lift(self) -> None:
-        if self._enabled and not self._interlock and not self._lift_interlock:
+        if self._allowed("lift"):
             self.lift_requested.emit(self.lift_target.value() / 1000.0)
 
     #: 홀드 램프 색 — 켜짐(고정) · 꺼짐(해제) · 모름.
@@ -387,7 +415,7 @@ class ManualScreen(BaseScreen):
 
     def _reset_odometry(self) -> None:
         """입력한 x · y [m] · yaw [°] 로 차량 위치를 다시 맞춘다 — 보내는 값은 rad."""
-        if not self._enabled or self._interlock:
+        if not self._allowed("pose"):
             return
         x, y, yaw_deg = (self.pose_inputs[k].value() for k in ("x", "y", "yaw"))
         if self.confirm(f"차량 위치를 x {x:.3f} m · y {y:.3f} m · yaw {yaw_deg:.1f}° 로 다시 맞춥니다."):
@@ -1069,21 +1097,27 @@ class VehicleSettingsScreen(FormScreen):
     """차량(AGV · 리프트) 설정 — 원주 거리 환산 · 리프트 한계 · 그리퍼 접촉 위치 높이 · 상승 한계 · 주행 속도.
 
     차량은 모재(벽)에서 모재 거리(850 mm 고정, 2026-12-08)만큼 떨어져, 차량 폭의 가운데를 기준으로
-    모재를 돈다. 모재 표면에서 s 만큼 옮기려면 차량은 s × (R + 거리 + 폭/2) ÷ R 만큼
-    달려야 한다(R = 모재 반지름) — 거리와 이 화면의 차량 폭으로 RCS 가 환산한다(2026-11-09).
+    모재를 돈다. 모재 표면에서 s 만큼 옮기려면 차량은 s × R_v ÷ R 만큼 달려야 한다(R = 모재 반지름,
+    R_v = 모재 중심 ↔ 차량 중심) — 거리와 이 화면의 차량 폭 · 거리 센서 간격으로 RCS 가 환산한다.
+
+    거리 센서 두 개(간격 g, 차량 가운데에서 양쪽 g/2)는 차량 옆면에 수직으로 모재까지를 재고, 차량은 둘 다
+    850 이 되게 붙는다. 센서 빛은 모재 맨 앞(차량 가운데 앞)이 아니라 g/2 옆에 닿아, 차량 옆면은 모재 맨 앞에서
+    850 보다 h = R − √(R² − (g/2)²) 만큼 가깝다(2026-12-09, 센서 간격 806 mm). 그래서
+    R_v = √(R² − (g/2)²) + 850 + 폭/2 — 센서 간격 0 이면 예전 식 R + 850 + 폭/2 와 같다.
     """
 
     WIDTH_FIELD = "차량 폭"
+    #: 모재 거리 센서(레이저) 두 개 사이 [mm] — 차량 진행 방향, 차량 가운데에서 양쪽 반씩(2026-12-09 도면 806.16).
+    SENSOR_GAP_FIELD = "거리 센서 간격"
     #: 예전 「모재 거리 유지」 입력칸 이름(저장 키). 화면에서 뺐다 — 저장된 옛 값은 읽지 않는다.
     STANDOFF_FIELD = "모재 거리 유지"
     #: 벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08). SetJob.standoff 로 차량에 싣고 주행 배율에 쓴다.
     #: 차량 가이드 센서 값(sen1 · sen2)은 차량 상태 화면에 보이기만 한다 — 주행 중에 튀는 값은 보지 않는다.
     STANDOFF_MM = 850.0
     LIFT_MAX_FIELD = "리프트 한계 높이"
-    #: 그리퍼 접촉 위치(작업 높이 0 = 모재 아래 끝, 리프트 최하단에서 티칭)의 높이 — 로봇 베이스 기준 [mm],
-    #: 베이스보다 아래면 음수(2026-11-23). 예전 「로봇 베이스 높이」(시작 위치 ↔ 베이스, 손으로 넣던 값)를 바꿨다.
-    #: 2026-12-08 부터 「로봇팔 하강 한계」로 보인다(저장 키는 그대로) — RCS 는 그리퍼 접촉 위치를 더 저장하지 않는다.
-    CONTACT_FIELD = "그리퍼 접촉 높이"
+    #: 예전 「로봇팔 하강 한계」(그리퍼 접촉 높이) 저장 키 — 2026-12-09 에 뺐다(높이는 스캔 시작 높이로 셈한다).
+    #: 저장된 옛 값은 읽지 않는다.
+    OLD_CONTACT_FIELD = "그리퍼 접촉 높이"
     REACH_FIELD = "로봇 상승 한계"
     SPEED_FIELD = "차량 주행 속도"
     #: 리프트 속도 [mm/s] — 자동 작업의 SetMvLift.set_speed 로 싣는다. 수동 화면 리프트 속도는 PLC 가
@@ -1103,16 +1137,15 @@ class VehicleSettingsScreen(FormScreen):
     BATTERY_MIN_FIELD = "배터리 최소"
     #: 예전 칸 이름 — 저장된 설정에 이것만 있으면 그 값을 옮겨 쓴다.
     OLD_ALIGN_FIELD = "곡판 QR 정렬 최대 시간"
-    #: 처음 값. 폭 · 거리 0 이면 배율 1(예전과 같다), 그리퍼 접촉 높이 0 이면 팔은 접촉 위치에서
-    #: 상승 한계만큼만 닿는 것으로 본다 — 그리퍼 접촉 위치를 저장하거나 실측값을 넣는다.
-    DEFAULTS = {WIDTH_FIELD: 0, LIFT_MAX_FIELD: 5000,
-                CONTACT_FIELD: 0, REACH_FIELD: 1600, SPEED_FIELD: 100,
+    #: 처음 값. 폭 0 이면 배율 1(예전과 같다).
+    DEFAULTS = {WIDTH_FIELD: 0, SENSOR_GAP_FIELD: 806, LIFT_MAX_FIELD: 5000,
+                REACH_FIELD: 1600, SPEED_FIELD: 100,
                 ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
         WIDTH_FIELD: "차량 폭 (모재 쪽 면 ↔ 바깥 면)",
+        SENSOR_GAP_FIELD: "거리 센서 간격 (모재 거리 센서 두 개 사이)",
         LIFT_MAX_FIELD: "리프트 한계 높이",
         LIFT_SPEED_FIELD: "리프트 속도",
-        CONTACT_FIELD: "로봇팔 하강 한계 (로봇 베이스 기준 플랜지 높이, 아래면 −)",
         REACH_FIELD: "로봇팔 상승 한계 (로봇 베이스 기준 플랜지 높이)",
         SPEED_FIELD: "차량 주행 속도",
         ALIGN_FIELD: "정렬 최대 시간 (QR 정렬 + 아웃트리거 고정)",
@@ -1132,6 +1165,10 @@ class VehicleSettingsScreen(FormScreen):
         for label in (self.center_label, self.scale_label, self.reach_label):
             label.setWordWrap(True)
         width = mm(self.DEFAULTS[self.WIDTH_FIELD], 5000)
+        sensor_gap = mm(self.DEFAULTS[self.SENSOR_GAP_FIELD], 3000)
+        sensor_gap.setToolTip("모재까지 거리를 재는 레이저 센서 두 개 사이(차량 진행 방향). 차량은 두 센서가 모두 "
+                              f"{self.STANDOFF_MM:,.0f} mm 가 되게 붙는데, 둥근 모재에서는 센서가 모재 맨 앞이 아닌 "
+                              "옆을 재서 차량이 그만큼 더 붙습니다 — 주행 거리 환산에 넣습니다. 0 이면 넣지 않습니다.")
         # 상한은 AGV 노드가 받는 값(SetJob.set_speed ≤ 0.98 m/s — 차량 MAX_SPEED 980 mm/s, 2026-11-23).
         speed = mm(self.DEFAULTS[self.SPEED_FIELD], self.MAX_SPEED_MM_S, " mm/s")
         speed.setMinimum(10)
@@ -1150,19 +1187,19 @@ class VehicleSettingsScreen(FormScreen):
         lift_speed.setMinimum(1)
         lift_speed.setToolTip("자동 작업에서 리프트를 움직이는 속도(SetMvLift · lift_control). 수동 제어 화면은 "
                               f"PLC 속도를 씁니다. 상한 {self.MAX_LIFT_SPEED_MM_S} mm/s — AGV 노드 max_lift_speed.")
-        contact = mm(self.DEFAULTS[self.CONTACT_FIELD], 3000)
-        contact.setMinimum(-3000)
         reach = mm(self.DEFAULTS[self.REACH_FIELD], 3000)
         super().__init__(
             "vehicle", "차량 설정",
-            f"차량은 모재(벽)에서 {self.STANDOFF_MM:,.0f} mm(고정) 떨어져 차량 폭의 가운데를 기준으로 모재를 돕니다 — "
-            "모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 차량 폭으로 이동 거리를 환산합니다. "
-            "로봇팔 하강 · 상승 한계는 로봇 베이스 기준 플랜지 높이입니다. 태스크 v7 은 스캔 작업 설정의 스캔 시작 "
-            "높이로 리프트와 그리퍼 부착 높이(플랜지 Z)를 정하는데, 플랜지 Z 가 이 두 한계 안에 들도록 합니다 — "
-            "지금 리프트로 되면 리프트를 그대로 두고, 리프트는 한계 높이까지만 올립니다.",
+            f"차량은 거리 센서 두 개가 모두 모재(벽)에서 {self.STANDOFF_MM:,.0f} mm(고정)가 되게 붙어 차량 폭의 가운데를 "
+            "기준으로 모재를 돕니다 — 모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 차량 폭 · "
+            "거리 센서 간격으로 이동 거리를 환산합니다(둥근 모재에서는 센서가 모재 옆을 재서 차량이 그만큼 더 붙습니다). "
+            "로봇팔 상승 한계는 로봇 베이스 기준 플랜지 높이입니다. 태스크 v7 은 스캔 작업 설정의 스캔 시작 높이로 "
+            "리프트와 그리퍼 부착 높이(플랜지 Z)를 정합니다 — 리프트는 구역 위 끝이 팔 상승 한계에 들어오는 가장 "
+            "낮은 높이(리프트 한계 높이까지)로 올리고, 나머지는 플랜지 Z 로 맞춥니다.",
             [
                 ("주행 · 원주 이동 환산", None),
                 (self.WIDTH_FIELD, width),
+                (self.SENSOR_GAP_FIELD, sensor_gap),
                 ("벽 ↔ 차량 중심", self.center_label),
                 ("주행 배율", self.scale_label),
                 (self.SPEED_FIELD, speed),
@@ -1171,13 +1208,12 @@ class VehicleSettingsScreen(FormScreen):
                 ("리프트 · 로봇 높이", None),
                 (self.LIFT_MAX_FIELD, lift_max),
                 (self.LIFT_SPEED_FIELD, lift_speed),
-                (self.CONTACT_FIELD, contact),
                 (self.REACH_FIELD, reach),
                 ("작업 가능 높이", self.reach_label),
             ],
             columns=2,
         )
-        for box in (width, lift_max, contact, reach, speed):
+        for box in (width, sensor_gap, lift_max, reach, speed):
             box.valueChanged.connect(lambda _v: self._update_derived())
         self._update_derived()
 
@@ -1186,6 +1222,10 @@ class VehicleSettingsScreen(FormScreen):
 
     def width_mm(self) -> float:
         return self._number(self.WIDTH_FIELD)
+
+    def sensor_gap_mm(self) -> float:
+        """모재 거리 센서 두 개 사이 [mm] (2026-12-09)."""
+        return self._number(self.SENSOR_GAP_FIELD)
 
     def standoff_mm(self) -> float:
         """벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08, 화면 입력칸은 뺐다)."""
@@ -1198,23 +1238,15 @@ class VehicleSettingsScreen(FormScreen):
         """로봇팔 상승 한계 — 로봇 베이스 기준으로 플랜지가 오를 수 있는 높이 [mm]."""
         return self._number(self.REACH_FIELD)
 
-    def contact_height_mm(self) -> float:
-        """로봇팔 하강 한계 — 로봇 베이스 기준 플랜지 높이 [mm], 베이스보다 아래면 음수.
-
-        예전에는 그리퍼 접촉 위치(높이 0)의 높이였다 — 같은 칸을 그대로 쓴다(2026-12-08).
-        """
-        return self._number(self.CONTACT_FIELD)
-
     def arm_reach_mm(self) -> float:
-        """리프트를 그대로 두고 그리퍼 접촉 위치(높이 0)에서 팔로 닿는 높이 = 상승 한계 − 접촉 위치 높이.
+        """리프트를 그대로 두고 팔로 닿는 높이(v6 전 태스크의 리프트 계산) = 로봇팔 상승 한계.
 
-        예: 상승 한계 960, 그리퍼 접촉 위치가 베이스보다 300 아래(−300)면 1260 — 구역 위 끝이 그 안이면
-        리프트를 올리지 않고 팔을 든다.
+        예전에는 「상승 한계 − 하강 한계(그리퍼 접촉 높이)」였다 — 하강 한계 칸을 뺐다(2026-12-09).
         """
-        return self.reach_mm() - self.contact_height_mm()
+        return self.reach_mm()
 
     def top_limit_mm(self) -> float:
-        """최대 작업 가능 높이 = 리프트 한계 + 로봇팔 상승 한계 − 그리퍼 접촉 위치 높이.
+        """최대 작업 가능 높이(v6 전 태스크, 모재 아래 끝 기준) = 리프트 한계 + 로봇팔 상승 한계.
 
         로봇 태스크에는 이 검사가 없고 RCS 가 구역을 받을 때 · 리프트를 정할 때 본다.
         """
@@ -1239,17 +1271,37 @@ class VehicleSettingsScreen(FormScreen):
         """ERUT 에 알리는 캘리브레이션 시간 [s] — 정렬 최대 시간과 같다(2026-11-24)."""
         return self.align_time_s()
 
-    def center_distance_mm(self) -> float:
-        """벽 ↔ 차량 중심(회전 · 주행 기준점) = 모재 거리(850 고정) + 차량 폭 ÷ 2."""
-        return self.standoff_mm() + self.width_mm() / 2.0
+    def sensor_sag_mm(self, diameter_mm: float | None = None) -> float:
+        """센서 처짐 h = R − √(R² − (간격/2)²) [mm] — 차량 옆면이 모재 맨 앞에 850 보다 이만큼 더 붙는다.
+
+        센서가 모재를 못 보면(지름 ≤ 간격) R 로 둔다(sensors_miss 가 그 까닭을 준다). 지름을 모르면 0.
+        """
+        radius = (self._diameter_mm if diameter_mm is None else float(diameter_mm)) / 2.0
+        if radius <= 0:
+            return 0.0
+        half = self.sensor_gap_mm() / 2.0
+        return radius - math.sqrt(max(radius * radius - half * half, 0.0))
+
+    def sensors_miss(self, diameter_mm: float | None = None) -> str:
+        """두 거리 센서가 모재를 함께 못 보면(지름 ≤ 센서 간격) 그 까닭, 아니면 ""."""
+        diameter = self._diameter_mm if diameter_mm is None else float(diameter_mm)
+        gap = self.sensor_gap_mm()
+        if diameter <= 0 or gap <= 0 or diameter > gap:
+            return ""
+        return (f"모재 지름 {diameter:,.0f} mm 가 차량 거리 센서 간격 {gap:,.0f} mm 보다 크지 않아 두 센서가 모재를 "
+                "함께 볼 수 없습니다 — 차량이 모재를 따라 돌 수 없습니다(차량 설정 「거리 센서 간격」 확인)")
+
+    def center_distance_mm(self, diameter_mm: float | None = None) -> float:
+        """벽(모재 맨 앞) ↔ 차량 중심(회전 · 주행 기준점) = 모재 거리(850 고정) + 차량 폭 ÷ 2 − 센서 처짐."""
+        return self.standoff_mm() + self.width_mm() / 2.0 - self.sensor_sag_mm(diameter_mm)
 
     def travel_scale(self, diameter_mm: float | None = None) -> float:
-        """차량 주행 배율 (R + 벽↔차량 중심) ÷ R. 모재 지름을 모르면 1."""
+        """차량 주행 배율 R_v ÷ R = (√(R² − (센서 간격/2)²) + 850 + 차량 폭/2) ÷ R. 모재 지름을 모르면 1."""
         diameter = self._diameter_mm if diameter_mm is None else float(diameter_mm)
         radius = diameter / 2.0
         if radius <= 0:
             return 1.0
-        return (radius + self.center_distance_mm()) / radius
+        return (radius + self.center_distance_mm(diameter)) / radius
 
     def set_target_diameter(self, diameter_mm: float) -> None:
         """배율 표시에 쓰는 모재 바깥 지름 [mm]."""
@@ -1257,24 +1309,33 @@ class VehicleSettingsScreen(FormScreen):
         self._update_derived()
 
     def _update_derived(self) -> None:
-        self.center_label.setText(
-            f"{self.center_distance_mm():,.0f} mm (모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2)")
+        if self._diameter_mm > 0 and self.sensor_gap_mm() > 0:
+            self.center_label.setText(
+                f"{self.center_distance_mm():,.0f} mm = 모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2 "
+                f"{self.width_mm() / 2.0:,.0f} − 센서 처짐 {self.sensor_sag_mm():,.1f} "
+                f"(모재 지름 {self._diameter_mm:,.0f} · 센서 간격 {self.sensor_gap_mm():,.0f})")
+        else:
+            self.center_label.setText(
+                f"{self.center_distance_mm():,.0f} mm (모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2)")
         self.reach_label.setText(
-            f"리프트를 세운 채 팔로 {self.arm_reach_mm():,.0f} mm (상승 한계 − 하강 한계 "
-            f"{self.contact_height_mm():,.0f}) · 리프트까지 {self.top_limit_mm():,.0f} mm (+ 리프트 한계, "
-            f"바닥 높이는 스캔 작업 설정의 로봇 베이스 높이를 더합니다)")
+            f"플랜지가 로봇 베이스보다 {self.reach_mm():,.0f} mm 위까지 · 리프트까지 "
+            f"{self.top_limit_mm():,.0f} mm (+ 리프트 한계 — 바닥 높이는 스캔 작업 설정의 로봇 베이스 높이를 "
+            f"더합니다)")
         if self._diameter_mm > 0:
             scale = self.travel_scale()
             # 예시 거리(표면 200)는 빼고 쓰는 값만 적는다 — 배율은 입력한 폭 · 거리 유지로 바로 바뀐다.
+            miss = self.sensors_miss()
             self.scale_label.setText(
-                f"× {scale:.3f} = (모재 지름/2 + 모재 거리 {self.STANDOFF_MM:,.0f} + 차량 폭/2) ÷ (모재 지름/2), "
-                f"모재 지름 {self._diameter_mm:,.0f} mm")
+                f"⚠ {miss}" if miss else
+                f"× {scale:.3f} = (√(R² − (센서 간격/2)²) + 모재 거리 {self.STANDOFF_MM:,.0f} + 차량 폭/2) ÷ R, "
+                f"R = 모재 지름 {self._diameter_mm:,.0f} mm ÷ 2")
         else:
             self.scale_label.setText("모재 지름을 받으면 계산합니다")
 
     def apply_values(self, values: dict[str, object]) -> None:
         values = dict(values)
         values.pop(self.STANDOFF_FIELD, None)        # 옛 입력값 — 850 고정이라 읽지 않는다(2026-12-08)
+        values.pop(self.OLD_CONTACT_FIELD, None)     # 옛 「로봇팔 하강 한계」 — 칸을 뺐다(2026-12-09)
         if self.ALIGN_FIELD not in values and values.get(self.OLD_ALIGN_FIELD):
             values[self.ALIGN_FIELD] = values[self.OLD_ALIGN_FIELD]     # 예전 「곡판 QR 정렬 최대 시간」
         super().apply_values(values)

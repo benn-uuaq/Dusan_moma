@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -1183,6 +1184,7 @@ class OperatorWindow(QMainWindow):
         self._calibration_lap = None
         self.main_screen.set_pause_override(None)
         self.sequencer.stop()
+        self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
         self.simulator.stop_cycle()
@@ -1357,9 +1359,8 @@ class OperatorWindow(QMainWindow):
         """검사면 x [mm] → 차량 주행 거리 [mm] (캘리브레이션 QR 영점에서).
 
         차량 위치는 로봇 중심(호 가운데)의 x 다. 둘레를 넘은 x 는 이음매를 지나
-        감긴 자리로 접고(한 바퀴를 더 돌지 않는다), 캘리브레이션 한 바퀴로 잰
-        궤적 배율을 곱한다 — 차량은 모재에서 떨어진 바깥 궤적을 돌아 같은 각도라도
-        더 달린다(한 바퀴 실측 ÷ π × 지름, 재기 전에는 1).
+        감긴 자리로 접고(한 바퀴를 더 돌지 않는다), 차량 설정의 주행 배율(_travel_scale)을
+        곱한다 — 차량은 모재에서 떨어진 바깥 궤적을 돌아 같은 각도라도 더 달린다.
         """
         x = float(surface_x)
         shape, width_m = self.main_screen.orbit_view.target_shape()
@@ -2107,6 +2108,10 @@ class OperatorWindow(QMainWindow):
         if self._robot_busy():
             self.main_screen.show_activity(f"파킹 거절 — {HOME_BUSY_TEXT}")
             return
+        why = self._robot_mode_blocker()
+        if why:
+            self._popup_refusal("로봇 거치 거절", why)
+            return
         if self._arm_on_rest():
             self.main_screen.show_activity("팔이 이미 받침대 위에 있습니다.")
             return
@@ -2435,6 +2440,9 @@ class OperatorWindow(QMainWindow):
         로봇이 레지스터에 쓰는 상태(`robot/status/scan_state`)로만 본다.
         """
         if not self._work_area_ready_for_scan():
+            return
+        # 스캔 태스크는 차량 고정(309)을 기다린다 — 차량이 HOLD 가 아니면 RCS 가 먼저 고정한다(2026-12-09).
+        if self._secure_vehicle_then("로봇 스캔 시작", self._start_robot_scan):
             return
         if self._uses_start_z() and not self._confirm_start_z():
             return
@@ -2971,6 +2979,7 @@ class OperatorWindow(QMainWindow):
         self.simulator.stop_cycle()
         self.sequencer.stop()
         self.mark_runner.cancel()
+        self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
         self._origin_waiting = False
@@ -3001,6 +3010,57 @@ class OperatorWindow(QMainWindow):
             return
         self._send_home()
 
+    # ---- 차량을 RCS 가 스스로 고정한다(2026-12-09) ----------------------------------------
+    def _vehicle_needs_hold(self) -> bool:
+        """실제 차량 · 자동 모드인데 HOLD(아웃트리거 고정)가 아닌가 — 로봇이 309 를 기다리는 동작 전에 본다."""
+        if self.amr.active != "vehicle" or self.vehicle.plc_mode != 2:
+            return False
+        status = self.vehicle.last_status
+        return not (status.get("state") == "HOLD" and status.get("hold") == "SET")
+
+    def _secure_vehicle_then(self, label: str, then) -> bool:
+        """차량이 HOLD 가 아니면 거리 0 작업으로 고정한 뒤 then(). 고정이 필요 없으면 False(then 은 부르지 않는다).
+
+        로봇은 받침대 되돌리기 · 스캔 시작에서 차량 고정 확인(309)을 기다린다 — 예전에는 RCS 가 고정을 하지 않고
+        기다리기만 해, 캘리브레이션(QR 정렬) 뒤처럼 차량이 풀린 채면 로봇이 309 를 못 받고 멈췄다.
+        """
+        if not self._vehicle_needs_hold():
+            return False
+        self._after_secured(then)
+        if self.outrigger.moving:
+            return True
+        status = self.vehicle.last_status
+        self.main_screen.show_activity(
+            f"{label} 전에 차량을 고정합니다(지금 {status.get('state') or '?'} · 아웃트리거 "
+            f"{status.get('hold') or '?'} → 거리 0 작업으로 HOLD).")
+        self.outrigger.move_to(1, " 고정", label=f"{label} 전 고정")
+        return True
+
+    def _after_secured(self, then) -> None:
+        """고정이 끝나면 then() 을 한 번 — 고정이 실패하거나 그 사이 정지했으면 버린다(늦게 온 다른 고정 도착에
+        엉뚱하게 홈 · 스캔이 걸리지 않게)."""
+        self._secure_seq = getattr(self, "_secure_seq", 0) + 1
+        token = self._secure_seq
+        motion = self.outrigger
+
+        def unhook() -> None:
+            for signal, slot in ((motion.arrived, done), (motion.problem, failed)):
+                try:
+                    signal.disconnect(slot)
+                except TypeError:
+                    pass
+
+        def done(*_args) -> None:
+            unhook()
+            if token == getattr(self, "_secure_seq", 0):
+                then()
+
+        def failed(*_args) -> None:
+            unhook()
+
+        motion.arrived.connect(done)
+        motion.problem.connect(failed)
+
     def _send_home(self) -> None:
         """홈 이동 자체는 노드가 한다: 태스크 정지 -> TCP -Z 로 물러남(홈보다
         뒤로는 안 감) -> 홈 높이로 상승 -> moveJ.
@@ -3009,6 +3069,15 @@ class OperatorWindow(QMainWindow):
         더 쓰지 않아 마지막 스캔 좌표가 그대로 남는데, 그걸 계속 그리면
         홈에 가 있는 로봇이 벽 위 어딘가에 있는 것처럼 보인다.
         """
+        # 주행 수동(1)에서는 로봇을 움직이지 않는다(2026-12-09).
+        why = self._robot_mode_blocker()
+        if why:
+            self._popup_refusal("로봇 홈 거절", why)
+            self.cobot_manual_screen.activity_label.setText(why)
+            return
+        # 받침대 되돌리기는 차량 고정(309)을 기다린다 — 차량이 풀려 있으면 RCS 가 먼저 고정한다(2026-12-09).
+        if self._arm_on_park_path() and self._secure_vehicle_then("팔 받침대 되돌리기", self._send_home):
+            return
         # 팔이 받침대 길에 있으면 노드가 받침대 되돌리기 태스크를 돌린다(2026-11-26) — 끝나면 기다리는
         # 표시를 푼다(_finish_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
         self._unpark_sent = self._arm_on_park_path()
@@ -3897,6 +3966,14 @@ class OperatorWindow(QMainWindow):
         캘리브레이션(RCS 「계측 시작」 · ERUT calibrate) 중에는 **차량**을 세우고 잇는다 — 검사
         중에는 지금처럼 로봇 팔(태스크 pause · play)이다(2026-11-12).
         """
+        resuming = (self.sequencer.state is SequencerState.PAUSED
+                    or (self._calibration_in_progress() and self._calibration_paused()))
+        if resuming and self.amr.active == "vehicle":
+            # 수동 모드(코봇 · 주행)에서는 잇지 않는다 — 차량이 자동 명령을 모두 거절한다(ERUT resume 과 같다).
+            why = self._system_mode_blocker()
+            if why:
+                self.main_screen.show_activity(f"재개 거절 — {why}")
+                return
         if self._calibration_in_progress():
             self._toggle_calibration_pause()
             return
@@ -4207,11 +4284,46 @@ class OperatorWindow(QMainWindow):
                 f"저장된 설정을 로봇에 다시 적용했습니다: {', '.join(restored)}"
             )
 
+    #: 로봇을 움직이는 명령 — 주행 수동(1)에서는 거절한다(2026-12-09). 정지 · 일시정지 · 전원 · 알람 복구는 늘 받는다.
+    ROBOT_MOTION_COMMANDS = frozenset({"play", "home", "rest", "move_standby", "move_gripper",
+                                       "start_scan_task", "start_mark_task"})
+
+    def _robot_mode_blocker(self) -> str:
+        """차량 PLC 모드가 주행 수동(1)이면 로봇을 움직이지 않는다 — 그 까닭, 아니면 "" (2026-12-09).
+
+        모드 0(코봇 수동)은 로봇 · 리프트 · 아웃트리거, 1(주행 수동)은 차량 주행, 2(자동)는 RCS 작업이다. 차량 제어를
+        「더미」로 둔 시험과 모드를 모를 때(진단이 안 옴)는 막지 않는다.
+        """
+        if self._vehicle_mode() == "dummy" or self.vehicle.plc_mode != 1:
+            return ""
+        return ("차량 PLC 모드가 「주행 수동」(1)입니다 — 이 모드에서는 차량 주행만 하고 로봇은 움직이지 않습니다. "
+                "로봇은 차량 조작반에서 「코봇 수동」(0)이나 「자동」(2)으로 바꾼 뒤 움직이세요")
+
+    def _popup_refusal(self, title: str, text: str) -> None:
+        """거절 까닭을 팝업으로 안내한다 — 모달이 아니다(다른 조작을 막지 않는다). 알림 줄에도 남긴다."""
+        self._last_popup = (title, text)
+        self.main_screen.show_activity(f"{title} — {text}")
+        box = getattr(self, "_refusal_box", None)
+        if box is None:
+            box = self._refusal_box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setStandardButtons(QMessageBox.StandardButton.Ok)
+            box.setModal(False)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.show()
+        box.raise_()
+
     def _handle_cobot_command(self, command: str) -> None:
         """수동 제어 화면의 명령을 robot/dashboard/* 서비스로 보낸다."""
         if command == "home":
             # 메인 화면 '로봇 홈'과 같은 규칙 — 로봇이 동작 중이면 무시한다.
             self._request_home()
+            return
+        why = self._robot_mode_blocker() if command in self.ROBOT_MOTION_COMMANDS else ""
+        if why:
+            self._popup_refusal("로봇 동작 거절", why)
+            self.cobot_manual_screen.activity_label.setText(why)
             return
         if command in self.ros_status.COMMAND_SERVICES:
             self.ros_status.call_command(command)
@@ -4743,6 +4855,34 @@ class OperatorWindow(QMainWindow):
             else:
                 self.main_screen.show_activity("접근 감지가 풀렸습니다 — 주변을 확인하고 재개하세요.")
         self._on_vehicle_error(status)
+
+    def _on_plc_mode_changed(self, mode: int) -> None:
+        """작업 중 PLC 모드(DM001)가 수동(0 코봇 · 1 주행)으로 바뀌었다 — 작업을 일시정지한다(2026-12-09).
+
+        AGV 노드는 모드가 바뀌면 리프트 작업을 끊고(그 높이 유지) 자동 명령(주행 · 리프트 HOLD · 작업 끝)을 모두
+        거절한다. 수동 모드에서는 조작반으로 리프트 · 아웃트리거(0 · 1) · 주행(1)을 움직일 수 있어, 로봇이 그대로
+        스캔하면 위험하다 — 예전에는 하단 표시만 바뀌고 작업은 계속 돌다가 다음 차량 명령에서 E2001 로 섰다.
+        자동으로 돌린 뒤 「재개」로 잇는다(수동 모드에서는 RCS 재개 · ERUT resume 을 받지 않는다).
+        모름(-1, 진단 끊김)은 여기서 멈추지 않는다 — PLC 끊김은 차량 오류(701)로 따로 선다.
+        """
+        if mode not in (0, 1) or self.amr.active != "vehicle":
+            return
+        name = PLC_MODE_NAMES.get(mode, str(mode))
+        paused = False
+        if self.sequencer.state not in (SequencerState.IDLE, SequencerState.DONE,
+                                        SequencerState.STOPPED, SequencerState.PAUSED):
+            self.sequencer.pause()
+            paused = True
+        elif self._calibration_in_progress() and not self._calibration_paused():
+            self._toggle_calibration_pause()
+            paused = True
+        elif self.mark_runner.running and not self.mark_runner.paused:
+            self.mark_runner.pause()
+            paused = True
+        if paused:
+            self.main_screen.show_activity(
+                f"차량 PLC 모드가 「{name}」(수동)으로 바뀌어 작업을 일시정지했습니다 — 수동 모드에서는 조작반으로 "
+                "리프트 · 아웃트리거 · 주행을 움직일 수 있습니다. 자동으로 돌린 뒤 「재개」하세요.")
 
     # ---- 비상정지 — 차량(PLC) · 로봇 컨트롤러 어느 쪽이든 (2026-11-18) ------------------------
     def _on_robot_estop(self, pressed: bool) -> None:
@@ -5443,7 +5583,7 @@ class OperatorWindow(QMainWindow):
             self.erut_session.refresh_info()
 
     def _travel_scale(self) -> float:
-        """모재 표면 거리 → 차량 주행 거리 배율 (R + 거리 유지 + 차량 폭/2) ÷ R."""
+        """모재 표면 거리 → 차량 주행 거리 배율 (√(R² − (센서 간격/2)²) + 850 + 차량 폭/2) ÷ R (2026-12-09)."""
         diameter_mm = self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
         return self.screens["vehicle"].travel_scale(diameter_mm)
 
@@ -5491,8 +5631,7 @@ class OperatorWindow(QMainWindow):
         """최대 작업 가능 높이를 넘었다 — 로봇 쪽에는 이 검사가 없고 RCS 가 본다(2026-11-09)."""
         vehicle = self.screens["vehicle"]
         return (f"구역 위 끝 {top:,.0f} mm 가 최대 작업 가능 높이 {vehicle.top_limit_mm():,.0f} mm "
-                f"(리프트 한계 {vehicle.lift_max_mm():,.0f} + 로봇팔 상승 한계 {vehicle.reach_mm():,.0f} "
-                f"− 그리퍼 접촉 위치 높이 {vehicle.contact_height_mm():,.0f})를 넘습니다")
+                f"(리프트 한계 {vehicle.lift_max_mm():,.0f} + 로봇팔 상승 한계 {vehicle.reach_mm():,.0f})를 넘습니다")
 
     def _zone_reach_blocker(self, bottom_mm: float, height_mm: float) -> str:
         """ERUT 구역을 리프트 · 팔로 닿을 수 없으면 그 까닭(→ 400 E6003). 지금 리프트와 무관하다."""
@@ -5546,15 +5685,14 @@ class OperatorWindow(QMainWindow):
     def _height_limits(self) -> HeightLimits:
         """높이 계산에 쓰는 한계 — 로봇 베이스 · 홀더는 스캔 작업 설정, 리프트 · 팔은 차량 설정.
 
-        팔 하강 한계 = 차량 설정 「그리퍼 접촉 위치 높이」, 상승 한계 = 「로봇팔 상승 한계」(둘 다 로봇 베이스
-        기준 플랜지 높이) — 지금 저장된 값을 그대로 쓴다(2026-12-08).
+        팔 상승 한계 = 차량 설정 「로봇팔 상승 한계」(로봇 베이스 기준 플랜지 높이). 하강 한계는 두지 않는다
+        (2026-12-09 — 시작 높이에 맞춰 계산한 대로 움직인다).
         """
         vehicle = self.screens["vehicle"]
         setup = self.screens["scan_setup"]
         eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
         return HeightLimits(base_mm=setup.base_height_mm(), lift_max_mm=vehicle.lift_max_mm(),
-                            z_min_mm=vehicle.contact_height_mm(), z_max_mm=vehicle.reach_mm(),
-                            holder_drop_mm=setup.holder_drop_mm(eoat))
+                            z_max_mm=vehicle.reach_mm(), holder_drop_mm=setup.holder_drop_mm(eoat))
 
     def _zone_floor_mm(self, bottom_mm: float) -> float:
         """구역 첫 줄 탐촉자 중심의 바닥 높이 = 스캔 시작 높이(ERUT y 0) + 구역 아래 끝 y."""
@@ -5602,15 +5740,15 @@ class OperatorWindow(QMainWindow):
             return (f"로봇 태스크 {version} 은(는) 시작 높이를 쓰지 않습니다 — "
                     f"{', '.join(sorted(self.START_Z_TASKS))} 에서만 씁니다.")
         limits = self._height_limits()
-        plan = plan_start_height(start_mm, span_mm, max(float(self.lift.position), 0.0), limits)
+        plan = plan_start_height(start_mm, span_mm, limits)
         eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
         holder = {5: "5축 홀더", 8: "8축 홀더"}.get(eoat, "노그리퍼")
         text = (f"첫 구역: 리프트 {plan.lift_mm:,.0f} mm · 플랜지 Z {plan.start_z_mm:,.0f} mm "
                 f"(= {start_mm:,.0f} − 베이스 {limits.base_mm:,.0f} − 리프트) · {holder} 맨 아래 "
                 f"{plan.holder_bottom_mm:,.0f} mm\n"
-                f"갈 수 있는 첫 줄 높이 {max(limits.lowest_mm, limits.holder_drop_mm):,.0f} mm ~ 구역 위 끝 "
-                f"{limits.top_mm:,.0f} mm (팔 {limits.z_min_mm:,.0f} ~ {limits.z_max_mm:,.0f} · 리프트 "
-                f"0 ~ {limits.lift_max_mm:,.0f})")
+                f"리프트는 구역 위 끝이 팔 상승 한계 {limits.z_max_mm:,.0f} mm 에 들어오는 가장 낮은 높이"
+                f"(0 ~ {limits.lift_max_mm:,.0f}) · 갈 수 있는 첫 줄 높이 {limits.lowest_mm:,.0f} mm ~ 구역 위 끝 "
+                f"{limits.top_mm:,.0f} mm")
         if plan.reason:
             text += f"\n⚠ {plan.reason}"
         return text
@@ -5618,8 +5756,7 @@ class OperatorWindow(QMainWindow):
     def _move_lift_for_cell_v7(self, bottom_mm: float, height: float) -> None:
         """v7 — 구역 첫 줄 바닥 높이 H 에서 리프트 · 플랜지 Z 를 정한다(services/scan_height)."""
         floor = self._zone_floor_mm(bottom_mm)
-        plan = plan_start_height(floor, height, max(float(self.lift.position), 0.0),
-                                 self._height_limits())
+        plan = plan_start_height(floor, height, self._height_limits())
         reason = plan.reason or self._start_z_blocker()
         if reason:
             self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
@@ -5684,6 +5821,9 @@ class OperatorWindow(QMainWindow):
         vehicle_outrigger = VehicleOutriggerAdapter(self.vehicle, parent=self)
         vehicle_outrigger.job_values = self._vehicle_amr.job_values
         self.outrigger.add_backend("vehicle", vehicle_outrigger)
+        self._vehicle_outrigger = vehicle_outrigger
+        # 자동 모드의 리프트는 HOLD 에서만 움직인다 — HOLD 가 아니면 리프트가 이것(거리 0 작업)으로 먼저 고정한다.
+        self._vehicle_lift.holder = vehicle_outrigger
         # 그 자리 작업 끝(RobotControl state "FINISH") — 차량이 홀딩을 풀고 아웃트리거를 올린다.
         # 다음 주행 전에 보낸다(_prepare_to_drive). 더미 차량에는 없다.
         self._vehicle_finish = VehicleFinishAdapter(self.vehicle, parent=self)
@@ -5713,11 +5853,15 @@ class OperatorWindow(QMainWindow):
         self._receiver_timer.start()
         # 수동 제어 화면 — ManualCommand(리프트 포함) / ResetOdometry / RobotControl 로 보낸다.
         manual = self.screens["manual"]
-        manual.manual_requested.connect(lambda fields: self.vehicle.manual(**fields))
+        manual.manual_requested.connect(self._manual_command)
+        # 버튼은 잠그지 않고 누를 때 묻는다 — 모드 · 로봇 자세로 안 되면 팝업으로 안내(2026-12-09).
+        manual.blocker = self._manual_blocker
+        manual.refused.connect(lambda text: self._popup_refusal("수동 제어 거절", text))
         manual.lift_requested.connect(self._manual_lift)
         manual.odometry_reset_requested.connect(self._reset_vehicle_odometry)
         # 수동 화면 「정지」(리프트 카드) — STOP 이면 AGV 노드가 리프트를 그 자리 높이에 붙잡는다(halt_lift).
-        manual.stop_requested.connect(lambda: self.vehicle.control("STOP"))
+        # 자동 모드 HOLD 에서는 STOP 대신 리프트를 그 자리에 세운다(_manual_vehicle_stop).
+        manual.stop_requested.connect(self._manual_vehicle_stop)
         manual.reset_requested.connect(lambda: self.vehicle.control(reset=True))
         self.vehicle.status_changed.connect(manual.set_status)
         # I/O 화면의 차량 항목(비상정지 · 접근 감지 · 아웃트리거 · 리프트 · 수평 · 상태 등).
@@ -5730,6 +5874,7 @@ class OperatorWindow(QMainWindow):
         self.vehicle.status_changed.connect(self._on_vehicle_safety)
         self.vehicle.status_changed.connect(self._show_vehicle_extras)
         self.vehicle.plc_mode_changed.connect(self.bottom_bar.set_mode)
+        self.vehicle.plc_mode_changed.connect(self._on_plc_mode_changed)
         self.vehicle.online_changed.connect(
             lambda online: None if online else self._show_vehicle_extras({}))
         self.vehicle.status_changed.connect(self._track_measured_lap)
@@ -5779,10 +5924,15 @@ class OperatorWindow(QMainWindow):
         status = self.vehicle.last_status
         if not self.vehicle.online or not status:
             return False                    # 상태가 안 오면 확인할 수 없다
+        # 자동 모드는 HOLD 여야 한다(2026-12-09) — STOP 에 아웃트리거만 내려가 있으면 리프트 · 출발이 모두 거절돼
+        # 로봇이 팔을 뻗은 뒤 차량 단계에서 멈춘다. 수동 모드는 조작반에서 내린 아웃트리거(STOP)도 받는다.
+        if self.vehicle.plc_mode == 1:
+            return False                    # 주행 수동 — 로봇을 움직이지 않는다(2026-12-09)
+        states = ("HOLD",) if self.vehicle.plc_mode == 2 else ("STOP", "HOLD")
         # 2026-11-17 에 더한 칸 — 모르면(칸 없음) 조건에서 뺀다.
         return (status.get("hold") == "SET"
                 and not int(status.get("error_code", 0) or 0)
-                and status.get("state") in ("STOP", "HOLD")
+                and status.get("state") in states
                 and not status.get("estop", False)
                 and status.get("level_ok", True))
 
@@ -6069,6 +6219,9 @@ class OperatorWindow(QMainWindow):
                     " (source install/setup.bash).")
         if not self.vehicle.online:
             return self._vehicle_offline_text()
+        miss = self.screens["vehicle"].sensors_miss(self.main_screen.orbit_view.target_dimensions()[0] * 1000.0)
+        if miss:
+            return miss
         low = self.erut_session.low_battery()
         if low is not None:
             return (f"배터리 {low[0]}% — {low[1]}% 이상 필요합니다(차량 설정 「배터리 최소」). "
@@ -6170,11 +6323,81 @@ class OperatorWindow(QMainWindow):
         self.screens["connection"].set_plc_message(text)
         self.main_screen.show_activity(text)
 
+    def _manual_blocker(self, kind: str) -> str:
+        """수동 화면에서 누른 동작을 거절할 까닭 — 괜찮으면 "" (2026-12-09).
+
+        모드(DM001)로 거절하는 것은 **차량 주행**뿐이다 — 주행은 「주행 수동」(1)에서만, 그리고 로봇 팔이 받침대
+        위(파킹)일 때만 된다. 아웃트리거 · 리프트는 모드 0 · 1 · 2 모두 연다(자동 모드는 RCS 가 자동 명령으로 바꿔
+        보낸다). 팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
+        """
+        job = "작업이 진행 중입니다" if self._job_running() else ""
+        mode = self.vehicle.plc_mode
+        if kind == "drive":
+            if mode in (0, 2):
+                return (f"수동 주행은 차량 PLC 모드 「주행 수동」(1)에서만 됩니다 — 지금 「{PLC_MODE_NAMES[mode]}」"
+                        "입니다. 차량 조작반에서 주행 수동으로 바꾸세요")
+            why = (job or ("로봇 태스크가 실행 중입니다" if self._robot_task_running() else "")
+                   or self._arm_block_reason("rest"))
+            if why:
+                return (f"주행은 로봇 팔이 받침대 위(파킹)일 때만 됩니다 — {why}. 「코봇 수동」(0)이나 「자동」(2)에서 "
+                        "「로봇 거치」로 파킹한 뒤 주행 수동으로 바꾸세요")
+            return ""
+        if kind == "lift":
+            return self._robot_motion_block_reason("lift") or job
+        if kind == "outrigger_release":
+            why = self._robot_motion_block_reason("drive") or job
+            if not why and mode == 2 and self.lift.position > self.REST_LIFT_TOLERANCE_MM:
+                # 자동 모드의 해제는 작업 끝(FINISH)이다 — RCS 순서처럼 리프트를 내린 뒤에만 보낸다.
+                why = (f"리프트가 {self.lift.position:,.0f} mm 올라가 있습니다 — 0 mm 로 내린 뒤 아웃트리거를 "
+                       "푸세요")
+            return why
+        if kind == "outrigger_set":
+            return job if mode == 2 else ""
+        if kind == "pose":
+            return job
+        return ""
+
+    def _manual_command(self, fields: dict) -> None:
+        """수동 화면의 ManualCommand. 자동 모드(2)의 아웃트리거는 ManualCommand 가 거절되므로 자동 명령으로 바꾼다 —
+        고정 = 거리 0 작업(HOLD), 해제 = 작업 끝(FINISH) (2026-12-09)."""
+        if "cmd_outrg_set" in fields and self.vehicle.plc_mode == 2 and self.amr.active == "vehicle":
+            if int(fields["cmd_outrg_set"]) == 2:
+                self.main_screen.show_activity("[차량] 아웃트리거 고정(자동 모드 — 거리 0 작업으로 HOLD)")
+                self.outrigger.move_to(1, " 고정", label="수동 화면 고정")
+            elif int(fields["cmd_outrg_set"]) == 1:
+                self.main_screen.show_activity("[차량] 아웃트리거 해제(자동 모드 — 작업 끝 FINISH)")
+                self.outrigger.move_to(0, label="수동 화면 해제")
+            return
+        self.vehicle.manual(**fields)
+
     def _manual_lift(self, height_m: float) -> None:
         """수동 제어 화면의 리프트 — ManualCommand(cmd_mv_lift 1, lift_height). 속도는 PLC 가 정한다."""
         self._last_manual_lift_mm = height_m * 1000.0          # 거절되면 안내에 쓴다
+        if self.vehicle.plc_mode == 2 and self.amr.active == "vehicle":
+            # 자동 모드에서는 ManualCommand 가 거절된다 — 자동 리프트(lift_control)로 보낸다. HOLD 가 아니면
+            # 리프트 어댑터가 먼저 차량을 고정한다(2026-12-09).
+            self.lift.move_to(height_m * 1000.0, " mm", label="수동 화면")
+            self.main_screen.show_activity(f"[차량] 리프트(자동 모드) → {height_m * 1000:,.0f} mm")
+            return
         if self.vehicle.manual_lift(height_m):
             self.main_screen.show_activity(f"[차량] 리프트(수동) → {height_m * 1000:,.0f} mm")
+
+    def _manual_vehicle_stop(self) -> None:
+        """수동 제어 화면 「정지」. 자동 모드 HOLD 에서 STOP 을 보내면 차량이 HOLD 를 벗어나 아웃트리거만 내려간
+        채 남고, 그 뒤 리프트(HOLD 필요) · 출발(아웃트리거 해제 필요)이 모두 거절된다(2026-12-09). 그때는 리프트를
+        지금 높이로 다시 줘 그 자리에 세운다 — 차량은 HOLD 라 주행하지 않는다. 그 밖에는 예전처럼 STOP."""
+        status = self.vehicle.last_status
+        if self.vehicle.plc_mode == 2 and status.get("state") == "HOLD" and status.get("hold") == "SET":
+            if self.lift.moving:
+                self.lift.cancel()
+            else:
+                height_m = float(status.get("lift_h", 0.0) or 0.0)
+                self.vehicle.lift(self.vehicle.new_job_id("LST"), height_m,
+                                  self._vehicle_lift.speed_mps)
+            self.main_screen.show_activity("[차량] 정지 — HOLD 를 지킨 채 리프트를 그 자리에 세웠습니다"
+                                           "(자동 모드에서 STOP 을 보내면 HOLD 가 풀려 리프트가 거절됩니다).")
+            return
+        self.vehicle.control("STOP")
 
     def _reset_vehicle_odometry(self, x: float, y: float, yaw: float) -> None:
         """수동 제어 화면 「위치 다시 맞추기」 — ResetOdometry(x m, y m, yaw rad)."""
@@ -6223,7 +6446,8 @@ class OperatorWindow(QMainWindow):
         움직이면 안 된다. 잠겨 있으면 먼저 로봇을 홈으로 보낸다.
         """
         job = "작업이 진행 중입니다" if self._job_running() else ""
-        # 팔이 받침대 위면 주행 · 아웃트리거 해제는 되고 리프트만 잠근다(2026-11-26).
+        # 팔이 받침대 위면 주행 · 아웃트리거 해제는 되고 리프트만 거절한다(2026-11-26). 버튼은 잠그지 않는다 —
+        # 안내 줄과, 조그 중에 걸리면 조그를 놓는 데만 쓴다(2026-12-09).
         drive = self._robot_motion_block_reason("drive") or job
         lift = self._robot_motion_block_reason("lift") or job
         self.screens["manual"].set_interlock(bool(drive), drive, lift_reason=lift)

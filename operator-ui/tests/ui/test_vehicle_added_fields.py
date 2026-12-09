@@ -420,6 +420,7 @@ def test_lift_finish_off_target_fails_quickly_with_the_simulator(qtbot, tmp_path
         window._vehicle_lift.problem.connect(problems.append)
         window._vehicle_lift.speed_mps = 0.2
         sim.hold, sim.state = "SET", "HOLD"
+        qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
         window._vehicle_lift.move_to(780.0, " mm")
         qtbot.waitUntil(lambda: bool(problems), timeout=10000)
         assert "도착 신호(FINISH)" in problems[0] and "목표 780 mm" in problems[0]

@@ -29,8 +29,10 @@ AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTR
               job_cancel = 1 이면 작업을 버린다. FINISH 상태에서는 STOP · PAUSE 를 거절한다(새 작업 · 취소만).
   5. FINISH   그 자리 일이 끝났다 — 홀딩을 풀고 아웃트리거를 올려 state FINISH · hold RELEASE. 자동 모드에서
               서 있고 리프트가 쉬고 있을 때만 받는다(STOP · HOLD · PAUSE · FINISH).
-  6. 리프트   lift_control: 아웃트리거 고정 · STOP/HOLD 에서만. 높이 0 ~ lift_max, 자동 모드 속도 0 < v ≤
-              max_lift_speed. 리프트가 움직이는 동안 status.job_id 는 리프트 job_id 다.
+  6. 리프트   lift_control: 아웃트리거 고정 · STOP/HOLD 에서만 — **자동 모드는 HOLD 에서만**(AGV set_lift 의
+              「lift requires PLC HOLD (DM002=2)」, 2026-12-09: 예전 모의기는 자동 모드 STOP 에서도 받아 현장의 거절을
+              못 잡았다). HOLD 에서 STOP · PAUSE 를 받으면 STOP 이 되고 아웃트리거는 내려간 채라 리프트도 출발도 거절된다.
+              높이 0 ~ lift_max, 자동 모드 속도 0 < v ≤ max_lift_speed. 리프트가 움직이는 동안 status.job_id 는 리프트 job_id 다.
               status.lift_state(STOP · RUNNING · PAUSE · FINISH, 2026-11-24): 받으면 RUNNING → 닿으면 FINISH(다음
               명령까지) · PAUSE 면 PAUSE · STOP · 오류면 STOP. lift_stop_error [m] 를 주면 그만큼 모자라게 서고 FINISH 를 낸다.
   7. 수동     manual_command: 수동 모드 · STOP/HOLD 에서만. 조그는 주행 수동(1) · 아웃트리거 해제에서만,
@@ -45,6 +47,9 @@ AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTR
               ALIGN → HOLD → prepare). RCS 는 LAP 을 더 쓰지 않는다(한 바퀴는 작업자가 수동으로 돈다).
               PAUSE → lap_state PAUSED · RUNNING 으로 잇고, STOP → FAILED.
 
+진단     /diagnostics 에 AGV 노드와 같은 이름(steer_agv: PLC feedback)으로 mode(DM001)를 1 Hz 로 낸다 — RCS 가
+         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. PLC 가 끊기면(plc_fail) mode 칸을 뺀다.
+
 화면판: ros2 run vehicle_sim vehicle_sim_ui (모드 바꾸기 · 오류 · 비상정지 버튼)
 시험용 파라미터: ros2 param set /vehicle_sim fault_code 21 · plc_fail true · estop true · obstacle_stop true · mode 1
 """
@@ -58,9 +63,16 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Empty
 from std_srvs.srv import Trigger
 from vehicle_interfaces.msg import RobotStatus
+
+try:  # AGV 노드와 같은 진단(PLC 모드) — diagnostic_msgs 가 없으면 내지 않는다
+    from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+except ImportError:  # pragma: no cover
+    DiagnosticArray = None
 from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, RobotControl, SetJob, SetMvLift
 
 AUTO, DRIVE_MANUAL, COBOT_MANUAL = 2, 1, 0
+#: AGV 노드 PLC 진단 이름 — RCS(vehicle_client.PLC_FEEDBACK_NAME)가 이 이름의 mode 를 읽는다.
+PLC_FEEDBACK_NAME = "steer_agv: PLC feedback"
 MODE_NAMES = {COBOT_MANUAL: "코봇 수동", DRIVE_MANUAL: "주행 수동", AUTO: "자동"}
 
 
@@ -148,8 +160,25 @@ class VehicleSim(Node):
         self.create_service(Trigger, f"{ns}/sim/press_start", self.on_press_start)
         self.dt = 1.0 / self.rate_hz
         self.create_timer(self.dt, self.tick)
+        self.diag_pub = None
+        if DiagnosticArray is not None:
+            self.diag_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+            self.create_timer(1.0, self.publish_diagnostics)
         self.get_logger().info(f"차량 모의기 시작 — {ns}/robot_status, {ns}/robot_control, {ns}/set_job, "
                                f"{ns}/manual_command, {ns}/lift_control, {ns}/measure_lap, {ns}/reset_odometry")
+
+    def publish_diagnostics(self) -> None:
+        """AGV 노드처럼 PLC 피드백 진단에 mode(DM001)를 싣는다 — PLC 가 끊기면 mode 를 뺀다."""
+        if self.diag_pub is None:
+            return
+        status = DiagnosticStatus(name=PLC_FEEDBACK_NAME, hardware_id="vehicle_sim")
+        status.values = [KeyValue(key="connection_generation", value="1")]
+        if not bool(self.param("plc_fail")):
+            status.values.append(KeyValue(key="mode", value=str(self.mode)))
+        msg = DiagnosticArray()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.status = [status]
+        self.diag_pub.publish(msg)
 
     # ------------------------------------------------------------ 공통 판정
     def param(self, name: str):
@@ -350,7 +379,11 @@ class VehicleSim(Node):
         blocked = self._blocked()
         if blocked:
             return blocked
-        if self.hold != "SET" or self.state not in ("STOP", "HOLD") or self.moving:
+        if self.mode == AUTO and self.state != "HOLD":
+            return "lift requires PLC HOLD (DM002=2)"
+        if self.hold != "SET":
+            return "lift requires secured outriggers (DM025)"
+        if self.state not in ("STOP", "HOLD") or self.moving:
             return "lift requires stopped and secured vehicle"
         if any(self.jog):
             return "manual switches are active"

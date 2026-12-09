@@ -166,10 +166,14 @@ def test_back_off_is_off_when_the_distance_is_zero(folder):
 
 
 def test_new_task_variables_are_declared_for_the_pendant():
-    """펜던트에서 바꿀 수 있게 변수 목록(configuration.variables)에 있다 — 적용 높이 200 mm, 물러서기 20 mm."""
+    """펜던트에서 바꿀 수 있게 변수 목록(configuration.variables)에 있다.
+
+    값은 보지 않고 선언만 본다 — 변수 파일은 로봇에서 내려받은 그대로 커밋한다. 처음 값은 적용 높이 200 mm ·
+    물러서기 20 mm 였는데, 현장에서 펜던트로 둘 다 0(바닥 근처 물러서기 끔)으로 두었다(2026-12-02 덤프, 의도한 값).
+    """
     text = (TASK / "dusan_v6.configuration.variables").read_text(encoding="utf-8")
-    assert 'name="up_clear_h" value="200"' in text
-    assert 'name="up_clear_d" value="20"' in text
+    assert 'name="up_clear_h" value="' in text
+    assert 'name="up_clear_d" value="' in text
     # scan_y_base 는 [계산값] — dus6_init 이 레지스터 359 에서 매번 다시 읽는다. 로봇에서 내려받은 변수 파일에는
     # 그때 값이 남아 있다(2026-11-27 덤프 852) — 선언만 본다.
     assert 'name="scan_y_base" value="' in text

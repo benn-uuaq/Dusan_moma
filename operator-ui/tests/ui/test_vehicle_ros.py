@@ -49,6 +49,7 @@ def _stop(window, sim, executor) -> None:
     window.close()
 
 
+@pytest.mark.real_plc_mode          # 모의기가 /diagnostics 로 내는 PLC 모드를 그대로 본다(2026-12-09)
 def test_vehicle_moves_through_the_real_interfaces(qtbot, tmp_path, monkeypatch) -> None:
     window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vt")
     try:
@@ -68,14 +69,19 @@ def test_vehicle_moves_through_the_real_interfaces(qtbot, tmp_path, monkeypatch)
         # 도착은 5 mm 안에서 낸다(AGV 노드 허용 오차) — 표시는 리프트가 마저 선 뒤의 값을 기다려 본다.
         qtbot.waitUntil(lambda: window.vehicle.last_status["lift_h"] == pytest.approx(0.4), timeout=3000)
         qtbot.waitUntil(lambda: window.screens["manual"].lift_value.text() == "400 mm", timeout=3000)
-        # 수동 화면 리프트 — ManualCommand(cmd_mv_lift · lift_height). 수동 모드에서만 받는다.
+        # 수동 화면 리프트 — 자동 모드(2)에서는 ManualCommand 가 거절되므로 자동 리프트(lift_control)로 보낸다
+        # (2026-12-09). 모의기는 AGV 노드처럼 /diagnostics 로 PLC 모드를 알린다.
         said: list[str] = []
         window.main_screen.show_activity = said.append
-        window._manual_lift(0.6)
-        qtbot.waitUntil(lambda: any("manual mode required" in text for text in said), timeout=3000)
-        sim.set_parameters([Parameter("mode", value=0)])          # 코봇 수동
-        window._manual_lift(0.6)
-        qtbot.waitUntil(lambda: abs(window.vehicle.last_status["lift_h"] - 0.6) < 1e-6, timeout=5000)
+        qtbot.waitUntil(lambda: window.vehicle.plc_mode == 2, timeout=3000)
+        with qtbot.waitSignal(window.lift.arrived, timeout=8000):
+            window._manual_lift(0.6)
+        assert any("자동 모드" in text for text in said)
+        sim.set_parameters([Parameter("mode", value=0)])          # 코봇 수동 — ManualCommand(cmd_mv_lift)
+        qtbot.waitUntil(lambda: window.vehicle.plc_mode == 0, timeout=3000)
+        window._manual_lift(0.5)
+        qtbot.waitUntil(lambda: abs(window.vehicle.last_status["lift_h"] - 0.5) < 1e-6, timeout=5000)
+        assert any("리프트(수동)" in text for text in said)
         # 위치 다시 맞추기 — ResetOdometry(x · y · yaw)
         window._reset_vehicle_odometry(1.5, -0.25, 0.3)
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("y") == pytest.approx(-0.25), timeout=3000)
@@ -200,3 +206,71 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
     finally:
         sim.destroy_node()
         rclpy.shutdown(context=context)
+
+
+# ---- 자동 모드 차량 순서(2026-12-09 현장: 정지 → 홈 → 리프트 0 이 HOLD 아님으로 거절) ----------------------------
+def test_stop_during_a_lift_keeps_hold_so_the_lift_can_come_down(qtbot, tmp_path, monkeypatch) -> None:
+    """리프트가 오르는 중 정지 — 예전에는 STOP 을 보내 차량이 HOLD 를 벗어났고, 홈 뒤의 「리프트 0」이
+    「lift requires PLC HOLD」로 거절됐다. 이제 리프트만 그 자리에 세우고 HOLD 를 지킨다."""
+    window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vs")
+    try:
+        with qtbot.waitSignal(window.amr.arrived, timeout=8000):
+            window.amr.move_to(300.0, " mm")
+        window.lift.move_to(1500.0, " mm")
+        qtbot.waitUntil(lambda: sim.lift_h > 0.2, timeout=5000)
+        window.lift.cancel()                                   # 정지 · ERUT abort 가 하는 것
+        qtbot.waitUntil(lambda: sim.lift_target is None or abs(sim.lift_h - sim.lift_target) < 1e-3,
+                        timeout=3000)
+        stopped = sim.lift_h
+        qtbot.wait(300)
+        assert sim.lift_h == pytest.approx(stopped, abs=0.002), "리프트가 그 자리에 섰다"
+        assert stopped < 1.4
+        assert sim.state == "HOLD" and sim.hold == "SET", "정지가 HOLD 를 풀지 않는다"
+        with qtbot.waitSignal(window.lift.arrived, timeout=10000):
+            window.lift.move_to(0.0, " mm", label="정지 뒤 0 mm")
+        assert sim.lift_h == pytest.approx(0.0)
+    finally:
+        _stop(window, sim, executor)
+
+
+def test_lift_secures_the_vehicle_itself_when_it_is_not_on_hold(qtbot, tmp_path, monkeypatch) -> None:
+    """차량이 FINISH(아웃트리거 해제)에 서 있는데 리프트를 움직인다 — 외부 고정을 기다리지 않고 RCS 가
+    거리 0 작업으로 HOLD 를 만든 뒤 리프트를 보낸다."""
+    window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vh")
+    try:
+        with qtbot.waitSignal(window.amr.arrived, timeout=8000):
+            window.amr.move_to(300.0, " mm")
+        with qtbot.waitSignal(window._vehicle_finish.arrived, timeout=8000):
+            window._vehicle_finish.move_to(0)
+        assert sim.state == "FINISH" and sim.hold == "RELEASE"
+        rejected: list[str] = []
+        window.vehicle.command_result.connect(lambda name, ok, msg: None if ok else rejected.append(f"{name}: {msg}"))
+        with qtbot.waitSignal(window.lift.arrived, timeout=15000):
+            window.lift.move_to(500.0, " mm")
+        assert sim.state == "HOLD" and sim.hold == "SET"
+        assert sim.lift_h == pytest.approx(0.5, abs=0.006)
+        assert window.amr.position == 300.0, "거리 0 작업 — 차는 그대로"
+        assert rejected == []
+    finally:
+        _stop(window, sim, executor)
+
+
+def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monkeypatch) -> None:
+    """HOLD 에서 STOP 을 받으면 아웃트리거만 내려간 STOP 이 된다 — 리프트도 출발도 거절되는 상태다. 리프트가
+    내려가 있으면 RCS 가 FINISH 로 풀고 거리 0 작업으로 다시 HOLD 를 만든다. 로봇 고정 확인(309)도 이 상태는
+    고정으로 보지 않는다."""
+    window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vk")
+    try:
+        with qtbot.waitSignal(window.amr.arrived, timeout=8000):
+            window.amr.move_to(300.0, " mm")
+        window.vehicle.control("STOP")
+        qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "STOP", timeout=3000)
+        assert sim.hold == "SET"
+        assert not window._vehicle_secured(), "자동 모드는 HOLD 여야 309 를 준다"
+        with qtbot.waitSignal(window.outrigger.arrived, timeout=15000):
+            window.outrigger.move_to(1, " 고정")
+        assert sim.state == "HOLD" and sim.hold == "SET"
+        qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
+        assert window._vehicle_secured()
+    finally:
+        _stop(window, sim, executor)

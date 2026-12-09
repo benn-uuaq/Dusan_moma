@@ -222,15 +222,21 @@ def test_home_flag_is_ignored_until_the_robot_reports_home_once(window) -> None:
     assert window.lift.target != 600.0
 
 
-def test_manual_control_is_locked_while_the_robot_is_away_from_home(window) -> None:
-    window.screens["manual"].set_available(True)
+def test_manual_drive_is_refused_while_the_robot_is_away_from_home(window, monkeypatch) -> None:
+    """팔이 홈을 벗어나 있으면 수동 주행 · 리프트를 거절한다 — 버튼은 잠그지 않고 누르면 안내한다(2026-12-09)."""
+    from smr_operator_ui.services import vehicle_client
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 1))
+    manual = window.screens["manual"]
+    manual.set_available(True)
     window._on_robot_task_state(3)
     _home(window, False)
-    assert not window.screens["manual"].jog_buttons["cmd_mv_fwd"].isEnabled()
-    assert "홈 위치" in window.screens["manual"].notice.text()
+    assert manual.jog_buttons["cmd_mv_fwd"].isEnabled()
+    assert "홈 위치" in manual.notice.text()
+    assert "받침대 위(파킹)" in window._manual_blocker("drive") and "홈 위치" in window._manual_blocker("lift")
 
     window._on_robot_at_home(True)
-    assert window.screens["manual"].jog_buttons["cmd_mv_fwd"].isEnabled()
+    assert window._manual_blocker("lift") == ""
+    assert "받침대" in window._manual_blocker("drive"), "주행은 파킹(받침대 위)이어야 한다(2026-12-09)"
 
 
 def test_vehicle_ready_needs_outriggers_and_everything_stopped(window) -> None:

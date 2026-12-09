@@ -6,6 +6,8 @@
 """
 
 
+import math
+
 import pytest
 from PyQt6.QtWidgets import QPushButton
 
@@ -22,9 +24,9 @@ def _window(qtbot):
 
 def _set(window, **values):
     vehicle = window.screens["vehicle"]
-    fields = {"width": vehicle.WIDTH_FIELD,
+    fields = {"width": vehicle.WIDTH_FIELD, "gap": vehicle.SENSOR_GAP_FIELD,
               "lift_max": vehicle.LIFT_MAX_FIELD, "reach": vehicle.REACH_FIELD,
-              "contact": vehicle.CONTACT_FIELD, "speed": vehicle.SPEED_FIELD}
+              "speed": vehicle.SPEED_FIELD}
     for key, value in values.items():
         vehicle.field(fields[key]).setValue(value)
     return vehicle
@@ -60,21 +62,23 @@ def test_defaults_keep_todays_behaviour_and_lift_limit_is_5000(qtbot) -> None:
     vehicle.apply_values({vehicle.LIFT_MAX_FIELD: vehicle.DEFAULTS[vehicle.LIFT_MAX_FIELD]})
     assert vehicle.lift_max_mm() == 5000
     assert vehicle.reach_mm() == 1600                  # 로봇 상승 한계 — 베이스 위로
-    assert vehicle.contact_height_mm() == 0                # 로봇팔 하강 한계(예전 그리퍼 접촉 높이 칸)
+    assert vehicle.field(vehicle.OLD_CONTACT_FIELD) is None   # 로봇팔 하강 한계 칸은 뺐다(2026-12-09)
     assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6600
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
     # 모재 거리는 850 mm 고정(2026-12-08) — 화면 입력칸은 없다.
     assert (vehicle.width_mm(), vehicle.standoff_mm()) == (0, 850)
     assert vehicle.field(vehicle.STANDOFF_FIELD) is None
-    assert vehicle.travel_scale(1300) == pytest.approx((650 + 850) / 650)
+    assert vehicle.sensor_gap_mm() == 806              # 모재 거리 센서 간격(도면 806.16, 2026-12-09)
+    assert vehicle.travel_scale(1300) == pytest.approx((math.sqrt(650 ** 2 - 403 ** 2) + 850) / 650)
     window.close()
 
 
 def test_surface_move_becomes_a_longer_vehicle_move(qtbot) -> None:
-    """지름 1300, 모재 거리 850(고정), 차량 폭 1000 → 차량 중심 1350 mm, 배율 (650 + 1350) ÷ 650."""
+    """지름 1300, 모재 거리 850(고정), 차량 폭 1000, 센서 간격 0 → 차량 중심 1350 mm, 배율 (650 + 1350) ÷ 650.
+    센서 간격 0 은 예전 식(센서가 모재 맨 앞을 잰다고 본다)과 같다."""
     window = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(1.3, 6.0)
-    vehicle = _set(window, width=1000)
+    vehicle = _set(window, width=1000, gap=0)
     vehicle.set_target_diameter(1300)
 
     assert vehicle.center_distance_mm() == 1350
@@ -193,32 +197,33 @@ def test_calibration_does_not_drive_a_lap_and_reports_the_surface(qtbot) -> None
     window.close()
 
 
-def test_gripper_contact_height_sets_what_the_arm_reaches(qtbot) -> None:
-    """높이 0 = 모재 아래 끝 = 리프트 최하단에서 그리퍼를 붙인 그리퍼 접촉 위치(2026-11-23).
+def test_arm_reach_is_the_raise_limit_without_a_lower_limit(qtbot) -> None:
+    """로봇팔 하강 한계(예전 그리퍼 접촉 높이) 칸을 뺐다(2026-12-09) — 팔로 닿는 높이 = 상승 한계.
 
-    그 위치가 로봇 베이스보다 300 mm 아래(−300)이고 상승 한계가 베이스 기준 960 이면, 팔은 리프트를 그대로
-    두고 접촉 위치에서 960 + 300 = 1260 mm 까지 닿는다. 구역 시작 y 1100 은 위 끝이 그 안이면 리프트 없이
-    팔을 1100 들고, 넘으면 리프트로 간다. 최대 작업 가능 높이 = 3500 + 1260 = 4760.
+    상승 한계 1260 · 리프트 한계 3500 이면 최대 작업 가능 높이 4760. 저장된 옛 하강 한계 값은 읽지 않는다.
     """
     window = _window(qtbot)
-    vehicle = _set(window, reach=960, contact=-300, lift_max=3500)
+    vehicle = _set(window, reach=1260, lift_max=3500)
+    vehicle.apply_values({vehicle.OLD_CONTACT_FIELD: -300, vehicle.REACH_FIELD: 1260})
+    assert vehicle.field(vehicle.OLD_CONTACT_FIELD) is None
+    assert vehicle.OLD_CONTACT_FIELD not in vehicle.values()
     assert vehicle.arm_reach_mm() == 1260
     assert vehicle.top_limit_mm() == 4760
-    assert "4,760" in vehicle.reach_label.text() and "-300" in vehicle.reach_label.text()
+    assert "4,760" in vehicle.reach_label.text() and "하강" not in vehicle.reach_label.text()
 
     window.lift.reset(0.0)
     assert window._plan_lift(1100, 150) == (0.0, 1100.0, "")          # 위 끝 1250 — 리프트 그대로, 팔 1100
     assert window._plan_lift(1100, 200)[:2] == (1100.0, 0.0)          # 위 끝 1300 — 리프트로
     assert window._zone_reach_blocker(4100, 600) == ""                 # 4700 ≤ 4760
     reason = window._zone_reach_blocker(4300, 600)                     # 4900 > 4760
-    assert "4,900" in reason and "4,760" in reason and "-300" in reason
+    assert "4,900" in reason and "4,760" in reason and "접촉" not in reason
     window.close()
 
 
 def test_each_zone_tells_the_robot_its_bottom_height(qtbot) -> None:
     """구역마다 아래 끝의 모재 높이를 로봇에 쓴다(359) — 바닥 근처 줄 바꿈에서 물러섰다 오르는 기준."""
     window = _window(qtbot)
-    _set(window, reach=960, contact=-300)
+    _set(window, reach=1300)
     sent: list[tuple] = []
     window.ros_status.writable = lambda name: True
     window.ros_status.send_value = lambda name, value: sent.append((name, value)) or True
@@ -286,4 +291,75 @@ def test_align_result_shows_the_guide_sensors_against_850(qtbot, monkeypatch) ->
     assert window._guide_distance_text() == " · 가이드 센서 852 / 847 mm, 기준 850 mm"
     monkeypatch.setattr(type(window.vehicle), "last_status", property(lambda _self: {}))
     assert window._guide_distance_text() == ""
+    window.close()
+
+
+def test_sensor_gap_brings_the_vehicle_closer_on_a_round_plate(qtbot) -> None:
+    """거리 센서 두 개(간격 806)가 둘 다 850 을 재면 차량 옆면은 모재 맨 앞에서 h = R − √(R² − 403²) 만큼 더
+    붙는다 — 지름 1600 · 차량 폭 1330: h 108.9, 차량 중심 반지름 2206.1, 배율 2.758(예전 식 2.894).
+    표면 200 mm 에 차량이 551.5 mm 를 달린다(예전 식으로는 578.8 — 27 mm 더 갔다)."""
+    window = _window(qtbot)
+    window.main_screen.orbit_view.set_target_dimensions(1.6, 6.0)
+    vehicle = _set(window, width=1330, gap=806)
+    vehicle.set_target_diameter(1600)
+
+    root = math.sqrt(800 ** 2 - 403 ** 2)
+    assert vehicle.sensor_sag_mm() == pytest.approx(800 - root)
+    assert vehicle.sensor_sag_mm() == pytest.approx(108.9, abs=0.05)
+    assert vehicle.center_distance_mm() == pytest.approx(850 + 665 - (800 - root))
+    scale = (root + 850 + 665) / 800
+    assert scale == pytest.approx(2.7576, abs=1e-4)
+    assert vehicle.travel_scale() == pytest.approx(scale)
+    assert window._travel_scale() == pytest.approx(scale)
+    assert window._vehicle_x(200) == pytest.approx(200 * scale)
+    assert 200 * (2315 / 800) - window._vehicle_x(200) == pytest.approx(27.2, abs=0.1)
+    assert f"× {scale:.3f}" in vehicle.scale_label.text() and "센서 간격" in vehicle.scale_label.text()
+    assert "센서 처짐 108.9" in vehicle.center_label.text()
+
+    # 저장하면 다시 띄워도 남는다.
+    assert vehicle.values()[vehicle.SENSOR_GAP_FIELD] == 806
+    window.close()
+
+
+def test_sensor_gap_wider_than_the_plate_is_refused(qtbot, monkeypatch) -> None:
+    """지름 ≤ 센서 간격이면 두 센서가 모재를 함께 못 본다 — 화면에 알리고 「검사 시작」 · 「계측 시작」을 거절한다."""
+    window = _window(qtbot)
+    vehicle = _set(window, gap=806)
+    assert vehicle.sensors_miss(1600) == ""
+    assert "806" in vehicle.sensors_miss(800)
+    vehicle.set_target_diameter(800)
+    assert vehicle.scale_label.text().startswith("⚠")
+
+    window.main_screen.orbit_view.set_target_dimensions(0.8, 6.0)
+    window._vehicle_mode = lambda: "vehicle"
+    window._system_mode_blocker = lambda: ""
+    monkeypatch.setattr(type(window.vehicle), "available", property(lambda self: True))
+    monkeypatch.setattr(type(window.vehicle), "online", property(lambda self: True))
+    window.erut_session.low_battery = lambda: None
+    assert "센서 간격" in window._vehicle_start_blocker()
+    window.main_screen.orbit_view.set_target_dimensions(1.6, 6.0)
+    assert window._vehicle_start_blocker() == ""
+    window.close()
+
+
+def test_travel_distance_follows_the_plate_size_from_the_main_screen_and_erut(qtbot) -> None:
+    """주행 거리는 메인 화면에 넣은 모재 지름 · ERUT 로 받은 지름(geometry.diameter)으로 계산한다 — 모재 거리
+    850 고정 · 센서 간격 806 · 차량 폭(2026-12-09)."""
+    window = _window(qtbot)
+    vehicle = _set(window, width=1330, gap=806)
+
+    def expected(diameter_mm: float) -> float:
+        r = diameter_mm / 2.0
+        return (math.sqrt(r * r - 403 ** 2) + 850 + 665) / r
+
+    window.main_screen.target_dimensions_changed.emit(2.0, 6.0)      # 메인 화면 입력
+    window.main_screen.orbit_view.set_target_dimensions(2.0, 6.0)
+    assert window._travel_scale() == pytest.approx(expected(2000))
+    assert "2,000" in vehicle.scale_label.text()
+
+    window._set_target_geometry({"shape": "cylinder", "diameter": 1600, "height": 6000})   # ERUT calibrate
+    assert window._travel_scale() == pytest.approx(expected(1600))
+    assert window._vehicle_x(200) == pytest.approx(200 * expected(1600))
+    assert "1,600" in vehicle.scale_label.text()
+    assert vehicle.standoff_mm() == 850
     window.close()

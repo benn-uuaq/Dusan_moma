@@ -14,8 +14,11 @@ v7 로봇 태스크는 펜던트에서 티칭한 그리퍼 부착 위치(gripper
     D_h = 홀더 맨 아래가 플랜지 축보다 아래인 거리(5축 233 · 8축 275) → 홀더 바닥 = H − D_h ≥ 0
 
 팔은 구역 하나를 리프트를 세운 채 훑는다 — 구역 세로(span)만큼 플랜지가 오른다.
-    Z_min ≤ Z_f   ·   Z_f + span ≤ Z_max      (Z_min · Z_max = 차량 설정의 팔 하강 · 상승 한계)
-지금 리프트로 되면 그대로 두고, 아니면 팔을 가장 낮게 두는 리프트 L = clamp(H − B0 − Z_min, 0, L_max).
+    Z_f + span ≤ Z_max      (Z_max = 차량 설정의 로봇팔 상승 한계)
+리프트는 시작 높이로 정한다 — 구역 위 끝이 팔 상승 한계에 들어오는 가장 낮은 높이
+    L = clamp(H + span − B0 − Z_max + 여유, 0, L_max)     (여유 = 리프트 도착 허용 오차 ±5 mm 를 넘는 10 mm)
+팔 하강 한계는 두지 않는다(2026-12-09 사용자 결정 — 시작 높이에 맞춰 계산한 대로 움직여야 한다). 지금 리프트
+높이와 상관없이 같은 시작 높이면 늘 같은 리프트 · Z 다.
 """
 
 from __future__ import annotations
@@ -34,24 +37,18 @@ TOLERANCE_MM = 0.5
 class HeightLimits:
     base_mm: float          # B0
     lift_max_mm: float      # L_max
-    z_min_mm: float         # 팔 하강 한계(플랜지 Z, 베이스 기준)
     z_max_mm: float         # 팔 상승 한계(플랜지 Z, 베이스 기준)
     holder_drop_mm: float   # D_h
 
     @property
     def lowest_mm(self) -> float:
-        """첫 줄 탐촉자 중심이 갈 수 있는 가장 낮은 바닥 높이 — 리프트 0 · 팔 하강 한계."""
-        return self.base_mm + self.z_min_mm
+        """첫 줄 탐촉자 중심이 갈 수 있는 가장 낮은 바닥 높이 — 홀더 맨 아래가 바닥에 닿는 높이."""
+        return self.holder_drop_mm
 
     @property
     def top_mm(self) -> float:
         """탐촉자 중심이 갈 수 있는 가장 높은 바닥 높이 = B0 + L_max + Z_max."""
         return self.base_mm + self.lift_max_mm + self.z_max_mm
-
-    @property
-    def stroke_mm(self) -> float:
-        """리프트를 세운 채 팔로 훑을 수 있는 세로 = Z_max − Z_min."""
-        return self.z_max_mm - self.z_min_mm
 
 
 @dataclass(frozen=True)
@@ -72,46 +69,43 @@ def start_z_mm(target_mm: float, lift_mm: float, base_mm: float) -> float:
     return float(target_mm) - float(base_mm) - float(lift_mm)
 
 
+#: 리프트를 올릴 때 더 올리는 여유 [mm] — 리프트는 목표 ±5 mm 에서 도착으로 본다(VehicleLiftAdapter). 덜 올라가
+#: 서도 구역 위 끝이 팔 상승 한계를 넘지 않게 한다.
+LIFT_MARGIN_MM = 10.0
+
+
+def lift_for(target_mm: float, span_mm: float, limits: HeightLimits) -> float:
+    """구역 위 끝이 팔 상승 한계에 들어오는 가장 낮은 리프트 = clamp(H + span − B0 − Z_max + 여유, 0, L_max).
+
+    리프트가 필요 없으면(0 이하) 0 — 여유도 더하지 않는다.
+    """
+    need = float(target_mm) + max(float(span_mm), 0.0) - limits.base_mm - limits.z_max_mm
+    if need <= 0.0:
+        return 0.0
+    return min(need + LIFT_MARGIN_MM, max(limits.lift_max_mm, 0.0))
+
+
 def reach_problem(target_mm: float, span_mm: float, limits: HeightLimits) -> str:
-    """리프트를 어떻게 두든 이 구역을 못 훑으면 그 까닭(지금 리프트와 무관). 되면 ""."""
+    """이 구역을 못 훑으면 그 까닭(지금 리프트와 무관). 되면 ""."""
     h = float(target_mm)
     span = max(float(span_mm), 0.0)
     bottom = h - limits.holder_drop_mm
     if bottom < -TOLERANCE_MM:
         return (f"첫 줄 홀더 맨 아래가 바닥보다 {-bottom:,.0f} mm 낮습니다(탐촉자 중심 {h:,.0f} mm − "
                 f"홀더 {limits.holder_drop_mm:,.0f} mm) — 스캔 시작 높이를 올려야 합니다")
-    if h < limits.lowest_mm - TOLERANCE_MM:
-        return (f"첫 줄 높이 {h:,.0f} mm 가 가장 낮은 높이 {limits.lowest_mm:,.0f} mm (로봇 베이스 "
-                f"{limits.base_mm:,.0f} + 팔 하강 한계 {limits.z_min_mm:,.0f}, 리프트 0)보다 낮습니다")
     if h + span > limits.top_mm + TOLERANCE_MM:
         return (f"구역 위 끝 {h + span:,.0f} mm 가 최대 작업 높이 {limits.top_mm:,.0f} mm (로봇 베이스 "
                 f"{limits.base_mm:,.0f} + 리프트 한계 {limits.lift_max_mm:,.0f} + 팔 상승 한계 "
                 f"{limits.z_max_mm:,.0f})를 넘습니다")
-    if span > limits.stroke_mm + TOLERANCE_MM:
-        return (f"구역 세로 {span:,.0f} mm 가 팔이 리프트를 세운 채 오를 수 있는 높이 "
-                f"{limits.stroke_mm:,.0f} mm (상승 한계 − 하강 한계)보다 큽니다")
     return ""
 
 
-def plan_start_height(target_mm: float, span_mm: float, current_lift_mm: float,
-                      limits: HeightLimits) -> StartHeightPlan:
-    """구역(첫 줄 바닥 높이 H, 세로 span)을 훑을 리프트 높이와 플랜지 Z.
-
-    지금 리프트에서 팔만으로 되면 리프트를 그대로 둔다(주행 전에 0 으로 내리므로 낮은 구역은 리프트를
-    올리지 않는다). 아니면 팔을 하강 한계에 두는 높이로 리프트를 옮긴다(위로 가장 넉넉하다).
-    """
+def plan_start_height(target_mm: float, span_mm: float, limits: HeightLimits) -> StartHeightPlan:
+    """구역(첫 줄 바닥 높이 H, 세로 span)을 훑을 리프트 높이와 플랜지 Z — 시작 높이만으로 정한다."""
     h = float(target_mm)
-    span = max(float(span_mm), 0.0)
-    current = float(current_lift_mm)
-    z_now = start_z_mm(h, current, limits.base_mm)
-    if (0.0 <= current <= limits.lift_max_mm + TOLERANCE_MM
-            and z_now >= limits.z_min_mm - TOLERANCE_MM
-            and z_now + span <= limits.z_max_mm + TOLERANCE_MM):
-        lift = current
-    else:
-        lift = min(max(h - limits.base_mm - limits.z_min_mm, 0.0), max(limits.lift_max_mm, 0.0))
+    lift = lift_for(h, span_mm, limits)
     z = start_z_mm(h, lift, limits.base_mm)
-    return StartHeightPlan(h, lift, z, h - limits.holder_drop_mm, reach_problem(h, span, limits))
+    return StartHeightPlan(h, lift, z, h - limits.holder_drop_mm, reach_problem(h, span_mm, limits))
 
 
 def check_at_lift(target_mm: float, span_mm: float, lift_mm: float,
@@ -121,9 +115,6 @@ def check_at_lift(target_mm: float, span_mm: float, lift_mm: float,
     span = max(float(span_mm), 0.0)
     z = start_z_mm(h, lift_mm, limits.base_mm)
     reason = reach_problem(h, span, limits)
-    if not reason and z < limits.z_min_mm - TOLERANCE_MM:
-        reason = (f"리프트 {lift_mm:,.0f} mm 에서는 플랜지 Z {z:,.0f} mm 가 팔 하강 한계 "
-                  f"{limits.z_min_mm:,.0f} mm 보다 낮습니다 — 리프트가 너무 높습니다")
     if not reason and z + span > limits.z_max_mm + TOLERANCE_MM:
         reason = (f"리프트 {lift_mm:,.0f} mm 에서는 구역 위 끝 플랜지 Z {z + span:,.0f} mm 가 팔 상승 "
                   f"한계 {limits.z_max_mm:,.0f} mm 를 넘습니다 — 리프트가 너무 낮습니다")

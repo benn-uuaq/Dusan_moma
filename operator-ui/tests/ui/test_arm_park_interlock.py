@@ -87,16 +87,27 @@ def test_scan_start_on_the_rest_unparks_first(window) -> None:
     assert window._play_timer.isActive(), "홈에서 스캔을 튼다"
 
 
-def test_manual_screen_locks_only_the_lift_on_the_rest(window) -> None:
+def test_manual_screen_refuses_only_the_lift_on_the_rest(window, monkeypatch) -> None:
+    """받침대 위(파킹)면 주행(주행 수동 모드) · 아웃트리거 해제는 되고 리프트만 거절한다. 버튼은 잠그지 않는다
+    — 누르면 팝업으로 안내한다(2026-12-09)."""
+    from smr_operator_ui.services import vehicle_client
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 1))
     _parked(window)
     manual = window.screens["manual"]
     manual._enabled = True
     window._sync_manual_interlock()
     manual._refresh_enabled()
     assert all(button.isEnabled() for button in manual.jog_buttons.values())
-    assert manual.outrigger_release_button.isEnabled()
-    assert not manual.lift_button.isEnabled()
-    assert "리프트 이동을 잠갔습니다" in manual.notice.text()
+    assert manual.outrigger_release_button.isEnabled() and manual.lift_button.isEnabled(), "잠그지 않는다"
+    assert window._manual_blocker("drive") == "" and window._manual_blocker("outrigger_release") == ""
+    assert "받침대" in window._manual_blocker("lift")
+    assert "리프트 이동을 거절" in manual.notice.text()
+    lifts: list[float] = []
+    manual.lift_requested.connect(lifts.append)
+    popups: list[tuple] = []
+    window._popup_refusal = lambda title, text: popups.append((title, text))
+    manual.lift_button.click()
+    assert lifts == [] and popups and "받침대" in popups[0][1]
 
 
 def test_erut_home_request_on_the_rest_stays_parked(window) -> None:

@@ -175,6 +175,13 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
      "AGV 노드가 PLC 읽기 전용으로 떠 있습니다 — 연결 설정 「PLC 명령 쓰기」를 켜고 저장하세요"),
     ("lift requires PLC HOLD", "리프트는 차량이 HOLD(아웃트리거 고정, DM002 = 2)일 때만 움직입니다"),
     ("lift requires stopped and secured vehicle", "리프트는 차량이 서서 아웃트리거가 고정됐을 때만 움직입니다"),
+    ("lift requires secured outriggers", "리프트는 아웃트리거가 고정(DM025)됐을 때만 움직입니다"),
+    ("FINISH waits for a new job or job_cancel",
+     "차량이 작업 끝(FINISH) 상태라 정지 · 일시정지를 받지 않습니다 — 새 작업이나 작업 취소만 받습니다"),
+    ("waiting for PLC FINISH feedback", "차량이 작업 끝(FINISH, DM002 = 32)으로 바뀌기를 기다리는 중입니다 — 잠시 뒤 다시"),
+    ("waiting for PLC STOP feedback", "차량이 정지(DM002 = 0)로 바뀌기를 기다리는 중입니다 — 잠시 뒤 다시"),
+    ("waiting for PLC PAUSE feedback", "차량이 일시정지(DM002 = 4)로 바뀌기를 기다리는 중입니다 — 잠시 뒤 다시"),
+    ("ALIGN is active", "차량이 QR 정렬 중입니다 — 끝나거나 취소된 뒤에 받습니다"),
     # 리프트 높이 상한은 차량 설정 「리프트 한계 높이」(RCS 가 AGV 노드 max_lift_height 로 넘긴다) — explain_reject 가
     # 그 값을 mm 로 채운다(입력이 mm 라 안내도 mm, 2026-11-24).
     ("lift height out of range", "리프트 높이가 허용 범위(0 ~ {lift_max} mm)를 벗어났습니다"),

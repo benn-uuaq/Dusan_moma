@@ -212,6 +212,7 @@ def test_manual_jog_repeats_while_held_and_stops_on_release(window, qtbot) -> No
     assert not fwd.isEnabled(), "차량 제어가 더미면 잠겨 있다"
 
     screen.set_available(True)
+    screen.blocker = lambda kind: ""              # 모드 · 로봇 자세 판단은 앱 몫 — 여기서는 화면 동작만 본다
     fwd.pressed.emit()
     qtbot.wait(screen.REPEAT_MS * 2 + 80)
     fwd.released.emit()
@@ -265,21 +266,35 @@ def test_manual_odometry_reset_sends_x_y_and_yaw_in_radians(window) -> None:
     screen.confirm = lambda _text: False
     screen.pose_button.click()
     assert len(calls) == 1, "확인을 거절하면 보내지 않는다"
-    screen.set_interlock(True, "작업이 진행 중입니다")
-    assert not screen.pose_button.isEnabled()
+    refused: list[str] = []
+    screen.refused.connect(refused.append)
+    screen.blocker = lambda kind: "작업이 진행 중입니다" if kind == "pose" else ""
+    screen.confirm = lambda _text: True
+    screen.pose_button.click()
+    assert len(calls) == 1 and refused == ["작업이 진행 중입니다"], "작업 중에는 거절하고 까닭을 알린다"
+    assert screen.pose_button.isEnabled(), "버튼은 잠그지 않는다(2026-12-09)"
 
 
 def test_manual_interlock_while_the_robot_works(window) -> None:
+    """로봇 태스크가 도는 동안 주행 · 아웃트리거 해제 · 리프트를 거절한다 — 버튼은 잠그지 않고 누르면 팝업으로
+    안내한다(2026-12-09). 고정 · 정지는 늘 받는다."""
     screen = window.screens["manual"]
     screen.set_available(True)
+    sent: list[dict] = []
+    screen.manual_requested.connect(sent.append)
+    popups: list[tuple] = []
+    window._popup_refusal = lambda title, text: popups.append((title, text))
     window._on_robot_task_state(1)                  # 로봇 태스크 실행 중
-    assert not screen.jog_buttons["cmd_mv_fwd"].isEnabled()
-    assert not screen.outrigger_release_button.isEnabled()
-    assert not screen.lift_button.isEnabled()
-    assert screen.outrigger_set_button.isEnabled() and screen.stop_button.isEnabled()
+    assert all(b.isEnabled() for b in (screen.jog_buttons["cmd_mv_fwd"], screen.outrigger_release_button,
+                                       screen.lift_button, screen.outrigger_set_button, screen.stop_button))
     assert "인터락" in screen.notice.text()
+    screen.outrigger_release_button.click()
+    screen.lift_button.click()
+    assert sent == [] and len(popups) == 2 and all("로봇 태스크" in text for _t, text in popups)
+    screen.outrigger_set_button.click()
+    assert sent == [{"cmd_outrg_set": 2}] or window.outrigger.moving, "고정은 받는다"
     window._on_robot_task_state(3)
-    assert screen.jog_buttons["cmd_mv_fwd"].isEnabled()
+    assert "인터락" not in screen.notice.text()
 
 
 def test_manual_status_panel(window) -> None:
@@ -369,8 +384,11 @@ def test_manual_lift_has_stop_and_the_amr_jog_has_none(window) -> None:
     screen.stop_button.click()
     assert lifts == [pytest.approx(0.7)] and stops == [1]
     screen.set_interlock(True, "로봇이 홈 위치가 아님")
-    assert not screen.lift_button.isEnabled()
-    assert screen.stop_button.isEnabled(), "인터락이어도 정지는 누를 수 있다"
+    screen.blocker = screen._interlock_block       # 앱 판단 대신 받은 인터락으로
+    screen.lift_button.click()
+    assert lifts == [pytest.approx(0.7)], "인터락이면 리프트를 보내지 않는다"
+    screen.stop_button.click()
+    assert stops == [1, 1], "인터락이어도 정지는 누를 수 있다"
 
 
 def test_outrigger_hold_lamp_follows_the_vehicle_status(window) -> None:
