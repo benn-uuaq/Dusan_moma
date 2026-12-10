@@ -20,6 +20,34 @@ REPLY="$HOME/.ros/smr_agv_handover.reply"
 DEBUG_LOG_DIR="$HOME/.ros/log/steer_agv_debug"
 
 launched=0
+launch_pid=""
+# ros2 launch 와 그 아래 노드들(자식 · 손자) 번호.
+tree_pids() {
+    local child
+    echo "$1"
+    for child in $(pgrep -P "$1"); do tree_pids "$child"; done
+}
+any_alive() {
+    local p
+    for p in "$@"; do kill -0 "$p" 2>/dev/null && return 0; done
+    return 1
+}
+# 창을 닫아도 노드가 남던 문제(2026-12-10) — ros2 launch 를 앞에서 돌리면 bash 는 그것이 끝날 때까지 HUP 정리를
+# 미루고, ros2 launch 는 창이 닫혀도(행업) 내려가지 않아 AGV 제어 노드 · 마커 · robot_state_publisher 가 PLC ·
+# 카메라를 쥔 채 남았다. 그래서 뒤에서 띄워 기다리고, 끝낼 때 직접 내린다: INT(정상 종료) → 10 초 → TERM → KILL.
+stop_launch() {
+    [ -n "$launch_pid" ] || return 0
+    local pids i
+    pids="$(tree_pids "$launch_pid" | tr '\n' ' ')"
+    launch_pid=""
+    any_alive $pids || return 0
+    echo "== AGV 제어 노드 · 마커 노드를 내립니다 (pid $pids)"
+    kill -INT $pids 2>/dev/null
+    for i in $(seq 20); do any_alive $pids || return 0; sleep 0.5; done
+    kill -TERM $pids 2>/dev/null
+    for i in $(seq 6); do any_alive $pids || return 0; sleep 0.5; done
+    kill -KILL $pids 2>/dev/null
+}
 release_handover() {
     if [ "$(cat "$HANDOVER" 2>/dev/null)" = "$$" ]; then
         rm -f "$HANDOVER"
@@ -28,6 +56,7 @@ release_handover() {
 }
 cleanup() {
     local rc=$?
+    stop_launch
     release_handover
     (exit "$rc")
     hold_window
@@ -95,4 +124,9 @@ ros2 launch steer_agv_bringup controller.launch.py \
     marker_camera:=true device:=/dev/camera_qr \
     calibration_file:="$WS/src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" \
     marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true \
-    debug_log_dir:="$DEBUG_LOG_DIR"
+    debug_log_dir:="$DEBUG_LOG_DIR" &
+launch_pid=$!
+# 뒤에서 기다려야 창 닫기(HUP) · Ctrl+C 에 바로 정리(stop_launch)가 돈다.
+wait "$launch_pid"
+rc=$?
+exit "$rc"

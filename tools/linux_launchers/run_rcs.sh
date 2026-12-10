@@ -6,6 +6,9 @@ trap hold_window EXIT
 need_ws || exit 1
 ros_env
 cd "$WS/operator-ui"
+# 패키지는 src 레이아웃이다 — venv 에 개발 설치(pip install -e)가 없는 PC 에서도 가져오도록 src 를 앞에 넣는다
+# (2026-12-10 장비 PC — 「No module named smr_operator_ui」).
+export PYTHONPATH="$WS/operator-ui/src${PYTHONPATH:+:$PYTHONPATH}"
 echo "== RCS 실행 ($WS/operator-ui)"
 # 포트 502(TPAC 외부 제공 서버)는 authbind 로만 열 수 있다 — 없으면 그냥 켜고 알린다.
 if command -v authbind >/dev/null 2>&1 && [ -x /etc/authbind/byport/502 ]; then
