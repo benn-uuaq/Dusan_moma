@@ -95,8 +95,14 @@ def test_amr_sets_a_job_then_runs_and_arrives_on_hold(car, qtbot) -> None:
     assert got["arrived"] == 1 and not amr.moving and amr.position == 700.0, "5 mm 안이면 도착"
 
     # 다음 이동은 지금 자리에서의 차이만큼 — 뒤로 가면 음수. job_id 는 늘 새 번호.
-    amr.move_to(500.0)
+    said: list[str] = []
+    amr.activity.connect(said.append)
+    amr.move_to(500.0, label="2구역 (영점에서 500 mm)")
     assert car.calls[-1] == ("set_job", "RCS-0002", -0.2, 0.2)
+    assert said[-1] == "[차량] AMR → 2구역 (영점에서 500 mm) — 이번 이동 -200 mm", "알림에 보낸 거리를 보인다"
+    car.status(state="RUNNING", job_id="RCS-0002", set_dist=-0.2, mv_dist=-0.1)
+    car.status(state="HOLD", hold="SET", job_id="RCS-0002", set_dist=-0.2, mv_dist=-0.2)
+    assert said[-1] == "[차량] AMR 2구역 (영점에서 500 mm) 도착", "도착 문구는 그대로"
 
 
 def test_amr_waits_for_stop_after_registering_in_finish(car, qtbot) -> None:

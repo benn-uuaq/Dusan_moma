@@ -1363,7 +1363,9 @@ class OperatorWindow(QMainWindow):
             # RCS 격자: 1구역(지금 자리 0)에서 열 간격(가로 - 겹침)씩 간다.
             distance = max(0, int(column) - 1) * pitch
         name = self._erut_cell_name()
-        label = f"{name or f'{column}구역'} ({distance:.0f} mm)"
+        # 괄호 안은 영점에서의 목표 위치다 — 차량에 보내는 거리는 지금 자리에서의 차이(set_dist)이고, 어댑터가
+        # 「이번 이동 ±… mm」로 붙인다(2026-12-10 — 괄호 숫자를 보낸 거리로 읽었다).
+        label = f"{name or f'{column}구역'} (영점에서 {distance:,.0f} mm)"
         if abs(distance - self.amr.position) <= self.DRIVE_TOLERANCE_MM:
             # 같은 세로 줄(바로 위·아래 구간) — 차량은 그대로 두고 리프트만 옮긴다.
             self.amr.move_to(distance, " mm", label=label)

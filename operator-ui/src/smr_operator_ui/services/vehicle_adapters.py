@@ -109,12 +109,13 @@ class _VehicleStep(QObject):
         self.position_changed.emit(self._position)
 
     # ---- 공통 흐름 -----------------------------------------------------------
-    def _begin(self, label: str, timeout_ms: int | None = None) -> None:
+    def _begin(self, label: str, timeout_ms: int | None = None, detail: str = "") -> None:
+        """`detail` 은 출발 알림에만 붙인다(도착 · 실패 문구는 label 만)."""
         self._moving = True
         self._label = label
         self._timeout_ms = int(timeout_ms or self.TIMEOUT_MS)
         self._timer.start(self._timeout_ms)
-        self.activity.emit(f"[차량] {self._name} → {label}")
+        self.activity.emit(f"[차량] {self._name} → {label}{detail}")
 
     def _finish(self, ok: bool) -> None:
         was = self._moving
@@ -296,8 +297,10 @@ class VehicleAmrAdapter(_JobStep):
         speed = self.effective_speed_mps
         travel_ms = (abs(delta_mm) / 1000.0 / speed * 1000.0 * self.TRAVEL_MARGIN
                      if speed > 0 else 0.0)
+        # 차량에 보내는 것은 지금 자리에서의 거리(set_dist)다 — 알림에도 그 값을 보인다(2026-12-10).
         self._begin(label or f"{target:g}{unit}",
-                    int(timeout_ms) if timeout_ms else self.TIMEOUT_MS + int(travel_ms))
+                    int(timeout_ms) if timeout_ms else self.TIMEOUT_MS + int(travel_ms),
+                    detail=f" — 이번 이동 {delta_mm:+,.0f} mm")
         if abs(delta_mm) < 0.5:
             QTimer.singleShot(0, lambda: self._finish(True))
             return
