@@ -1,4 +1,4 @@
-"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24).
+"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.15).
 
 시뮬레이터는 RCS 코드에 기대지 않는 단독 도구라, 여기서 그 요청을 RCS 의 ErutSession 에 넣어 본다 —
 원통 · 곡판 모두 calibrate 202, prepare 202(evt/ready) 여야 한다.
@@ -7,6 +7,7 @@
 import importlib.util
 import math
 import pathlib
+import re
 import sys
 
 import pytest
@@ -90,14 +91,34 @@ def test_rcs_accepts_the_simulator_requests(session, shape):
     assert [e for e in client.events if e[0] == "ready"][-1][1]["status_code"] == 200
 
 
+def test_job_id_carries_the_inspection_start_time_and_differs_per_inspection():
+    """if-0.15(Q-59) — job_id 는 검사마다 다르다. 구역 job_id 뒤에 검사 시작 시각(UTC) t…Z 를 붙인다."""
+    plan = sim.Plan()
+    now = [1765344605.0]                                 # 2025-12-10 05:30:05 UTC
+    requests = sim.Requests(clock=lambda: now[0])
+    first = plan.sections()[0]
+    prepare = requests.content("prepare", plan, first)["job_id"]
+    assert prepare == "jb00000001-t251210053005Z"
+    assert re.fullmatch(r"[A-Za-z0-9_#-]{1,64}", prepare), "규격 글자 · 길이"
+    assert requests.content("start", plan, first)["job_id"] == prepare, "이어지는 start 는 prepare 의 값"
+    again = requests.content("start", plan, first)["job_id"]
+    assert again != prepare and again.startswith("jb00000001-t"), "같은 구역 다시 검사 — 같은 초여도 새 값"
+    second = plan.sections()[1]
+    assert requests.content("start", plan, second)["job_id"].startswith("jb00000002-t"), "prepare 없는 start"
+    now[0] += 60
+    assert requests.content("prepare", plan, first)["job_id"] == "jb00000001-t251210053105Z"
+
+
 def test_stop_resume_and_marks_carry_the_section():
     plan = sim.Plan()
     requests = sim.Requests()
     second = plan.sections()[1]
+    assert "job_id" not in requests.content("pause", plan, second), "검사한 적 없는 구역은 job_id 를 싣지 않는다"
+    job = requests.content("start", plan, second)["job_id"]
     pause = requests.content("pause", plan, second)
-    assert pause["job_id"] == "jb00000002" and pause["reason"] == "operator"
-    assert requests.content("resume", plan, second)["job_id"] == "jb00000002"
-    assert requests.content("abort", plan, second)["job_id"] == "jb00000002"
+    assert pause["job_id"] == job and pause["reason"] == "operator"
+    assert requests.content("resume", plan, second)["job_id"] == job
+    assert requests.content("abort", plan, second)["job_id"] == job
     mark = requests.content("mark", plan, second)
     assert all(second.x0 <= p["x"] <= second.x1 and second.y0 <= p["y"] <= second.y1 for p in mark["points"])
     ids = {requests.content("query", plan, None)["req_id"] for _ in range(3)}
@@ -195,3 +216,8 @@ def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
     assert app._wait and app._wait.get("home_wait") == "prepare" and len(advanced) == 1, "deployed — 기다린다"
     app._on_message("erut/3S/evt/home", {"content": {"state": "home"}})
     assert app._wait is None and len(advanced) == 2, "home 이 되면 prepare 를 보낸다"
+
+
+def test_sim_is_if_0_15_and_compares_versions_field_by_field():
+    assert sim.INTERFACE_VERSION == "0.15"
+    assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()

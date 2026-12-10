@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.14, 2026-11-24 다시 만듦 · 12-01 0.14).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.15, 2026-11-24 다시 만듦 · 12-10 0.15).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -14,8 +14,12 @@
   격자        시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 area{start, end} · scan.overlap
               순서는 열 우선, 아래에서 위로(A-01 → A-02 → B-01 …). 곡판도 원통처럼 QR 이 영점(x 0)이고
               차량이 구역 가운데로 옮겨 가므로 열을 나눠 만든다(2026-11-30 ERUT Q-55 답).
-  스캔        좌 · 우 끝 이동높이(pitch_left · pitch_right, if-0.12), 속도 %(speed_pct · speed_mm_s),
+  스캔        좌 · 우 끝 이동높이(pitch_left · pitch_right, if-0.12), 속도 %(speed_pct · speed_mm_s — if-0.15
+              탐촉자(홀더) 중심이 검사면을 지나는 속도, 100 % = RCS evt/info timings.scan_speed_max_mm_s),
               홀더 채널 수(holder.channel_count, 비우면 안 실음), Job ID(구역마다 끝 숫자 + 1)
+  if-0.15     job_id 는 검사마다 다르다 — 구역 job_id 뒤에 검사를 시작한 시각(UTC)을 붙인다
+              (예: jb00000001-t261210053005Z, ERUT Q-59 의 모양). prepare 가 새 시각을 붙이고 이어지는 start 는
+              그 값을, prepare 없이 보낸 start 는 새 시각을 쓴다. pause · resume · abort 는 그 구역의 지금 job_id.
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset ·
               home · mark, 구역 앞 · 뒤, 자동 진행(query → calibrate → 구역마다 prepare → start)
@@ -62,7 +66,23 @@ PORT_DEFAULT = int(os.environ.get("SIM_MQTT_PORT", "1883"))
 SHAPE_CYLINDER, SHAPE_PLATE = "cylinder", "curved_plate"
 SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 #: 속도 100 % 의 mm/s — RCS 가 evt/info timings.scan_speed_max_mm_s 로 알려 주면 그 값으로 바꾼다.
+#: if-0.15 부터 탐촉자(홀더) 중심이 검사면을 지나는 속도(호 길이 기준)다 — 팔 끝 속도가 아니다.
 SCAN_SPEED_MAX_DEFAULT = 100.0
+#: 이 시뮬레이터가 따르는 규격 판 — 장비 evt/info interface_version 과 견주어 로그에 보인다.
+INTERFACE_VERSION = "0.15"
+
+
+def job_stamp(seconds: float | None = None) -> str:
+    """if-0.15 job_id 꼬리 — 검사를 시작한 시각(UTC). ERUT Q-59 예 jb-A-01-t261206053005Z 의 「t…Z」."""
+    return time.strftime("t%y%m%d%H%M%SZ", time.gmtime(time.time() if seconds is None else seconds))
+
+
+def version_tuple(text: Any) -> tuple[int, ...]:
+    """「0.15」 → (0, 15). 자리마다 정수로 견준다(0.10 은 0.9 다음). 읽지 못하면 빈 튜플."""
+    try:
+        return tuple(int(part) for part in str(text).strip().split("."))
+    except ValueError:
+        return ()
 
 
 def utc_ms() -> int:
@@ -158,7 +178,8 @@ class Plan:
         return out
 
     def job_id(self, index: int) -> str:
-        """구역마다 새 job_id(규격 탭3 ④) — 끝 숫자를 구역 순번만큼 올린다."""
+        """구역 job_id(규격 탭3 ④) — 끝 숫자를 구역 순번만큼 올린다. 보낼 때는 검사 시작 시각을 붙인다
+        (if-0.15, Requests.content)."""
         base = self.job_base.strip() or "jb00000001"
         match = re.search(r"(\d+)$", base)
         if not match:
@@ -226,19 +247,47 @@ def load_settings(path: Path = SETTINGS_PATH) -> dict:
 
 
 class Requests:
-    """요청 content 를 만든다 — req_id 는 보낼 때마다 새 번호."""
+    """요청 content 를 만든다 — req_id 는 보낼 때마다 새 번호.
 
-    def __init__(self) -> None:
+    job_id(if-0.15)는 검사마다 다르다: 구역 job_id 뒤에 검사를 시작한 시각(UTC)을 붙인다. prepare 가 새 값을
+    만들고 이어지는 start 는 그 값을 쓴다. prepare 없이 보내거나 이미 start 한 구역의 start 는 새 값을 만든다
+    (같은 구역을 다시 검사). pause · resume · abort 는 그 구역의 지금 job_id 를 싣는다(없으면 싣지 않는다).
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self.seq = 0
         self.scan_speed_max = SCAN_SPEED_MAX_DEFAULT
+        self.clock = clock
+        #: 구역 순번 → 지금 검사의 job_id(시각이 붙은 값)
+        self.jobs: dict[int, str] = {}
+        self._started: set[int] = set()
+        self._last_stamp_s = -1
 
     def next_req_id(self) -> str:
         self.seq += 1
         return f"req-{time.strftime('%Y%m%d')}-{self.seq:06d}"
 
+    def _new_job(self, plan: Plan, index: int) -> str:
+        """새 검사의 job_id. 같은 초에 두 번 만들면 다음 초를 쓴다 — 검사마다 다른 값이어야 한다."""
+        seconds = max(int(self.clock()), self._last_stamp_s + 1)
+        self._last_stamp_s = seconds
+        self.jobs[index] = f"{plan.job_id(index)}-{job_stamp(seconds)}"
+        self._started.discard(index)
+        return self.jobs[index]
+
+    def job_for(self, action: str, plan: Plan, index: int) -> str:
+        """이 명령에 실을 job_id."""
+        if action == "prepare":
+            return self._new_job(plan, index)
+        if action == "start":
+            job = self.jobs[index] if index in self.jobs and index not in self._started else self._new_job(plan, index)
+            self._started.add(index)
+            return job
+        return self.jobs.get(index, "")
+
     def content(self, action: str, plan: Plan, section: Section | None) -> dict:
         c: dict[str, Any] = {"req_id": self.next_req_id()}
-        job_id = plan.job_id(section.index) if section is not None else ""
+        job_id = self.job_for(action, plan, section.index) if section is not None else ""
         if action == "calibrate":
             c["geometry"] = plan.geometry()
         elif action in ("prepare", "start") and section is not None:
@@ -373,7 +422,7 @@ class ErutSimApp:
 
         self.tk, self.ttk = tk, ttk
         self.root = root
-        root.title("ERUT 시뮬레이터 — MQTT 브릿지 대역 (if-0.14)")
+        root.title(f"ERUT 시뮬레이터 — MQTT 브릿지 대역 (if-{INTERFACE_VERSION})")
         root.geometry("1260x960")
         root.minsize(1100, 860)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -635,8 +684,8 @@ class ErutSimApp:
                            + (" (π × 지름)" if not plan.plate else "") + f" · 높이 {height:,.0f} mm"
                            + ("  (구역 확대)" if self.zoom.get() else ""))
         for s in sections:
-            job = plan.job_id(s.index)
-            fill = "#cfe8c8" if job in self.done_jobs else ""
+            job = self.requests.jobs.get(s.index, "")
+            fill = "#cfe8c8" if job and job in self.done_jobs else ""
             if current is not None and s.index == current.index:
                 fill = "#ffe08a"
             outline = "#c0262d" if s.y1 > plan.height or (plan.plate and s.x1 > width) else "#2d6db0"
@@ -650,9 +699,11 @@ class ErutSimApp:
             qr, _ = xy(0.0, 0)
             c.create_text(qr + 18, y0 + 12, text="QR (x 0)", fill="#777")
         if current is not None:
-            done = "  (끝남)" if plan.job_id(current.index) in self.done_jobs else ""
+            job = self.requests.jobs.get(current.index, "")
+            done = "  (끝남)" if job and job in self.done_jobs else ""
+            shown = job or f"{plan.job_id(current.index)}-t…Z(보낼 때 시각)"
             self.section_text.set(
-                f"구역 {current.index + 1}/{len(sections)} · {current.label} · job {plan.job_id(current.index)} · "
+                f"구역 {current.index + 1}/{len(sections)} · {current.label} · job {shown} · "
                 f"x {current.x0:,.0f}~{current.x1:,.0f} · y {current.y0:,.0f}~{current.y1:,.0f} mm{done}")
         problems = plan.problems()
         notes = [("곡판: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.plate else "")]
@@ -716,6 +767,8 @@ class ErutSimApp:
         self._result(action, f"보냄 ({content['req_id']})")
         if action == "start" and content.get("job_id"):
             self._start_jobs[content["req_id"]] = content["job_id"]   # 완료가 job_id 없이 와도 칠한다
+        if action in ("prepare", "start"):
+            self._redraw()                                # 새 job_id(검사 시작 시각)를 보인다
         return content["req_id"]
 
     # ------------------------------------------------------------------ 자동 진행
@@ -887,8 +940,15 @@ class ErutSimApp:
                 self.home_within_s = float(timings["home_within_ms"]) / 1000.0
             if "home" in (content.get("capabilities") or []):
                 self.home_feature = True
-            self._log("info", f"← 자기소개 {content.get('model', '')} if-{content.get('interface_version', '')} "
+            version = content.get("interface_version", "")
+            self._log("info", f"← 자기소개 {content.get('model', '')} if-{version} "
                               f"shapes {content.get('shapes', '')}")
+            if version_tuple(version) != version_tuple(INTERFACE_VERSION):
+                mine, theirs = version_tuple(INTERFACE_VERSION), version_tuple(version)
+                major = bool(theirs) and theirs[:1] != mine[:1]
+                self._log("error" if major else "info",
+                          f"   장비 규격 if-{version or '?'} · 이 시뮬레이터 if-{INTERFACE_VERSION}"
+                          + (" — major 가 다릅니다(브릿지는 E7901 로 알린다)" if major else ""))
             if timings:
                 self._log("info", "   timings " + " · ".join(f"{k} {v}" for k, v in timings.items()))
             return
