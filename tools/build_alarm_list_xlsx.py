@@ -132,7 +132,7 @@ ALARMS = [
      "캘리브레이션 주행 실패 — lap_state FAILED · 원점 QR 을 다시 못 찾음(원통) · QR 정렬 못 함(곡판) · 최대 시간 넘김 · "
      "measure_lap 거절 · 곡판인데 measure_lap(ALIGN)이 없음",
      STOP, "calibrate 완료 500 (evt/error 아님)", "-", "QR · 차량 확인 후 calibrate 다시"),
-    ("차량", "E9310", "LOCAL_CALIBRATION_FAILED (계측 실패)", "RCS 「계측 시작」 · 차량 「작업 시작」 버튼", "위 E1004 와 같은 까닭 — RCS 단독 계측이라 ERUT 에 안 낸다",
+    ("차량", "E9310", "LOCAL_CALIBRATION_FAILED (계측 실패)", "RCS 「계측 시작」", "위 E1004 와 같은 까닭 — RCS 단독 계측이라 ERUT 에 안 낸다",
      "알림", "안 보냄", "-", "위와 같다"),
     ("차량", "E9307", "VEHICLE_STATUS_MISSING (차량 상태 안 들어옴)", "/vehicle/robot_status", "작업을 시작하는데 차량 상태가 2 초 넘게 안 온다 — 첫 동작에서 멈춘다",
      "알림", "안 보냄", "들어오면 저절로", "차량 노드 · 네트워크 · ROS_DOMAIN_ID 확인"),

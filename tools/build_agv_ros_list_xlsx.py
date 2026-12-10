@@ -103,7 +103,7 @@ LIST = [
      "움직이는 동안 state = RUNNING 이 적어도 한 번은 실려야 RCS 가 도착을 판정한다(짧은 이동도 — 그래서 10 Hz). "
      "job_id 는 받은 set_job · measure_lap 의 것을 그대로 싣는다"),
     ("2", "발행", "토픽", f"{NS}/start_request", "std_msgs/msg/Empty",
-     "차량 「작업 시작」 버튼을 누를 때 한 번", "RCS 에 「계측(캘리브레이션) 시작」을 부탁한다",
+     "차량 「작업 시작」 버튼을 누를 때 한 번", "RCS 는 「자동 운전 준비」를 알리기만 한다(2026-12-10 — 계측은 RCS 「계측 시작」으로만)",
      "차량은 스스로 움직이지 않는다 — RCS 가 이어서 measure_lap 등을 보낸다"),
     ("section", "AGV 가 구독한다 (subscriber) — RCS 가 발행"),
     ("3", "구독", "토픽", f"{NS}/robot_estop", "std_msgs/msg/Bool",

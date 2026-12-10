@@ -5,7 +5,7 @@
 `src/steer_agv/1.Documets/시나리오` 에 맞췄다.
 
   구독   <ns>/robot_status    RobotStatus   상태 (주기 발행)
-         <ns>/start_request   std_msgs/Empty 차량 「작업 시작」 버튼 → RCS 계측 시작
+         <ns>/start_request   std_msgs/Empty 차량 「스타트」(자동 운전 준비) → RCS 알림만(12-10)
          (<ns>/robot_estop    std_msgs/Bool  AGV 가 PLC 비상정지를 낸다 — RCS 는 robot_status.estop 으로 본다)
   서비스 <ns>/robot_control   RobotControl  state RUNNING 출발 · 재개, PAUSE 일시정지(작업 유지), STOP 정지,
                                             FINISH 작업 끝(홀딩 해제 · 아웃트리거 올림), reset, job_cancel
@@ -245,7 +245,7 @@ class VehicleClient(QObject):
     #: (명령 이름, 접수 성공, 문구) — "set_job" / "robot_control" / "manual_command" / "measure_lap" /
     #: "lift_control" / "reset_odometry" / "finish"(robot_control FINISH)
     command_result = pyqtSignal(str, bool, str)
-    #: 차량 「작업 시작」 버튼이 눌렸다(<ns>/start_request) — RCS 가 계측 시작을 돈다.
+    #: 차량 「스타트」 버튼이 눌렸다(<ns>/start_request, 자동 운전 준비) — RCS 는 알리기만 한다(2026-12-10).
     start_requested = pyqtSignal()
     #: PLC 시스템 모드(DM001: 0 코봇 · 1 차량 · 2 자동, -1 모름). 바뀔 때만 나간다(2026-12-03).
     plc_mode_changed = pyqtSignal(int)

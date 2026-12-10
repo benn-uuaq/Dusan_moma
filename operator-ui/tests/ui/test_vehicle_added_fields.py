@@ -120,12 +120,19 @@ def test_battery_follows_the_vehicle_and_the_plc_lamp_is_not_a_placeholder(qtbot
     window.close()
 
 
-def test_vehicle_start_button_runs_the_measurement(qtbot) -> None:
+def test_vehicle_start_button_only_announces_auto_ready(qtbot) -> None:
+    """차량 「스타트」는 자동 운전 준비일 뿐 — RCS 는 계측을 돌리지 않는다(2026-12-10 현장: 팔이 받침대로 가고
+    차량이 혼자 QR 정렬로 움직였다)."""
     window = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(1.3, 0.8)
+    sent = []
+    for name in ("set_job", "control", "measure_lap", "finish_job", "lift"):
+        setattr(window.vehicle, name, lambda *a, _n=name, **k: sent.append(_n) or True)
+    window.ros_status.call_command = lambda name: sent.append(name) or True
     window.vehicle.start_requested.emit()
-    assert window.erut_session.local_calibrating
-    window.main_screen.stop_button.click()
+    assert not window.erut_session.local_calibrating and not window._calibration_in_progress()
+    assert sent == [], "차량 · 로봇에 아무것도 보내지 않는다"
+    assert "자동 운전 준비" in window.main_screen.activity_label.text()
     window.close()
 
 

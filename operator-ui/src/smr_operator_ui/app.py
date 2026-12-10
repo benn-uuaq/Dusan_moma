@@ -3913,11 +3913,10 @@ class OperatorWindow(QMainWindow):
             self.main_screen.show_activity("이미 작업 중입니다 — 끝나거나 정지한 뒤 시작하세요.")
             return
         if self._calibration_in_progress():
-            # 차량 「스타트」(AUTO_READY 상승 → start_request)를 누르면 RCS 가 계측을 시작한다. 그 주행 · 정렬 중에
-            # 검사를 걸면 AGV 노드가 주행 작업을 「set_job requires idle automatic mode」로 거절했다(2026-12-10).
+            # 계측(차량 QR 정렬) 중에 검사를 걸면 AGV 노드가 고정 작업을 「set_job requires idle automatic mode」로
+            # 거절한다(2026-12-10).
             self.main_screen.show_activity(
-                "검사 시작 거절 — 계측(캘리브레이션) 중입니다. 끝나거나 정지한 뒤 시작하세요"
-                "(차량 「스타트」 버튼을 누르면 RCS 가 계측을 시작합니다).")
+                "검사 시작 거절 — 계측(캘리브레이션) 중입니다. 끝나거나 정지한 뒤 시작하세요.")
             return
         blocker = self._vehicle_start_blocker()
         if blocker:
@@ -5033,9 +5032,15 @@ class OperatorWindow(QMainWindow):
         return {"battery": int(status["battery_pct"]), "charging": bool(status.get("charging", False))}
 
     def _on_vehicle_start_button(self) -> None:
-        """차량 「작업 시작」 버튼(<ns>/start_request) — RCS 「계측 시작」과 같은 순서로 돈다."""
-        self.main_screen.show_activity("차량 「작업 시작」 버튼 — 계측(캘리브레이션)을 시작합니다.")
-        self._start_local_calibration()
+        """차량 「스타트」 버튼(<ns>/start_request — PLC 자동 운전 준비 DM031 이 0 → 1) — 알리기만 한다.
+
+        예전(2026-11-17 인터페이스)에는 RCS 「계측 시작」과 같은 순서로 돌았다 — 오토로 두고 스타트를 누르면
+        팔이 받침대로 가고 차량이 혼자 QR 정렬로 움직였다(2026-12-10 현장). 사용자 결정으로 연동을 끊었다:
+        스타트는 자동 운전 준비일 뿐이고, 계측은 「계측 시작」, 검사는 「검사 시작」으로만 한다.
+        """
+        self.main_screen.show_activity(
+            "차량 「스타트」 — 자동 운전 준비가 됐습니다(PLC DM031). RCS 는 아무것도 움직이지 않습니다 — "
+            "차량 정렬은 「계측 시작」, 검사는 「검사 시작」으로 하세요.")
 
     def _calibration_active(self) -> bool:
         """캘리브레이션 주행 중인가(일시정지 아님) — ERUT calibrate 또는 RCS 「계측 시작」."""
