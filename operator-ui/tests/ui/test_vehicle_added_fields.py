@@ -463,12 +463,14 @@ def test_rcs_start_is_refused_below_the_battery_limit(qtbot) -> None:
     window.close()
 
 
-def _diagnostics(mode=None, name="steer_agv: PLC feedback"):
-    """AGV 노드 /diagnostics 한 건 대역 — PLC 피드백이 살아 있으면 mode 칸이 있다."""
+def _diagnostics(mode=None, name="steer_agv: PLC feedback", state=None):
+    """AGV 노드 /diagnostics 한 건 대역 — PLC 피드백이 살아 있으면 mode(DM001) · state(DM002) 칸이 있다."""
     from types import SimpleNamespace as NS
     values = [NS(key="connection_generation", value="1")]
     if mode is not None:
         values.append(NS(key="mode", value=str(mode)))
+    if state is not None:
+        values.append(NS(key="state", value=str(state)))
     return NS(status=[NS(name="other node", values=[NS(key="mode", value="9")]), NS(name=name, values=values)])
 
 
@@ -560,3 +562,36 @@ def test_rcs_refuses_erut_and_local_starts_unless_the_plc_is_automatic(qtbot) ->
     combo.setCurrentIndex(combo.findText("더미 (차량 없이)"))
     assert window._system_mode_blocker() == ""
     window.close()
+
+
+def test_set_job_refusal_shows_the_plc_mode_and_state_now(qtbot) -> None:
+    """현장(2026-12-10) — 자동 모드인데 「자동 모드(2)가 아니다」로 읽혔다. AGV 노드는 모드 · 상태(DM002) ·
+    진행 중 RUN · 리프트 중 하나라도 걸리면 같은 한 줄로 거절하므로 RCS 가 지금 PLC 값을 붙인다."""
+    window = _window(qtbot)
+    window.vehicle._on_diagnostics(_diagnostics(2, state=4))
+    assert window.vehicle.plc_state == 4
+    window.vehicle._last = {"state": "PAUSED", "lift_state": "STOP"}
+    window._show_vehicle_command_result("set_job", False, "set_job requires idle automatic mode")
+    text = window.main_screen.activity_label.text()
+    assert "정지 0 · HOLD 2 · 작업 끝 32" in text and "진행 중인 주행(RUN) · 리프트" in text
+    assert "지금 PLC 모드 2(자동) · 상태 4(일시정지 PAUSE) · 차량 노드 PAUSED · 리프트 STOP" in text
+    window.vehicle._on_diagnostics(_diagnostics(None))
+    assert window.vehicle.plc_state == -1, "PLC 피드백이 끊기면 상태도 모른다"
+
+
+def test_other_refusals_do_not_get_the_plc_values(qtbot) -> None:
+    window = _window(qtbot)
+    window.vehicle._on_diagnostics(_diagnostics(2, state=0))
+    window._show_vehicle_command_result("set_job", False, "busy, missing or duplicate job_id")
+    assert "지금 PLC" not in window.main_screen.activity_label.text()
+
+
+def test_inspection_is_not_started_during_calibration(qtbot) -> None:
+    """차량 「스타트」를 누르면 RCS 가 계측을 시작한다 — 그동안 검사 시작은 차량에 주행 작업을 보내지 않는다."""
+    window = _window(qtbot)
+    sent = []
+    window.vehicle.set_job = lambda *a, **k: sent.append(a) or True
+    window._local_calibration = True
+    window._start_inspection()
+    assert "계측(캘리브레이션) 중" in window.main_screen.activity_label.text()
+    assert window.sequencer.state is SequencerState.IDLE and sent == []

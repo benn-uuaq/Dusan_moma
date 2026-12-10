@@ -1306,16 +1306,16 @@ def test_rcs_start_runs_the_real_job(qtbot) -> None:
 
     plan = window.sequencer.plan
     assert plan is not None, "순회가 시작되지 않았다"
-    # 원주 π x 1669.2 = 5244 / (721-20) -> 8 열, 높이 2000 / (500-20) -> 5 행
-    assert (plan.column_count, plan.row_count) == (8, 5)
+    # 지금 자리 한 구역만 — 차량은 주행하지 않는다(2026-12-10). 예전에는 원주 / 열 간격으로 8 열 x 5 행을 돌았다.
+    assert (plan.column_count, plan.row_count) == (1, 1)
     assert (plan.pitch_x, plan.pitch_y) == (20.0, 20.0)
     assert "load_scan_task" not in calls, "불러오기는 스캔을 틀 때 노드가 한다"
     window.close()
 
 
-def test_rcs_start_on_a_flat_plate_counts_columns_from_the_plate_width(qtbot) -> None:
-    """지름 0(평면) 곡판 — 열 수는 판 가로로 센다(예전에는 곡판도 π × 지름이라 지름 0 이면 한 열이었다).
-    반지름 0 은 그대로 로봇에 간다 — 태스크가 평면으로 훑는다(2026-12-04)."""
+def test_rcs_start_on_a_flat_plate_scans_one_zone_with_radius_zero(qtbot) -> None:
+    """지름 0(평면) 곡판 — 반지름 0 은 그대로 로봇에 간다, 태스크가 평면으로 훑는다(2026-12-04).
+    검사 시작은 판 가로와 상관없이 지금 자리 한 구역이다(2026-12-10)."""
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     _task_spy(window)
@@ -1327,7 +1327,7 @@ def test_rcs_start_on_a_flat_plate_counts_columns_from_the_plate_width(qtbot) ->
 
     plan = window.sequencer.plan
     assert plan is not None, "지름 0 이어도 시작한다"
-    assert plan.column_count == 6          # 3000 / (600 - 20) -> 6 열
+    assert (plan.column_count, plan.row_count) == (1, 1)
     assert plan.radius == 0.0
     window.close()
 
@@ -1660,4 +1660,34 @@ def test_park_task_paths_follow_the_version(qtbot) -> None:
     window._apply_stored_settings("robot_task", {"nosensor": False, "task_version": "dusan_v5"})
     assert window._pushed_parks[-1] == ("Dusan/dusan_v6/dusan_v6_park.task",
                                         "Dusan/dusan_v6/dusan_v6_unpark.task")
+    window.close()
+
+
+def test_rcs_start_scans_one_zone_in_place_without_driving(qtbot) -> None:
+    """RCS 검사 시작 = 아웃트리거 고정 → 리프트 → 스캔 태스크 play 만(2026-12-10 사용자). 차량은 주행하지
+    않는다 — 차량 정렬(곡판 ALIGN)은 「계측 시작」이 따로 한다."""
+    from smr_operator_ui.services import SequencerState
+
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    _task_spy(window)
+    steps = []
+    window.sequencer.secure_requested.connect(lambda: steps.append("고정"))
+    window.sequencer.lift_target_requested.connect(lambda mm: steps.append("리프트"))
+    window.sequencer.amr_move_requested.connect(lambda column: steps.append(f"주행 {column}"))
+    window.sequencer.robot_start_requested.connect(lambda: steps.append("스캔"))
+    window.main_screen.rect_view.set_work_area(721.0, 500.0, 30.0, 20.0)
+    window.main_screen.orbit_view.set_target_dimensions(1.6692, 2.0)
+
+    said = []
+    show = window.main_screen.show_activity
+    window.main_screen.show_activity = lambda text, *a, **k: said.append(text) or show(text, *a, **k)
+
+    window.main_screen.start_button.click()
+    assert steps == ["고정"] and window.sequencer.state is SequencerState.SECURING
+    assert any("지금 자리에서 한 구역" in text and "차량은 주행하지 않습니다" in text for text in said)
+    window.sequencer.secured()
+    assert steps == ["고정", "리프트"]
+    window.sequencer.lift_arrived()
+    assert steps[-1] == "스캔" and not any(step.startswith("주행") for step in steps)
     window.close()

@@ -13,7 +13,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 from importlib.resources import files
-from math import ceil
 from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
@@ -69,7 +68,7 @@ from smr_operator_ui.services.vehicle_adapters import (
     VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter,
 )
 from smr_operator_ui.services.vehicle_client import (
-    PLC_COMM_LOST, PLC_MODE_NAMES, VehicleClient, explain_reject,
+    PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
 )
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
@@ -3895,25 +3894,30 @@ class OperatorWindow(QMainWindow):
         self._record_job(source, job_id, grid)
         self.sequencer.start(grid, scan_h_mm)
 
-    #: RCS 격자 한계 — 열 1~12, 행 A~F(화면 표시 한계).
-    _MAX_COLUMNS = 12
-    _MAX_ROWS = 6
-
     def _start_inspection(self) -> None:
-        """RCS '검사 시작' — RCS 설정으로 격자 순회를 시작한다.
+        """RCS '검사 시작' — **지금 차량 자리에서 한 구역**만 스캔한다(2026-12-10 사용자).
 
-        순회에 필요한 값은 RCS 가 가진 값으로 채운다.
+        아웃트리거 고정(자동 모드는 거리 0 작업 → 도착 HOLD) → 리프트를 구역 높이(스캔 설정 「스캔 시작 높이」
+        기준)로 → 로봇 스캔 태스크 play → 안전 위치. **차량은 주행하지 않는다** — 차량 정렬(곡판 ALIGN)은
+        「계측 시작」이 따로 한다. 예전에는 원주 / 열 간격만큼 열(최대 12)을 돌며 구역마다 차량을 옮겼다.
+        ERUT 구간 작업(1열 × 1행, 차량 이동부터)에서 차량 이동만 뺀 것과 같다.
+
+        값은 RCS 가 가진 값으로 채운다.
           셀 크기·겹침  : 작업 영역 설정 (Modbus 256~259 로 나가는 값)
           반지름          : 검사 대상 바깥 지름 / 2 (두께는 쓰지 않는다)
           EOAT            : 작업 영역의 장비 값
-          열·행 수      : 검사 대상 원주 / 열 간격, 높이 / 행 간격 (올림)
-                         — 12열, 6행으로 자른다.
-        겹침은 격자끼리의 겹침이라 가로·세로 이동량에서 뺀다.
         """
         if (self.sequencer.state not in (
                 SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
                 or self.mark_runner.running):
             self.main_screen.show_activity("이미 작업 중입니다 — 끝나거나 정지한 뒤 시작하세요.")
+            return
+        if self._calibration_in_progress():
+            # 차량 「스타트」(AUTO_READY 상승 → start_request)를 누르면 RCS 가 계측을 시작한다. 그 주행 · 정렬 중에
+            # 검사를 걸면 AGV 노드가 주행 작업을 「set_job requires idle automatic mode」로 거절했다(2026-12-10).
+            self.main_screen.show_activity(
+                "검사 시작 거절 — 계측(캘리브레이션) 중입니다. 끝나거나 정지한 뒤 시작하세요"
+                "(차량 「스타트」 버튼을 누르면 RCS 가 계측을 시작합니다).")
             return
         blocker = self._vehicle_start_blocker()
         if blocker:
@@ -3936,15 +3940,8 @@ class OperatorWindow(QMainWindow):
                 self.main_screen.show_activity(text)
                 self._add_alarm("E9404", text)
                 return
-        _diameter_m, target_h_m = self.main_screen.orbit_view.target_dimensions()
-        column_pitch = max(width - overlap, 1.0)
-        row_pitch = max(height - overlap, 1.0)
-        # 검사면 가로 — 원통은 둘레, 곡판 · 평판(지름 0)은 판 가로(2026-12-04 — 예전에는 곡판도 둘레로 셌다).
-        # 지름 0 인 원통은 가로를 모르므로 한 열이다.
-        columns = int(ceil(self._target_length_mm() / column_pitch))
-        rows = int(ceil(target_h_m * 1000.0 / row_pitch))
-        columns = min(max(columns, 1), self._MAX_COLUMNS)
-        rows = min(max(rows, 1), self._MAX_ROWS)
+        # 한 구역(1열 × 1행) — 차량은 지금 자리 그대로, 리프트만 구역 높이로 맞춘다.
+        columns = rows = 1
         extra = self._work_area_extra
         grid = GridPlan(
             column_count=columns, row_count=rows,
@@ -3960,8 +3957,9 @@ class OperatorWindow(QMainWindow):
                 if self._side_pitch else "")
         scan, scan_source = self._scan_ratio_now()
         self.main_screen.show_activity(
-            f"RCS 검사 시작: {columns}열 x {rows}행 (셀 {width:.0f} x {height:.0f} mm, "
-            f"겹침 {overlap:g} mm{side}, 스캔 속도 {scan} % · {scan_source})")
+            f"RCS 검사 시작: 지금 자리에서 한 구역 — 아웃트리거 고정 → 리프트 → 스캔 (셀 {width:.0f} x "
+            f"{height:.0f} mm{side}, 스캔 속도 {scan} % · {scan_source}). 차량은 주행하지 않습니다 — 차량 정렬은 "
+            "「계측 시작」.")
         self._begin_grid_job(grid, self._scan_band_mm(grid), source="RCS")
 
     def _toggle_pause(self) -> None:
@@ -6564,6 +6562,25 @@ class OperatorWindow(QMainWindow):
         self._odometry_pose = (x, y, yaw)
         self.vehicle.reset_odometry(x, y, yaw)
 
+    #: AGV 노드가 PLC 모드 · 상태로 거절하는 문구 — 거절 안내 뒤에 지금 PLC 값을 붙인다(2026-12-10).
+    _PLC_STATE_REJECTS = ("requires idle automatic mode", "stop or pause before RUNNING",
+                          "requires stationary automatic mode", "requires idle automatic STOP")
+
+    def _vehicle_plc_now(self) -> str:
+        """「지금 PLC 모드 2(자동) · 상태 4(일시정지 PAUSE) · 차량 노드 PAUSED · 리프트 STOP」."""
+        vehicle = self.vehicle
+        mode, state = vehicle.plc_mode, getattr(vehicle, "plc_state", -1)
+        mode_text = f"{mode}({PLC_MODE_NAMES[mode]})" if mode in PLC_MODE_NAMES else "모름"
+        state_text = f"{state}({PLC_STATE_NAMES[state]})" if state in PLC_STATE_NAMES else (
+            "모름" if state < 0 else str(state))
+        status = dict(getattr(vehicle, "last_status", None) or {})
+        parts = [f"지금 PLC 모드 {mode_text}", f"상태 {state_text}"]
+        if status.get("state"):
+            parts.append(f"차량 노드 {status['state']}")
+        if status.get("lift_state"):
+            parts.append(f"리프트 {status['lift_state']}")
+        return " · ".join(parts)
+
     #: 같은 거절을 다시 알리지 않는 시간 [s] — 수동 조그는 누르는 동안 0.2 s 마다 다시 보낸다.
     VEHICLE_REJECT_REPEAT_S = 3.0
     #: 수동 제어 화면에도 거절 까닭을 보이는 명령.
@@ -6573,6 +6590,8 @@ class OperatorWindow(QMainWindow):
         if not ok:
             lift_max = self.screens["vehicle"].lift_max_mm()
             reason = explain_reject(message, lift_max)
+            if any(key in message for key in self._PLC_STATE_REJECTS):
+                reason += f" — {self._vehicle_plc_now()}"
             asked = getattr(self, "_last_manual_lift_mm", None)
             if "lift height out of range" in message and name == "manual_command" and asked is not None:
                 reason += f" — 요청 {asked:,.0f} mm"

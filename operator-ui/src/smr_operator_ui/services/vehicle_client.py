@@ -66,21 +66,32 @@ PLC_FEEDBACK_NAME = "steer_agv: PLC feedback"
 #: PLC 시스템 모드(DM001 AGV_MODE — src/steer_agv/1.Documets/시나리오) → 화면 이름. -1 = 모름.
 PLC_MODE_NAMES = {0: "코봇", 1: "차량", 2: "자동"}
 PLC_MODE_HINTS = {0: "COBOT Manual — 코봇 수동", 1: "DRIVE Manual — 주행 수동", 2: "Auto — 자동"}
+#: PLC 차량 상태(DM002 AGV_STATE — src/steer_agv/plc작동조건.md) → 화면 이름. -1 = 모름(2026-12-10).
+PLC_STATE_NAMES = {0: "정지 STOP", 1: "주행 RUNNING", 2: "HOLD", 4: "일시정지 PAUSE", 8: "오류 ERROR",
+                   16: "PLC 초기화", 32: "작업 끝 FINISH"}
 
 
-def plc_mode_from_diagnostics(msg) -> int | None:
-    """DiagnosticArray 에서 AGV PLC 시스템 모드를 읽는다 — PLC 상태가 없으면 None, 있는데 모드가 없으면 -1."""
+def plc_value_from_diagnostics(msg, key: str) -> int | None:
+    """DiagnosticArray 에서 AGV PLC 피드백 한 칸(mode = DM001, state = DM002 …)을 읽는다.
+
+    PLC 상태가 없으면 None, 있는데 그 칸이 없으면(PLC 연결 전 · 피드백 끊김) -1.
+    """
     for status in getattr(msg, "status", []) or []:
         if getattr(status, "name", "") != PLC_FEEDBACK_NAME:
             continue
         for item in getattr(status, "values", []) or []:
-            if getattr(item, "key", "") == "mode":
+            if getattr(item, "key", "") == key:
                 try:
                     return int(str(item.value).strip())
                 except ValueError:
                     return -1
-        return -1                          # PLC 연결 전 · 피드백 끊김 — 모드를 모른다
+        return -1
     return None
+
+
+def plc_mode_from_diagnostics(msg) -> int | None:
+    """DiagnosticArray 에서 AGV PLC 시스템 모드를 읽는다 — PLC 상태가 없으면 None, 있는데 모드가 없으면 -1."""
+    return plc_value_from_diagnostics(msg, "mode")
 
 
 #: 리프트 서비스 이름(SetMvLift) — AGV 노드 /vehicle/lift_control(2026-11-23). 수동 화면 리프트는
@@ -186,7 +197,11 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
     # 그 값을 mm 로 채운다(입력이 mm 라 안내도 mm, 2026-11-24).
     ("lift height out of range", "리프트 높이가 허용 범위(0 ~ {lift_max} mm)를 벗어났습니다"),
     ("automatic lift speed out of range", "자동 리프트 속도가 허용 범위(0 초과 ~ 200 mm/s)를 벗어났습니다"),
-    ("set_job requires idle automatic mode", "주행 작업은 PLC 자동 모드(2)에서 차량이 서 있을 때만 받습니다"),
+    # AGV 노드(job_manager.register)는 네 가지 중 하나라도 걸리면 이 한 줄로 거절한다 — 모드만이 아니다(2026-12-10
+    # 현장: 자동 모드인데 「자동 모드(2)가 아니다」로 읽혔다). RCS 가 지금 PLC 모드 · 상태를 뒤에 붙인다.
+    ("set_job requires idle automatic mode",
+     "주행 작업은 PLC 자동 모드(DM001 = 2) · 차량 상태(DM002)가 정지 0 · HOLD 2 · 작업 끝 32 이고, 차량 노드에 "
+     "진행 중인 주행(RUN) · 리프트 작업이 없을 때만 받습니다"),
     ("release outriggers and stop or pause before RUNNING",
      "출발하려면 아웃트리거가 해제되고 차량이 정지(또는 일시정지) 상태여야 합니다"),
     ("FINISH requires stationary automatic mode and idle lift",
@@ -247,6 +262,7 @@ class VehicleClient(QObject):
         self._last_time = 0.0
         self._online = False
         self._plc_mode = -1
+        self._plc_state = -1
         self._plc_mode_time = 0.0
         # set_job 번호 — AGV 노드는 켜진 동안 같은 job_id 를 다시 받지 않는다. RCS 를 다시 켜도 겹치지
         # 않게 켠 시각(일 · 시분초)을 앞에 붙인다: RCS-23153012-0001.
@@ -319,11 +335,17 @@ class VehicleClient(QObject):
         """PLC 시스템 모드 — 0 코봇 · 1 차량 · 2 자동, -1 모름."""
         return self._plc_mode
 
+    @property
+    def plc_state(self) -> int:
+        """PLC 차량 상태(DM002) — 0 STOP · 1 RUNNING · 2 HOLD · 4 PAUSE · 8 ERROR · 16 초기화 · 32 FINISH, -1 모름."""
+        return self._plc_state
+
     def _on_diagnostics(self, msg) -> None:
         mode = plc_mode_from_diagnostics(msg)
         if mode is None:
             return
         self._plc_mode_time = time.monotonic()
+        self._plc_state = plc_value_from_diagnostics(msg, "state")
         self._set_plc_mode(mode)
 
     def _set_plc_mode(self, mode: int) -> None:
@@ -345,6 +367,7 @@ class VehicleClient(QObject):
     def _check_online(self) -> None:
         if self._plc_mode != -1 and time.monotonic() - self._plc_mode_time >= self.STALE_S:
             self._set_plc_mode(-1)             # 진단이 끊겼다 — 마지막 모드를 그대로 두지 않는다
+            self._plc_state = -1
         online = self._last_time > 0 and time.monotonic() - self._last_time < self.STALE_S
         if online != self._online:
             self._online = online
