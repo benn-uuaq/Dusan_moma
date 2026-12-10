@@ -153,11 +153,11 @@ def test_without_ros_nothing_is_touched(window) -> None:
     assert window._test_calls == [] and _reply(window) == ""
 
 
-# ---- 차량 PLC 미리 쓰기 — 거리 유지 DM110 · 주행 속도 DM106 (2026-12-10) ------------------------------
+# ---- 차량 PLC 미리 쓰기 — 거리 유지 DM110 (2026-12-10) ----------------------------------------------------
+# TARGET SPEED(DM106)는 쓰지 않는다 — 주행 명령 밖(RCS 첫 시작 포함)에서는 0 이어야 한다.
 def _preset_spy(window, monkeypatch):
     sent: list = []
-    window._plc_preset.send = lambda host, port, standoff, speed, wait=False: sent.append(
-        (host, port, standoff, speed)) or True
+    window._plc_preset.send = lambda host, port, standoff, wait=False: sent.append((host, port, standoff)) or True
     monkeypatch.setattr(type(window.vehicle), "online", property(lambda self: True))
     return sent
 
@@ -166,8 +166,17 @@ def test_connecting_writes_the_saved_standoff_and_speed(window, monkeypatch) -> 
     sent = _preset_spy(window, monkeypatch)
     window.vehicle.online_changed.emit(True)
     host, port = window.screens["connection"].plc_endpoint()
-    vehicle = window.screens["vehicle"]
-    assert sent == [(host, port, 850.0, vehicle.speed_mm_s())]
+    assert sent == [(host, port, 850.0)], "거리 유지만 — 주행 속도는 보내지 않는다"
+
+
+def test_auto_vehicle_mode_with_the_real_vehicle_also_writes(window, monkeypatch) -> None:
+    """현장(2026-12-10) — 차량 제어가 「자동」이면 아무 말 없이 안 썼다."""
+    sent = _preset_spy(window, monkeypatch)
+    window._vehicle_mode = lambda: "auto"
+    assert window._preset_vehicle_plc("연결") and len(sent) == 1
+    window._vehicle_mode = lambda: "dummy"
+    assert not window._preset_vehicle_plc("연결") and len(sent) == 1
+    assert "더미" in window.screens["connection"].plc_preset_label.text()
 
 
 def test_preset_is_skipped_without_plc_writes_or_while_busy(window, monkeypatch) -> None:
@@ -178,9 +187,10 @@ def test_preset_is_skipped_without_plc_writes_or_while_busy(window, monkeypatch)
     monkeypatch.setattr(type(window.screens["connection"]), "plc_writes", lambda self: False)
     assert not window._preset_vehicle_plc("연결")
     assert sent == []
+    assert "PLC 명령 쓰기" in window.screens["connection"].plc_preset_label.text()
 
 
-def test_preset_is_written_again_after_a_drive(window, monkeypatch) -> None:
+def test_preset_is_checked_again_after_a_drive_and_periodically(window, monkeypatch) -> None:
     sent = _preset_spy(window, monkeypatch)
     busy = {"v": True}
     window._agv_busy = lambda: busy["v"]
@@ -188,14 +198,26 @@ def test_preset_is_written_again_after_a_drive(window, monkeypatch) -> None:
     assert sent == []
     busy["v"] = False
     window._preset_after_drive()
-    assert len(sent) == 1, "AGV 노드가 멈추며 DM106 을 0 으로 썼다 — 다시 쓴다"
+    assert len(sent) == 1, "주행이 끝나면 PLC 값을 다시 본다"
     window._preset_after_drive()
     assert len(sent) == 1
+    assert window._plc_preset_timer.isActive() and window._plc_preset_timer.interval() == 10_000
+    window._plc_preset_timer.timeout.emit()
+    assert len(sent) == 2, "주기적으로 PLC 값을 다시 읽는다"
 
 
-def test_preset_result_is_shown(window) -> None:
+def test_preset_result_is_shown_on_the_connection_screen(window) -> None:
+    label = window.screens["connection"].plc_preset_label
     window._plc_preset_why = "연결"
-    window._on_plc_preset_done(True, "거리 유지 850 mm(DM110) · 주행 속도 100 mm/s(DM106)")
+    window._on_plc_preset_done(True, "거리 유지 850 mm(DM110)", True)
     assert "미리 썼습니다" in window.main_screen.activity_label.text()
-    window._on_plc_preset_done(False, "PLC 192.168.11.10:8501 — timed out")
-    assert "미리 쓰기 실패" in window.main_screen.activity_label.text()
+    assert label.text().startswith("PLC 에서 읽음: 거리 유지 850 mm") and label.objectName() == "StatusGood"
+    window._plc_preset_why = "확인"
+    window.main_screen.show_activity("다른 일")
+    window._on_plc_preset_done(True, "거리 유지 850 mm(DM110)", False)
+    assert window.main_screen.activity_label.text() == "다른 일", "값이 그대로면 알림은 내지 않는다"
+    window._on_plc_preset_done(False, "PLC 192.168.11.10:8501 — timed out", False)
+    assert "미리 쓰기 실패" in window.main_screen.activity_label.text() and label.objectName() == "StatusDanger"
+    window.main_screen.show_activity("다른 일")
+    window._on_plc_preset_done(False, "PLC 192.168.11.10:8501 — timed out", False)
+    assert window.main_screen.activity_label.text() == "다른 일", "실패가 이어지면 알림을 거듭 내지 않는다"
