@@ -9,6 +9,24 @@ cd "$WS/operator-ui"
 # 패키지는 src 레이아웃이다 — venv 에 개발 설치(pip install -e)가 없는 PC 에서도 가져오도록 src 를 앞에 넣는다
 # (2026-12-10 장비 PC — 「No module named smr_operator_ui」).
 export PYTHONPATH="$WS/operator-ui/src${PYTHONPATH:+:$PYTHONPATH}"
+# 먼저 불러와 본다 — 안 되면 원인(마지막 줄) · 쓰는 파이썬 · 불러온 RCS 위치 · dusan_ws 판을 보여 주고 파일로도 남긴다
+# (2026-12-10 장비 PC 임포트 오류 — 화면만으로는 원인을 알 수 없었다).
+ERR_LOG="$HOME/.ros/log/rcs_start_error.log"
+mkdir -p "$(dirname "$ERR_LOG")"
+if ! python3 -c "import smr_operator_ui.app" > "$ERR_LOG" 2>&1; then
+    {
+        echo "--- 진단"
+        echo "python : $(command -v python3) ($(python3 -V 2>&1)) VIRTUAL_ENV=${VIRTUAL_ENV:-없음}"
+        echo "RCS    : $(python3 -c 'import importlib.util as u; s = u.find_spec("smr_operator_ui"); print(s.origin if s else "못 찾음")' 2>&1)"
+        echo "PYTHONPATH=$PYTHONPATH"
+        echo "dusan_ws: $(git -C "$WS" log --oneline -1 2>&1)"
+        echo "바뀐 파일:"; git -C "$WS" status --short -- operator-ui 2>&1 | head -20
+    } >> "$ERR_LOG"
+    echo "[중단] RCS 를 불러오지 못했습니다. 원인은 아래 Error 줄입니다 (전체: $ERR_LOG):"
+    grep -E "Error|error:" "$ERR_LOG" | tail -n 3
+    sed -n '/^--- 진단/,$p' "$ERR_LOG"
+    exit 1
+fi
 echo "== RCS 실행 ($WS/operator-ui)"
 # 포트 502(TPAC 외부 제공 서버)는 authbind 로만 열 수 있다 — 없으면 그냥 켜고 알린다.
 if command -v authbind >/dev/null 2>&1 && [ -x /etc/authbind/byport/502 ]; then

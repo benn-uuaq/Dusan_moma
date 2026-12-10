@@ -21,6 +21,7 @@ DEBUG_LOG_DIR="$HOME/.ros/log/steer_agv_debug"
 
 launched=0
 launch_pid=""
+watch_pid=""
 # ros2 launch 와 그 아래 노드들(자식 · 손자) 번호.
 tree_pids() {
     local child
@@ -35,18 +36,61 @@ any_alive() {
 # 창을 닫아도 노드가 남던 문제(2026-12-10) — ros2 launch 를 앞에서 돌리면 bash 는 그것이 끝날 때까지 HUP 정리를
 # 미루고, ros2 launch 는 창이 닫혀도(행업) 내려가지 않아 AGV 제어 노드 · 마커 · robot_state_publisher 가 PLC ·
 # 카메라를 쥔 채 남았다. 그래서 뒤에서 띄워 기다리고, 끝낼 때 직접 내린다: INT(정상 종료) → 10 초 → TERM → KILL.
+stop_pids() {
+    local i
+    kill -INT "$@" 2>/dev/null
+    for i in $(seq 20); do any_alive "$@" || return 0; sleep 0.5; done
+    kill -TERM "$@" 2>/dev/null
+    for i in $(seq 6); do any_alive "$@" || return 0; sleep 0.5; done
+    kill -KILL "$@" 2>/dev/null
+}
 stop_launch() {
+    [ -n "$watch_pid" ] && kill "$watch_pid" 2>/dev/null
+    watch_pid=""
     [ -n "$launch_pid" ] || return 0
-    local pids i
+    local pids
     pids="$(tree_pids "$launch_pid" | tr '\n' ' ')"
     launch_pid=""
     any_alive $pids || return 0
     echo "== AGV 제어 노드 · 마커 노드를 내립니다 (pid $pids)"
-    kill -INT $pids 2>/dev/null
-    for i in $(seq 20); do any_alive $pids || return 0; sleep 0.5; done
-    kill -TERM $pids 2>/dev/null
-    for i in $(seq 6); do any_alive $pids || return 0; sleep 0.5; done
-    kill -KILL $pids 2>/dev/null
+    stop_pids $pids
+}
+# 예전 「AGV 테스트 PLC」가 남긴 노드 — 패널만 닫았거나(노드는 계속 돈다) 수정 전 판으로 창을 닫아 PLC · 카메라를
+# 쥔 채 남은 것. 다시 켜면 「누군가 잡고 있다」가 됐다(2026-12-10). 우리 것만 내린다:
+#   · 조상에 (이 창이 아닌) run_agv_test_plc 가 있다 → 그 옛 실행 스크립트 통째로
+#   · 부모(ros2 launch 면 그 부모)가 init/systemd 다 → 띄운 쪽이 죽은 고아
+# RCS(smr_operator_ui)가 띄운 노드 · 터미널에서 손으로 띄운 노드는 건드리지 않는다(아래에서 기다리거나 멈춘다).
+proc_args() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
+parent_of() { ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '; }
+is_reaper() { [ "$1" = 1 ] || [[ "$(proc_args "$1")" == *systemd* ]]; }
+stale_root() {
+    local p="$1" up args
+    up="$(parent_of "$p")"
+    if [[ "$(proc_args "$up")" == *"ros2 launch"* ]]; then
+        is_reaper "$(parent_of "$up")" && { echo "$up"; return 0; }
+    elif [ -n "$up" ] && is_reaper "$up"; then
+        echo "$p"; return 0
+    fi
+    while [ -n "$up" ] && [ "$up" -gt 1 ]; do
+        args="$(proc_args "$up")"
+        case "$args" in
+            *smr_operator_ui*) return 1 ;;
+            *run_agv_test_plc*) [ "$up" != "$$" ] && { echo "$up"; return 0; } ; return 1 ;;
+        esac
+        up="$(parent_of "$up")"
+    done
+    return 1
+}
+clear_stale() {
+    local pid root roots="" pids
+    for pid in $(agv_pids); do
+        root="$(stale_root "$pid")" || continue
+        [[ " $roots " == *" $root "* ]] || roots="$roots $root"
+    done
+    [ -n "$roots" ] || return 0
+    pids="$(for root in $roots; do tree_pids "$root"; done | tr '\n' ' ')"
+    echo "   예전 「AGV 테스트 PLC」가 남긴 노드를 내립니다 (pid $pids) — PLC · 카메라를 쥐고 있었습니다"
+    stop_pids $pids
 }
 release_handover() {
     if [ "$(cat "$HANDOVER" 2>/dev/null)" = "$$" ]; then
@@ -97,6 +141,7 @@ mkdir -p "$HOME/.ros" "$DEBUG_LOG_DIR"
 echo "$$" > "$HANDOVER"
 ticks=0
 last=""
+clear_stale
 while pids="$(agv_pids)"; [ -n "$pids" ]; do
     reply="$(cat "$REPLY" 2>/dev/null)"
     if [ "$reply" != "$last" ]; then
@@ -126,7 +171,16 @@ ros2 launch steer_agv_bringup controller.launch.py \
     marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true \
     debug_log_dir:="$DEBUG_LOG_DIR" &
 launch_pid=$!
-# 뒤에서 기다려야 창 닫기(HUP) · Ctrl+C 에 바로 정리(stop_launch)가 돈다.
-wait "$launch_pid"
+# 조작 패널 창만 닫아도 끝낸다 — agv_controller 는 패널을 닫아도 차량 제어를 계속해(AGV 담당 설계) 노드 · 카메라가
+# 남았다(2026-12-10). 패널 노드가 사라지면 감시가 끝나고, 아래 wait 가 풀려 정리(stop_launch)가 돈다.
+WATCH="$WS/tools/linux_launchers/agv_panel_watch.py"
+if [ -f "$WATCH" ]; then
+    python3 "$WATCH" &
+    watch_pid=$!
+    # 뒤에서 기다려야 창 닫기(HUP) · Ctrl+C 에 바로 정리(stop_launch)가 돈다. 런치 · 감시 중 먼저 끝나는 쪽.
+    wait -n "$launch_pid" "$watch_pid"
+else
+    wait "$launch_pid"
+fi
 rc=$?
 exit "$rc"
