@@ -448,11 +448,20 @@ class BottomBar(QFrame):
         self.mode_label = QLabel()
         self.mode_label.setObjectName("SystemMode")
         layout.addWidget(self.mode_label)
+        # 자동 운전 준비(DM031) — 차량 「스타트」면 켜지고 「스톱」 등으로 PLC 가 내리면 꺼진다(2026-12-10).
+        ready_title = QLabel("운전 준비")
+        ready_title.setObjectName("BottomMeta")
+        layout.addSpacing(14)
+        layout.addWidget(ready_title)
+        self.ready_label = QLabel()
+        self.ready_label.setObjectName("SystemMode")
+        layout.addWidget(self.ready_label)
         layout.addStretch()
         self.clock = QLabel()
         self.clock.setObjectName("BottomMeta")
         layout.addWidget(self.clock)
         self.set_mode(-1)
+        self.set_auto_ready(-1)
         timer = QTimer(self)
         timer.timeout.connect(self._update_clock)
         timer.start(1000)
@@ -470,6 +479,22 @@ class BottomBar(QFrame):
             self.mode_label.setProperty("mode", kind)
             self.mode_label.style().unpolish(self.mode_label)
             self.mode_label.style().polish(self.mode_label)
+
+    #: 자동 운전 준비(DM031) → (표시, QSS 속성).
+    READY_STYLES = {1: ("● 준비됨 (스타트)", "auto"), 0: ("○ 아님", "unknown"), -1: ("모름", "unknown")}
+
+    def set_auto_ready(self, ready: int) -> None:
+        """PLC 자동 운전 준비(DM031)를 보인다 — 1 준비(초록), 0 아님 · -1 모름(회색)."""
+        text, kind = self.READY_STYLES.get(int(ready), self.READY_STYLES[-1])
+        self.ready_label.setText(text)
+        self.ready_label.setToolTip(
+            "AGV PLC 자동 운전 준비(DM031 AUTO_READY) — 차량 「스타트」를 누르면 1, 「스톱」 등으로 PLC 가 내리면 0. "
+            "RCS 는 알리기만 하고 아무것도 움직이지 않습니다." if int(ready) in (0, 1)
+            else "AGV 노드의 PLC 진단(/diagnostics)이 들어오지 않습니다 — 차량 노드 · PLC 연결을 확인하세요.")
+        if self.ready_label.property("mode") != kind:
+            self.ready_label.setProperty("mode", kind)
+            self.ready_label.style().unpolish(self.ready_label)
+            self.ready_label.style().polish(self.ready_label)
 
     #: 요일 표시. strftime 의 %a 는 PC 지역 설정마다 다르게 나와 고정해 둔다.
     _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -5042,6 +5067,22 @@ class OperatorWindow(QMainWindow):
             "차량 「스타트」 — 자동 운전 준비가 됐습니다(PLC DM031). RCS 는 아무것도 움직이지 않습니다 — "
             "차량 정렬은 「계측 시작」, 검사는 「검사 시작」으로 하세요.")
 
+    def _on_auto_ready_changed(self, ready: int) -> None:
+        """PLC 자동 운전 준비(DM031)가 바뀌었다(/diagnostics auto_ready, 2026-12-10).
+
+        start_request 는 0 → 1 만 알려, 차량 「스톱」을 눌러도 RCS 알림이 「스타트 — 준비됐습니다」에 머물렀다.
+        1 → 0 이면 알린다. 모름(-1, 진단 끊김)을 거친 변화는 알리지 않는다 — 노드가 PLC 에 다시 붙은 것이다.
+        """
+        before = getattr(self, "_auto_ready_seen", -1)
+        self._auto_ready_seen = int(ready)
+        if before == 1 and ready == 0:
+            mode = self.vehicle.plc_mode
+            why = ("" if mode in (2, -1) else
+                   f" PLC 모드가 「{PLC_MODE_NAMES.get(mode, str(mode))}」(수동)입니다.")
+            self.main_screen.show_activity(
+                f"차량 「스톱」 — 자동 운전 준비가 풀렸습니다(PLC DM031 1 → 0).{why} 다시 자동으로 쓰려면 "
+                "차량 「스타트」를 누르세요.")
+
     def _calibration_active(self) -> bool:
         """캘리브레이션 주행 중인가(일시정지 아님) — ERUT calibrate 또는 RCS 「계측 시작」."""
         return self.erut_session.calibrating or (
@@ -5970,6 +6011,8 @@ class OperatorWindow(QMainWindow):
         self.vehicle.status_changed.connect(self._track_measured_lap)
         self.vehicle.command_result.connect(self._on_measure_lap_result)
         self.vehicle.start_requested.connect(self._on_vehicle_start_button)
+        self.vehicle.auto_ready_changed.connect(self.bottom_bar.set_auto_ready)
+        self.vehicle.auto_ready_changed.connect(self._on_auto_ready_changed)
         # PLC 연결 — 차량 상태로 본다(상단 PLC · 연결 설정), 끊기면 「PLC 다시 연결」 = 차량 리셋(2026-11-20).
         self.vehicle.status_changed.connect(self._show_plc_status)
         # RCS 가 띄운 AGV 노드가 시작 직후 걸어 둔 카메라 703 을 푼다(2026-12-02).

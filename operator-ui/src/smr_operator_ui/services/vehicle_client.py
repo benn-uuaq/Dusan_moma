@@ -89,6 +89,27 @@ def plc_value_from_diagnostics(msg, key: str) -> int | None:
     return None
 
 
+def plc_flag_from_diagnostics(msg, key: str) -> int | None:
+    """DiagnosticArray 에서 AGV PLC 피드백 BOOL 한 칸(auto_ready = DM031, estop = DM030 …)을 읽는다.
+
+    노드는 BOOL 을 str(bool) — "True" / "False" 로 싣는다(int() 로는 못 읽는다). 1 · 0, 그 칸이 없으면(PLC 연결
+    전 · 피드백 끊김) -1, PLC 상태가 없으면 None.
+    """
+    for status in getattr(msg, "status", []) or []:
+        if getattr(status, "name", "") != PLC_FEEDBACK_NAME:
+            continue
+        for item in getattr(status, "values", []) or []:
+            if getattr(item, "key", "") == key:
+                text = str(item.value).strip().lower()
+                if text in ("true", "1"):
+                    return 1
+                if text in ("false", "0"):
+                    return 0
+                return -1
+        return -1
+    return None
+
+
 def plc_mode_from_diagnostics(msg) -> int | None:
     """DiagnosticArray 에서 AGV PLC 시스템 모드를 읽는다 — PLC 상태가 없으면 None, 있는데 모드가 없으면 -1."""
     return plc_value_from_diagnostics(msg, "mode")
@@ -249,6 +270,9 @@ class VehicleClient(QObject):
     start_requested = pyqtSignal()
     #: PLC 시스템 모드(DM001: 0 코봇 · 1 차량 · 2 자동, -1 모름). 바뀔 때만 나간다(2026-12-03).
     plc_mode_changed = pyqtSignal(int)
+    #: PLC 자동 운전 준비(DM031 AUTO_READY: 1 준비 · 0 아님 · -1 모름). 바뀔 때만 나간다(2026-12-10) —
+    #: 차량 「스타트」면 1, 「스톱」 등으로 PLC 가 내리면 0. start_request 는 0 → 1 만 알려 「스톱」을 몰랐다.
+    auto_ready_changed = pyqtSignal(int)
 
     STALE_S = 2.0
 
@@ -263,6 +287,7 @@ class VehicleClient(QObject):
         self._online = False
         self._plc_mode = -1
         self._plc_state = -1
+        self._auto_ready = -1
         self._plc_mode_time = 0.0
         # set_job 번호 — AGV 노드는 켜진 동안 같은 job_id 를 다시 받지 않는다. RCS 를 다시 켜도 겹치지
         # 않게 켠 시각(일 · 시분초)을 앞에 붙인다: RCS-23153012-0001.
@@ -336,6 +361,11 @@ class VehicleClient(QObject):
         return self._plc_mode
 
     @property
+    def auto_ready(self) -> int:
+        """PLC 자동 운전 준비(DM031) — 1 준비 · 0 아님, -1 모름."""
+        return self._auto_ready
+
+    @property
     def plc_state(self) -> int:
         """PLC 차량 상태(DM002) — 0 STOP · 1 RUNNING · 2 HOLD · 4 PAUSE · 8 ERROR · 16 초기화 · 32 FINISH, -1 모름."""
         return self._plc_state
@@ -347,6 +377,13 @@ class VehicleClient(QObject):
         self._plc_mode_time = time.monotonic()
         self._plc_state = plc_value_from_diagnostics(msg, "state")
         self._set_plc_mode(mode)
+        self._set_auto_ready(plc_flag_from_diagnostics(msg, "auto_ready"))
+
+    def _set_auto_ready(self, ready: int | None) -> None:
+        ready = ready if ready in (0, 1) else -1
+        if ready != self._auto_ready:
+            self._auto_ready = ready
+            self.auto_ready_changed.emit(ready)
 
     def _set_plc_mode(self, mode: int) -> None:
         mode = int(mode) if int(mode) in PLC_MODE_NAMES else -1
@@ -368,6 +405,7 @@ class VehicleClient(QObject):
         if self._plc_mode != -1 and time.monotonic() - self._plc_mode_time >= self.STALE_S:
             self._set_plc_mode(-1)             # 진단이 끊겼다 — 마지막 모드를 그대로 두지 않는다
             self._plc_state = -1
+            self._set_auto_ready(-1)
         online = self._last_time > 0 and time.monotonic() - self._last_time < self.STALE_S
         if online != self._online:
             self._online = online
