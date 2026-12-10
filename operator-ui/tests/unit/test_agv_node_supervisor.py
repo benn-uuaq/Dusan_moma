@@ -161,3 +161,40 @@ def test_old_default_camera_device_follows_the_udev_name(tmp_path, monkeypatch) 
     assert node.camera_device() == "/dev/video4"
     node.marker_device = ""
     assert node.camera_device() == str(qr)
+
+
+# ---- 「AGV 테스트 PLC」 연결권 넘기기 (2026-12-10) ------------------------------------------------
+def test_handover_request_needs_a_live_process(supervisor, tmp_path):
+    node, _said = supervisor
+    node.handover_path = tmp_path / "handover"
+    assert node.handover_pid() is None, "요청 파일이 없다"
+    node.handover_path.write_text(f"{os.getpid()}\n")
+    assert node.handover_pid() == os.getpid()
+    node.handover_path.write_text("999999999\n")
+    assert node.handover_pid() is None, "그 프로세스가 죽었으면(창을 강제로 닫음) 낡은 요청이다"
+    node.handover_path.write_text("abc")
+    assert node.handover_pid() is None
+
+
+def test_start_is_refused_while_handed_over(supervisor, tmp_path, monkeypatch):
+    node, _said = supervisor
+    _install(tmp_path, "sleep 30")
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    node.handover_path = tmp_path / "handover"
+    node.handover_path.write_text(str(os.getpid()))
+    assert node.start() is False and not node.running
+    assert "AGV 테스트 PLC" in node.state
+
+
+def test_handover_reply_is_written_only_on_change_and_cleared(supervisor, tmp_path):
+    node, _said = supervisor
+    node.reply_path = tmp_path / "reply"
+    node.answer_handover("wait RCS 작업 중")
+    assert node.reply_path.read_text(encoding="utf-8") == "wait RCS 작업 중\n"
+    node.reply_path.write_text("x")
+    node.answer_handover("wait RCS 작업 중")
+    assert node.reply_path.read_text() == "x", "같은 답은 다시 쓰지 않는다"
+    node.answer_handover("released")
+    assert node.reply_path.read_text() == "released\n"
+    node.answer_handover("")
+    assert not node.reply_path.exists()

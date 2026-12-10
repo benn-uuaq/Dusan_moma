@@ -25,6 +25,13 @@
          RCS 도 마커 노드를 띄울 때 같이 넘긴다(2026-12-02 — 예전에는 빠져 카메라가 끊겨도 703 이 안 났다).
          기록은 ~/.ros/log/smr_agv_marker.log · smr_agv_rsp.log.
 
+연결권 넘기기(2026-12-10): 바탕화면 「AGV 테스트 PLC」(tools/linux_launchers/run_agv_test_plc.sh)는 AGV 담당 실행
+명령(ros2 launch steer_agv_bringup controller.launch.py … debug_ui:=true)으로 컨트롤러 · 마커 노드를 띄워 PC ↔ PLC
+주고받기를 조작 패널로 본다. PLC 연결과 마커 카메라는 하나만 쥘 수 있어, 띄우기 전에 HANDOVER_PATH 에 자기
+프로세스 번호를 적고 RCS 가 내려놓기를 기다린다. RCS 는 자기 노드 · 마커 노드를 거두고(작업 · 차량이 움직이는
+중이면 끝날 때까지 미룬다) HANDOVER_REPLY_PATH 에 답한다. 차량 명령 · 상태는 같은 /vehicle/* 로 그 노드와 그대로
+주고받는다. 창을 닫아 요청 파일이 없어지면(또는 그 프로세스가 죽으면) RCS 가 다시 띄워 돌려받는다.
+
 외부 PC 에서 시험할 때: 이 노드는 RCS 와 같은 ROS_DOMAIN_ID 로 네트워크에 열린다(ROS_LOCALHOST_ONLY 가 1 이
 아니면). 다른 PC 에서 같은 도메인으로 `ros2 topic echo /vehicle/robot_status` · AGV 담당 조작 패널
 (`ros2 run steer_agv_operator_ui operator_ui`)로 붙어 본다.
@@ -65,6 +72,9 @@ MARKER_DEVICE = "/dev/camera_qr"
 OLD_MARKER_DEVICE = "/dev/video2"
 #: 보정 파일을 비워 두면 찾는 자리 — AGV 담당이 ChArUco 로 잰 1152×864 웹캠 보정값(설치본에 안 들어간다).
 MARKER_CALIBRATION = Path("src") / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
+#: 연결권 넘기기 요청(「AGV 테스트 PLC」 실행 스크립트의 프로세스 번호) · RCS 의 답(released / wait <까닭>).
+HANDOVER_PATH = Path.home() / ".ros" / "smr_agv_handover"
+HANDOVER_REPLY_PATH = Path.home() / ".ros" / "smr_agv_handover.reply"
 
 
 class AgvNodeSupervisor(QObject):
@@ -97,6 +107,10 @@ class AgvNodeSupervisor(QObject):
         self.marker_device = MARKER_DEVICE
         self.marker_calibration = ""
         self.marker_id = 0
+        #: 연결권 넘기기 요청 · 답 파일(시험에서 바꿔 끼운다).
+        self.handover_path = HANDOVER_PATH
+        self.reply_path = HANDOVER_REPLY_PATH
+        self._reply = ""
         self._helpers: dict[str, tuple[subprocess.Popen, object, Path]] = {}
         self._helper_dead: set[str] = set()
         self._state = "꺼짐"
@@ -302,10 +316,43 @@ class AgvNodeSupervisor(QObject):
                     break
         return sorted(found)
 
+    # ------------------------------------------------------------------ 연결권 넘기기
+    def handover_pid(self) -> int | None:
+        """「AGV 테스트 PLC」가 연결권을 달라고 했으면 그 프로세스 번호 — 요청이 없거나 그 프로세스가 죽었으면 None."""
+        try:
+            pid = int(self.handover_path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        if pid <= 0 or not Path(f"/proc/{pid}").is_dir():
+            return None
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return pid
+        return None if state == "Z" else pid
+
+    def answer_handover(self, text: str) -> None:
+        """요청한 실행 스크립트에 답한다(바뀔 때만 쓴다) — "released" 또는 "wait <까닭>". 빈 글자는 답을 지운다."""
+        if text == self._reply:
+            return
+        self._reply = text
+        try:
+            if text:
+                self.reply_path.parent.mkdir(parents=True, exist_ok=True)
+                self.reply_path.write_text(text + "\n", encoding="utf-8")
+            else:
+                self.reply_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     # ------------------------------------------------------------------ 실행
     def start(self) -> bool:
         """띄운다. 이미 우리 것이 돌거나, 다른 AGV 노드가 있거나, 못 찾으면 안 띄우고 False."""
         if self.running:
+            return False
+        handover = self.handover_pid()
+        if handover is not None:
+            self._set_state(f"「AGV 테스트 PLC」에 연결권을 넘김 (pid {handover}) — 그 창을 닫으면 돌려받습니다")
             return False
         others = self.local_pids()
         if others:

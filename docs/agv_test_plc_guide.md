@@ -78,8 +78,22 @@ agv_controller 가 돌거나 다른 PC 의 노드 · 차량 모의기가 vehicle
 더한다 — Windows: 제어판 › 네트워크 연결 › 이더넷 › IPv4 › 고급 › IP 주소 추가, 우분투: 설정 › 네트워크 › 유선 ›
 IPv4 수동(또는 `nmcli connection modify <연결> +ipv4.addresses 192.168.11.100/24`).
 
-**테스트 PLC로 시험** — 바탕화면 아이콘 「AGV 테스트 PLC」(테스트 PLC + 리프트 보조)를 띄우고, RCS 연결 설정을
-PLC 주소 127.0.0.1 · 포트 8501 로 둔다. 터미널로 띄울 때는:
+**PC ↔ PLC 주고받기 보기 — 바탕화면 「AGV 테스트 PLC」(2026-12-10)** — AGV 담당 실행 명령 그대로 실제 PLC
+(controller.yaml 192.168.11.10:8501)에 AGV 제어 노드 · 마커 카메라 · 조작 패널(`debug_ui:=true`)을 띄운다.
+덧붙이는 것은 `debug_log_dir:=~/.ros/log/steer_agv_debug`(PLC · 주행 기록)와 RCS 의 ROS 도메인뿐이다.
+
+```bash
+ros2 launch steer_agv_bringup controller.launch.py marker_camera:=true device:=/dev/camera_qr calibration_file:="$HOME/dusan_ws/src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true
+```
+
+PLC 연결과 마커 카메라는 한 프로그램만 쥘 수 있어, RCS 가 노드를 띄워 두었으면(「RCS 에서 실행」) **연결권을 넘겨받는다**.
+아이콘이 `~/.ros/smr_agv_handover` 에 자기 프로세스 번호를 적으면 RCS 가 1 초 안에 자기 노드 · 마커 노드를 내려놓는다
+(작업 중 · 차량이 움직이는 중이면 끝날 때까지 미루고, 창에 그 까닭이 나온다). RCS 는 차량 명령 · 상태를 같은 `/vehicle/*`
+로 그 노드와 그대로 주고받는다(연결 설정 「받는 노드」에 「연결권을 넘김」). 창을 닫으면 RCS 가 다시 띄워 돌려받는다.
+RCS 밖(터미널)에서 띄운 노드가 이미 돌면 아이콘은 띄우지 않고 멈춘다.
+
+**테스트 PLC(가상)로 시험** — RCS 연결 설정을 PLC 주소 127.0.0.1 · 포트 8501 로 두고 터미널에서 테스트 PLC 와
+리프트 보조를 띄운다(바탕화면 「AGV 테스트 PLC」는 2026-12-10 부터 실제 PLC 용이다):
 
 ```bash
 source ~/dusan_ws/install/setup.bash

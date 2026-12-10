@@ -5838,6 +5838,13 @@ class OperatorWindow(QMainWindow):
         self.agv_node.external_present = lambda: self.vehicle.online
         self.agv_node.activity.connect(self.main_screen.show_activity)
         self.agv_node.state_changed.connect(lambda _text: self._refresh_receiver())
+        # 「AGV 테스트 PLC」 연결권 넘기기(2026-12-10) — 요청 파일을 1 초마다 본다.
+        self._agv_handed_over = False
+        self._agv_take_back_since: float | None = None
+        self._agv_handover_timer = QTimer(self)
+        self._agv_handover_timer.setInterval(self.AGV_HANDOVER_POLL_MS)
+        self._agv_handover_timer.timeout.connect(self._check_agv_handover)
+        self._agv_handover_timer.start()
         # 받는 노드(내부 프로그램 · 외부 PC) 표시 · 외부 PC 확인 · PLC 포트 확인 (2026-11-24).
         connection = self.screens["connection"]
         self._agv_off_reason = ""
@@ -6026,10 +6033,75 @@ class OperatorWindow(QMainWindow):
         # 기다렸다 붙는다(작업자가 「연결 해제」해 둔 경우는 빼고). 붙었던 주소 기억은 지워 다시 붙게 한다.
         self._robot_endpoint_sent = None
 
+    # ---- 「AGV 테스트 PLC」 연결권 넘기기 (2026-12-10) -----------------------------------------
+    #: 요청 파일을 보는 간격 [ms].
+    AGV_HANDOVER_POLL_MS = 1000
+    #: 돌려받을 때 넘겨받았던 노드의 차량 상태가 끊기기를 기다리는 한도 [s] — 넘으면 그냥 띄워 본다.
+    AGV_TAKE_BACK_WAIT_S = 6.0
+
+    def _agv_busy(self) -> bool:
+        """작업 중이거나 차량 · 리프트 · 아웃트리거가 움직이는 중 — AGV 제어 노드를 바꾸지 않는다."""
+        return self._job_running() or any(m.moving for m in (self.amr, self.lift, self.outrigger))
+
+    def _check_agv_handover(self) -> None:
+        """「AGV 테스트 PLC」가 연결권을 달라고 하면 RCS 의 AGV 제어 노드 · 마커 노드를 내려놓고, 그 창이 닫히면
+        다시 띄워 돌려받는다. 차량 명령 · 상태는 넘긴 동안에도 같은 /vehicle/* 로 그 노드와 주고받는다.
+
+        PLC 연결 · 마커 카메라는 한 프로그램만 쥘 수 있다. 작업 중 · 차량이 움직이는 중이면 끝날 때까지 미룬다
+        (넘기면 컨트롤러가 새로 떠 받던 작업이 없어진다) — 실행 스크립트는 그동안 기다린다.
+        """
+        if not self._ros_started:
+            return
+        node = self.agv_node
+        pid = node.handover_pid()
+        if pid is not None:
+            self._agv_take_back_since = None
+            if node.running:
+                if self._agv_busy():
+                    if not node._reply.startswith("wait"):
+                        self.main_screen.show_activity(
+                            "「AGV 테스트 PLC」가 AGV 제어 노드 연결권을 달라고 합니다 — 작업 · 차량 동작이 끝나면 "
+                            "넘깁니다.")
+                    node.answer_handover("wait RCS 작업 중 — 작업이 끝나거나 멈추면 넘깁니다")
+                    return
+                node.stop()
+            if not self._agv_handed_over:
+                self._agv_handed_over = True
+                node.start()                  # 띄우지 않고 상태 글만 「넘김」으로 바꾼다
+                self.main_screen.show_activity(
+                    f"「AGV 테스트 PLC」(pid {pid})에 AGV 제어 노드 연결권을 넘겼습니다 — PLC · 마커 카메라는 그쪽이 "
+                    "쥐고, RCS 는 그 노드와 차량 명령 · 상태를 그대로 주고받습니다. 그 창을 닫으면 돌려받습니다.")
+                self._refresh_receiver()
+            node.answer_handover("released")
+            return
+        node.answer_handover("")
+        if not self._agv_handed_over:
+            return
+        # 창을 닫았다 — 넘겨준 노드가 다 내려가고 그 노드의 차량 상태가 끊기면 다시 띄운다.
+        if AgvNodeSupervisor.local_pids():
+            return
+        now = time.monotonic()
+        if self._agv_take_back_since is None:
+            self._agv_take_back_since = now
+        if self.vehicle.online and now - self._agv_take_back_since < self.AGV_TAKE_BACK_WAIT_S:
+            return
+        self._agv_handed_over = False
+        self._agv_take_back_since = None
+        if self._agv_node_wanted():
+            self.main_screen.show_activity("「AGV 테스트 PLC」를 닫았습니다 — 연결권을 돌려받아 AGV 제어 노드를 다시 "
+                                           "띄웁니다.")
+        self._apply_agv_node()
+
+    def _agv_node_wanted(self) -> bool:
+        """연결 설정상 RCS 가 AGV 제어 노드를 띄우는가 — 「ROS 차량 노드 고정」 + 「RCS 에서 실행」."""
+        return (self._ros_started and self._vehicle_mode() == "vehicle"
+                and self.screens["connection"].agv_node_mode() == "internal")
+
     def _apply_agv_node(self) -> None:
         """연결 설정대로 AGV 제어 노드를 켜고 끈다 — 차량 제어 「ROS 차량 노드 고정」 + 「RCS 에서 실행」일 때만.
 
         PLC 주소 · 포트 · 쓰기 · 조작 패널이 바뀌면 다시 띄운다. 작업 중 · 차량이 움직이는 중이면 바꾸지 않는다.
+        「AGV 테스트 PLC」에 연결권을 넘긴 동안은 값만 받아 두고 띄우지 않는다(돌려받을 때 그 값으로 띄운다).
         """
         screen = self.screens["connection"]
         node = self.agv_node
@@ -6040,9 +6112,8 @@ class OperatorWindow(QMainWindow):
                   device, calibration)
         changed = config != (node.plc_host, node.plc_port, node.writes, node.panel, node.max_lift_m,
                              node.marker_device, node.marker_calibration)
-        want = (self._ros_started and self._vehicle_mode() == "vehicle"
-                and screen.agv_node_mode() == "internal")
-        busy = self._job_running() or any(m.moving for m in (self.amr, self.lift, self.outrigger))
+        want = self._agv_node_wanted()
+        busy = self._agv_busy()
         if node.running and (not want or changed) and busy:
             self.main_screen.show_activity("작업 중이라 AGV 제어 노드를 바꾸지 않았습니다 — 멈춘 뒤 다시 저장하세요.")
             return
@@ -6062,6 +6133,9 @@ class OperatorWindow(QMainWindow):
             self._refresh_receiver()
             return
         self._agv_off_reason = ""
+        if getattr(self, "_agv_handed_over", False):
+            self._refresh_receiver()          # 넘긴 동안은 띄우지 않는다 — 받아 둔 값은 돌려받을 때 쓴다
+            return
         if node.running:
             if changed:
                 node.restart()
@@ -6103,6 +6177,13 @@ class OperatorWindow(QMainWindow):
             if self.vehicle.status_publishers():
                 return f"{where} — {self._status_unreadable_text()}", "StatusDanger"
             return f"{where} 노드가 안 보입니다 — 「외부 PC 확인」을 누르세요 (ROS 도메인 {domain})", "StatusDanger"
+        if getattr(self, "_agv_handed_over", False):
+            who = local_text or "AGV 테스트 PLC"
+            if online:
+                return (f"「AGV 테스트 PLC」에 연결권을 넘김 — {who} 가 PLC 와 주고받고, RCS 는 그 노드로 차량 명령 · "
+                        f"상태를 주고받습니다{many}", "StatusWarn" if many else "StatusGood")
+            return (f"「AGV 테스트 PLC」에 연결권을 넘김 — 그 노드의 차량 상태가 아직 안 옵니다({who}, "
+                    f"ROS 도메인 {domain} · PLC 연결 확인)", "StatusWarn")
         if mine is not None:
             text = f"RCS 내부 프로그램 (pid {mine}, PLC {node.endpoint()})"
             if online:
@@ -6681,6 +6762,8 @@ class OperatorWindow(QMainWindow):
         # 우리가 띄운 노드만 거둔다(따로 띄운 노드는 남의 것이다).
         self.robot_node.stop()
         self.agv_node.stop()
+        self._agv_handover_timer.stop()
+        self.agv_node.answer_handover("")         # RCS 가 닫힌다 — 「AGV 테스트 PLC」가 낡은 답을 읽지 않게
         # 걸어 둔 지연 동작(play·홈·대기 해제 등)도 거둔다 — 창이 닫힌 뒤
         # 로봇에 명령이 나가면 안 되고, 사라진 객체를 부르다 프로세스가 죽는다.
         for timer in self.findChildren(QTimer):
