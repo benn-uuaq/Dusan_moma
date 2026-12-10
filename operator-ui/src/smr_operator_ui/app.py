@@ -15,7 +15,7 @@ from pathlib import Path
 from importlib.resources import files
 from typing import Any
 
-from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, Qt
 from PyQt6.QtGui import QFontDatabase, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication,
@@ -61,7 +61,6 @@ from smr_operator_ui.services import calibration
 from smr_operator_ui.services.data_recorder import DataRecorder
 from smr_operator_ui.services.motion_adapters import SwitchableMotion
 from smr_operator_ui.services.agv_node_supervisor import AgvNodeSupervisor
-from smr_operator_ui.services.plc_preset import PlcPreset
 from smr_operator_ui.services.link_probe import LinkProbe, ping, probe_tcp
 from smr_operator_ui.services.settings_repository_file import JsonFileSettingsRepository
 from smr_operator_ui.services.vehicle_adapters import (
@@ -571,11 +570,6 @@ def apply_dds_profile() -> str:
         return ""
     os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = str(DDS_PROFILE)
     return str(DDS_PROFILE)
-
-
-class _PresetBridge(QObject):
-    """PLC 미리 쓰기 스레드의 결과를 UI 스레드로 넘긴다."""
-    done = pyqtSignal(bool, str, bool)
 
 
 class OperatorWindow(QMainWindow):
@@ -5660,7 +5654,6 @@ class OperatorWindow(QMainWindow):
             # 리프트 한계 높이는 AGV 노드 max_lift_height 로도 간다 — 바뀌었으면 노드를 다시 띄운다(작업 중이면 안 함).
             if hasattr(self, "agv_node"):
                 self._apply_agv_node()
-            self._preset_vehicle_plc("설정 저장")
             if amr is not None and before != (amr.speed_mps, amr.standoff_m):
                 # AGV 노드에는 값만 바꾸는 명령이 없다 — 주행 작업(SetJob)마다 실어 보낸다(2026-11-24 검토).
                 moving = " 지금 달리는(멈춰 둔) 작업은 처음 받은 값 그대로 끝까지 갑니다." if (
@@ -5670,65 +5663,6 @@ class OperatorWindow(QMainWindow):
                     f"{amr.standoff_m * 1000:,.0f} mm 는 다음 주행 작업(SetJob)부터 차량에 실려 갑니다.{moving}")
             # 정렬 최대 시간이 바뀌었으면 ERUT 자기소개를 다시 낸다(calibrate 시간).
             self.erut_session.refresh_info()
-
-    # ---- 차량 PLC 미리 쓰기 (2026-12-10) -------------------------------------------------
-    #: PLC 값을 다시 읽어 보는 간격 [ms] — 다른 데서 DM110 을 바꿨으면 되돌리고 화면의 확인 값을 새로 한다.
-    PLC_PRESET_CHECK_MS = 10_000
-
-    def _plc_preset_blocker(self) -> str:
-        """지금 PLC 에 쓰지 않는 까닭 — 쓸 수 있으면 빈 글."""
-        if not getattr(self, "_ros_started", False):
-            return "ROS 없이 실행"
-        if self._wanted_backend() != "vehicle":
-            return "차량 제어가 더미(실제 차량 아님)"
-        if not self.vehicle.online:
-            return "차량 상태가 안 옵니다(AGV 제어 노드 없음)"
-        if not self.screens["connection"].plc_writes():
-            return "「PLC 명령 쓰기」가 꺼져 있습니다"
-        if self._agv_busy():
-            return "작업 · 차량 동작 중 — 끝나면 씁니다"
-        return ""
-
-    def _preset_vehicle_plc(self, why: str) -> bool:
-        """거리 유지(DM110)를 PLC 에서 읽어 다르면 쓰고 다시 확인한다(services/plc_preset).
-
-        로봇 레지스터처럼 연결되면 저장값을 쓴다 — 차량이 혼자(AGV 쪽에서) ALIGN 하려면 이 값이 PLC 에 있어야
-        한다. 주행 속도(DM106 TARGET SPEED)는 쓰지 않는다 — RCS 첫 시작을 포함해 주행 명령 밖에서는 건드리지
-        않는다(2026-12-10 사용자, 한때 100 을 썼다). 차량 제어가 실제 차량(「ROS 차량 노드 고정」, 또는 「자동」에서
-        차량 상태가 올 때)일 때만.
-        """
-        why_not = self._plc_preset_blocker()
-        if why_not:
-            if why != "확인":
-                self.screens["connection"].set_plc_preset(f"안 씀 — {why_not}", "Muted")
-            return False
-        host, port = self.screens["connection"].plc_endpoint()
-        vehicle = self.screens["vehicle"]
-        self._plc_preset_why = why
-        return self._plc_preset.send(host, port, vehicle.standoff_mm())
-
-    def _preset_after_drive(self, _status=None) -> None:
-        """작업 · 차량 동작이 끝나면 다시 본다(주행 작업이 DM110 을 그 작업 값으로 썼다)."""
-        busy = self._agv_busy()
-        was, self._plc_preset_was_busy = self._plc_preset_was_busy, busy
-        if was and not busy:
-            self._preset_vehicle_plc("주행 뒤")
-
-    def _on_plc_preset_done(self, ok: bool, text: str, wrote: bool) -> None:
-        why = self._plc_preset_why
-        connection = self.screens["connection"]
-        stamp = datetime.now().strftime("%H:%M:%S")
-        was_ok, self._plc_preset_ok = getattr(self, "_plc_preset_ok", None), ok
-        if not ok:
-            connection.set_plc_preset(f"실패 — {text} ({stamp})", "StatusDanger")
-            if was_ok is not False:
-                self.main_screen.show_activity(f"차량 PLC 미리 쓰기 실패({why}): {text} — 차량 혼자 ALIGN 할 때 값이 "
-                                               "없을 수 있습니다.")
-            return
-        connection.set_plc_preset(f"PLC 에서 읽음: {text} ({stamp})", "StatusGood")
-        if wrote:
-            verb = "다시 썼습니다" if why in ("확인", "주행 뒤") else "미리 썼습니다"
-            self.main_screen.show_activity(f"차량 PLC 에 {verb}({why}) — {text}. 차량 혼자 ALIGN 할 때 이 값을 씁니다.")
 
     def _travel_scale(self) -> float:
         """모재 표면 거리 → 차량 주행 거리 배율 (√(R² − (센서 간격/2)²) + 850 + 차량 폭/2) ÷ R (2026-12-09)."""
@@ -5983,19 +5917,6 @@ class OperatorWindow(QMainWindow):
             motion.problem.connect(self._on_vehicle_problem)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
-        # 거리 유지(DM110)를 PLC 에 미리 쓴다 — 차량이 혼자 ALIGN 할 수 있게(2026-12-10). 주행 속도(DM106)는
-        # 주행 명령 밖에서 건드리지 않는다.
-        self._plc_preset_bridge = _PresetBridge(self)
-        self._plc_preset_bridge.done.connect(self._on_plc_preset_done)
-        self._plc_preset = PlcPreset(done=self._plc_preset_bridge.done.emit)
-        self._plc_preset_why = ""
-        self._plc_preset_was_busy = False
-        self.vehicle.online_changed.connect(lambda online: online and self._preset_vehicle_plc("연결"))
-        self.vehicle.status_changed.connect(self._preset_after_drive)
-        self._plc_preset_timer = QTimer(self)
-        self._plc_preset_timer.setInterval(self.PLC_PRESET_CHECK_MS)
-        self._plc_preset_timer.timeout.connect(lambda: self._preset_vehicle_plc("확인"))
-        self._plc_preset_timer.start()
         # AGV 제어 노드(AGV 담당 steer_agv) — 내장이면 RCS 가 자식으로 띄운다(2026-11-24).
         self.agv_node = AgvNodeSupervisor(self)
         self.agv_node.external_present = lambda: self.vehicle.online
