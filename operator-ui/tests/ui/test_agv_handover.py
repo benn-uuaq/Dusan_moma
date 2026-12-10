@@ -151,3 +151,51 @@ def test_without_ros_nothing_is_touched(window) -> None:
     _request(window)
     window._check_agv_handover()
     assert window._test_calls == [] and _reply(window) == ""
+
+
+# ---- 차량 PLC 미리 쓰기 — 거리 유지 DM110 · 주행 속도 DM106 (2026-12-10) ------------------------------
+def _preset_spy(window, monkeypatch):
+    sent: list = []
+    window._plc_preset.send = lambda host, port, standoff, speed, wait=False: sent.append(
+        (host, port, standoff, speed)) or True
+    monkeypatch.setattr(type(window.vehicle), "online", property(lambda self: True))
+    return sent
+
+
+def test_connecting_writes_the_saved_standoff_and_speed(window, monkeypatch) -> None:
+    sent = _preset_spy(window, monkeypatch)
+    window.vehicle.online_changed.emit(True)
+    host, port = window.screens["connection"].plc_endpoint()
+    vehicle = window.screens["vehicle"]
+    assert sent == [(host, port, 850.0, vehicle.speed_mm_s())]
+
+
+def test_preset_is_skipped_without_plc_writes_or_while_busy(window, monkeypatch) -> None:
+    sent = _preset_spy(window, monkeypatch)
+    window._agv_busy = lambda: True
+    assert not window._preset_vehicle_plc("연결")
+    window._agv_busy = lambda: False
+    monkeypatch.setattr(type(window.screens["connection"]), "plc_writes", lambda self: False)
+    assert not window._preset_vehicle_plc("연결")
+    assert sent == []
+
+
+def test_preset_is_written_again_after_a_drive(window, monkeypatch) -> None:
+    sent = _preset_spy(window, monkeypatch)
+    busy = {"v": True}
+    window._agv_busy = lambda: busy["v"]
+    window._preset_after_drive()
+    assert sent == []
+    busy["v"] = False
+    window._preset_after_drive()
+    assert len(sent) == 1, "AGV 노드가 멈추며 DM106 을 0 으로 썼다 — 다시 쓴다"
+    window._preset_after_drive()
+    assert len(sent) == 1
+
+
+def test_preset_result_is_shown(window) -> None:
+    window._plc_preset_why = "연결"
+    window._on_plc_preset_done(True, "거리 유지 850 mm(DM110) · 주행 속도 100 mm/s(DM106)")
+    assert "미리 썼습니다" in window.main_screen.activity_label.text()
+    window._on_plc_preset_done(False, "PLC 192.168.11.10:8501 — timed out")
+    assert "미리 쓰기 실패" in window.main_screen.activity_label.text()
