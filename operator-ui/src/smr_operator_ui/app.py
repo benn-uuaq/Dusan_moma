@@ -1236,7 +1236,7 @@ class OperatorWindow(QMainWindow):
             self._auto_home_sent = True
             self.main_screen.show_activity("로봇이 홈에 들어간 뒤 리프트를 0 mm 로 내립니다.")
             self._defer_until_robot_idle(
-                "정지 뒤 리프트 0 mm", lambda: self.lift.move_to(0.0, " mm", label="정지 뒤 0 mm"))
+                self.LIFT_ZERO_AFTER_STOP, lambda: self.lift.move_to(0.0, " mm", label="정지 뒤 0 mm"))
 
     # ---- ERUT 구간 마감 (2026-11-24) ------------------------------------------------
     #: 구역 위 끝이 모재 높이에서 이 안 [mm] 이면 마지막 높이 구간으로 본다.
@@ -2864,8 +2864,15 @@ class OperatorWindow(QMainWindow):
             return False
         return True
 
+    #: 리프트를 0 mm 로 내리는 미뤄 둔 이동의 이름 — ERUT 정지(abort)와 리셋이 겹쳐도 한 번만 보낸다.
+    LIFT_ZERO_AFTER_STOP = "정지 뒤 리프트 0 mm"
+    LIFT_ZERO_AFTER_RESET = "리셋 뒤 리프트 0 mm"
+
     def _home_after_reset(self, codes: list) -> None:
-        """초기화로 장애가 풀리면 펴져 있는 팔을 스스로 홈으로 거둔다.
+        """ERUT 초기화(req/reset)로 장애가 풀리면 펴져 있는 팔을 스스로 홈으로 거두고 리프트를 0 mm 로 내린다.
+
+        화면 「알람 리셋」은 알람만 푼다 — 팔 · 리프트를 움직이지 않는다(2026-12-10 사용자 결정, 아래 첫 줄).
+        리프트 0 mm 는 규격에 없다 — ERUT 정지(abort)와 같게 사용자가 정했다(2026-12-10). 팔이 홈에 선 뒤 내린다.
 
         쉬는 동안(idle)에는 팔을 접어 둔다는 규칙(if-0.5/0.6 탭2 30행)을
         비상정지·장애 뒤에도 지키려는 것이다 — 그때는 하던 구간이 끝난 것으로
@@ -2874,10 +2881,13 @@ class OperatorWindow(QMainWindow):
         차량 라이다가 막아 로봇이 움직이지 못한다.
 
         안 하는 때: 이어 갈 작업을 멈춰 둔 채다(일시정지는 제자리 — 이어 가려면
-        그 자리를 지켜야 한다) · 작업이나 로봇 태스크가 돌고 있다 · 이미 홈이다 ·
-        로봇과 연결이 없다.
+        그 자리를 지켜야 한다) · 작업이나 로봇 태스크가 돌고 있다 · 로봇과 연결이 없다.
+        이미 홈이면 팔은 그대로 두고 리프트만 내린다.
         """
+        if getattr(self, "_alarm_reset_only", False):
+            return
         if self.erut_session.home_state() == "home":
+            self._lower_lift_after_reset()
             return
         recovery = getattr(self, "robot_recovery", None)
         if recovery is not None and recovery.active:
@@ -2893,6 +2903,25 @@ class OperatorWindow(QMainWindow):
         what = f"({', '.join(codes)}) " if codes else ""
         self.main_screen.show_activity(f"초기화{what}— 펴져 있는 팔을 홈으로 거둡니다.")
         self._send_home()
+        self._lower_lift_after_reset()
+
+    def _lower_lift_after_reset(self) -> None:
+        """ERUT 초기화 — 팔이 홈에 선 뒤 리프트를 0 mm 로(ERUT 정지와 같다). 이미 0 이거나 내리는 중이면 그만둔다.
+
+        자동 모드에서 차량이 HOLD 가 아니면(아웃트리거만 내려감) 리프트는 거절된다 — 그때는 리프트 쪽이 E2001 로
+        조치(조작반 수동 → 리프트 내림 → 자동)를 알린다.
+        """
+        if not self._can_fold() or self.lift.position <= self.DRIVE_TOLERANCE_MM:
+            return
+        if self.lift.moving and abs(self.lift.target) <= self.DRIVE_TOLERANCE_MM:
+            return                                   # 정지(abort)가 이미 내리는 중
+        if any(label in (self.LIFT_ZERO_AFTER_STOP, self.LIFT_ZERO_AFTER_RESET)
+               for label, _run, _kind in self._pending_motions):
+            return                                   # 정지(abort)가 이미 기다리게 걸었다
+        self._auto_home_sent = True                  # 홈은 보냈다 — 기다리는 동안 또 보내지 않는다
+        self.main_screen.show_activity("초기화 — 로봇이 홈에 들어간 뒤 리프트를 0 mm 로 내립니다.")
+        self._defer_until_robot_idle(
+            self.LIFT_ZERO_AFTER_RESET, lambda: self.lift.move_to(0.0, " mm", label="리셋 뒤 0 mm"))
 
     def _can_fold(self) -> bool:
         """초기화로 팔을 거둘 수 있는가 — 돌거나 멈춰 둔 작업이 없고 로봇과 붙어 있다.
@@ -5499,8 +5528,14 @@ class OperatorWindow(QMainWindow):
         ERUT 가 `req/reset` 을 보냈을 때와 같은 해제를 운영자가 화면에서도
         할 수 있게 한다 — 현장에서 스테이션 조작을 기다릴 수 없다.
         """
-        self._reset_robot_errors()              # 로봇 알람도 — 풀리는 동안은 팔 거두기를 미룬다
-        cleared = self.erut_session.clear_errors()
+        self._reset_robot_errors()              # 로봇 알람도
+        # 알람만 푼다 — 팔 · 리프트는 움직이지 않는다(2026-12-10 사용자 결정). 장애가 풀려도 ERUT reset 처럼
+        # 거두지 않는다(_home_after_reset 이 이 표시를 본다). 팔은 「로봇 홈」으로 거둔다.
+        self._alarm_reset_only = True
+        try:
+            cleared = self.erut_session.clear_errors()
+        finally:
+            self._alarm_reset_only = False
         for code in cleared:
             self.data_recorder.log_event("해제", "운영자 알람 리셋", code=code)
         self.cobot_manual_screen.set_alarms([])
@@ -5999,6 +6034,9 @@ class OperatorWindow(QMainWindow):
         manual.stop_requested.connect(self._manual_vehicle_stop)
         manual.reset_requested.connect(lambda: self.vehicle.control(reset=True))
         self.vehicle.status_changed.connect(manual.set_status)
+        # 홀드 램프는 자동 모드에서 HOLD 까지 본다(2026-12-10) — PLC 모드를 같이 넘긴다.
+        self.vehicle.plc_mode_changed.connect(manual.set_plc_mode)
+        manual.set_plc_mode(self.vehicle.plc_mode)
         # I/O 화면의 차량 항목(비상정지 · 접근 감지 · 아웃트리거 · 리프트 · 수평 · 상태 등).
         self.vehicle.status_changed.connect(self.screens["io"].set_vehicle_status)
         self.vehicle.online_changed.connect(

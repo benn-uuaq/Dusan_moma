@@ -398,6 +398,14 @@ def test_outrigger_hold_lamp_follows_the_vehicle_status(window) -> None:
     assert screen.hold_lamp.property("lamp") == "on" and screen.hold_text.text() == "고정됨 — HOLD"
     screen.set_status({"state": "STOP", "hold": "RELEASE"})
     assert screen.hold_lamp.property("lamp") == "off" and screen.hold_text.text() == "해제됨"
+    # 자동 모드에서 HOLD 가 풀리고 아웃트리거만 내려가 있으면 주황(2026-12-10 — 초록 「고정됨」을 HOLD 로 읽었다).
+    screen.set_plc_mode(2)
+    screen.set_status({"state": "STOP", "hold": "SET"})
+    assert screen.hold_lamp.property("lamp") == "warn"
+    assert screen.hold_text.text() == "아웃트리거만 내려감 — HOLD 아님(STOP)"
+    assert "조작반을 수동" in screen.hold_text.toolTip()
+    screen.set_plc_mode(0)                      # 수동 모드는 HOLD 가 없어도 된다 — 다시 그린다
+    assert screen.hold_lamp.property("lamp") == "on" and screen.hold_text.text() == "고정됨"
     screen.set_available(False, "차량 상태가 들어오지 않습니다")
     assert screen.hold_lamp.property("lamp") == "unknown"
 

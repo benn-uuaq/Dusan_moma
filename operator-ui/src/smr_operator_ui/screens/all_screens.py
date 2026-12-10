@@ -208,6 +208,8 @@ class ManualScreen(BaseScreen):
         self.hold_text = QLabel("")
         hold_row.addWidget(QLabel("홀드 확인")); hold_row.addWidget(self.hold_lamp); hold_row.addWidget(self.hold_text, 1)
         o.addLayout(hold_row)
+        self._plc_mode = -1                  # PLC 모드(DM001) — 자동(2)이면 램프가 HOLD 까지 본다
+        self._hold_status: dict | None = None
         self.set_hold_lamp(None)
         out_note = QLabel("균형을 맞춰야 해서 세 개를 함께 내리고 올립니다(개별 조작 없음).")
         out_note.setObjectName("Muted"); out_note.setWordWrap(True)
@@ -392,13 +394,30 @@ class ManualScreen(BaseScreen):
             self.lift_requested.emit(self.lift_target.value() / 1000.0)
 
     #: 홀드 램프 색 — 켜짐(고정) · 꺼짐(해제) · 모름.
-    HOLD_LAMP_COLORS = {"on": "#198754", "off": "#9AA5B1", "unknown": "#D5DBE1"}
+    HOLD_LAMP_COLORS = {"on": "#198754", "warn": "#F5A000", "off": "#9AA5B1", "unknown": "#D5DBE1"}
+
+    def set_plc_mode(self, mode: int) -> None:
+        """PLC 모드가 바뀌었다 — 홀드 램프를 다시 그린다(자동 모드에서만 HOLD 를 따진다)."""
+        self._plc_mode = int(mode)
+        self.set_hold_lamp(self._hold_status)
 
     def set_hold_lamp(self, status: dict | None) -> None:
-        """아웃트리거 홀드 확인 램프 — hold SET 이면 켠다(state HOLD 면 「HOLD」까지 적는다)."""
+        """아웃트리거 홀드 확인 램프 — hold SET 이면 켠다(state HOLD 면 「HOLD」까지 적는다).
+
+        자동 모드인데 HOLD 가 아니면(아웃트리거만 내려감) 주황으로 띄운다(2026-12-10 현장 — 차량이 HOLD 에서
+        STOP 으로 떨어졌는데 램프는 초록 「고정됨」이라 HOLD 로 알았고, 리셋 뒤 리프트가 거절됐다). 자동 모드
+        리프트는 HOLD 에서만 움직이고, 아웃트리거가 내려가 있으면 출발도 안 된다.
+        """
+        self._hold_status = status
         hold = (status or {}).get("hold")
         state = (status or {}).get("state")
-        if hold == "SET":
+        tip = ""
+        if hold == "SET" and state != "HOLD" and self._plc_mode == 2:
+            kind, text = "warn", f"아웃트리거만 내려감 — HOLD 아님({state or '?'})"
+            tip = ("자동 모드에서 HOLD 가 아니면 리프트가 거절되고 출발도 안 됩니다. 리프트가 0 mm 면 RCS 가 작업 끝"
+                   "(FINISH) 뒤 거리 0 작업으로 다시 고정합니다. 리프트가 올라가 있으면 차량 조작반을 수동으로 바꿔 "
+                   "리프트를 내린 뒤 자동으로 돌리세요.")
+        elif hold == "SET":
             kind, text = "on", "고정됨" + (" — HOLD" if state == "HOLD" else "")
         elif hold == "RELEASE":
             kind, text = "off", "해제됨"
@@ -408,6 +427,8 @@ class ManualScreen(BaseScreen):
         self.hold_lamp.setStyleSheet(f"background: {color}; border-radius: 11px; border: 1px solid #6B7785;")
         self.hold_lamp.setProperty("lamp", kind)
         self.hold_text.setText(text)
+        self.hold_text.setToolTip(tip)
+        self.hold_lamp.setToolTip(tip)
 
     def _init(self) -> None:
         if self.confirm("차량 원점/초기화를 보냅니다(수동 모드에서만 동작)."):

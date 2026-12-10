@@ -263,14 +263,78 @@ def test_reset_folds_a_deployed_arm(qtbot) -> None:
 
 
 def test_reset_keeps_the_arm_when_a_paused_job_waits(qtbot) -> None:
-    """일시정지는 제자리 — 이어 갈 작업이 있으면 접지 않는다."""
+    """일시정지는 제자리 — 이어 갈 작업이 있으면 접지 않는다(ERUT reset 은 200 · 아무것도 안 한다)."""
     window, commands = _deployed_window(qtbot)
     window.sequencer._resume_state = SequencerState.SCANNING
     window.sequencer._set_state(SequencerState.PAUSED)
 
-    window._reset_alarms()                   # 화면 알람 리셋도 같은 길
+    window.erut_session.handle_request("reset", {"req_id": "rst-p"})
 
     assert "home" not in commands
+    window.close()
+
+
+# ---- 초기화 뒤 리프트 0 mm · 화면 알람 리셋은 움직이지 않는다(2026-12-10) ------------------
+def _lift_up(window, mm: float = 713.0) -> list:
+    window.lift.reset(mm)
+    moves: list = []
+    window.lift.move_to = lambda target, unit="", label="", **kw: moves.append((float(target), label))
+    return moves
+
+
+def test_erut_reset_folds_the_arm_and_lowers_the_lift_once_home(qtbot) -> None:
+    """ERUT reset — 팔을 홈으로 거두고(규격 if-0.15 탭2 req/reset 3번), 홈에 선 뒤 리프트를 0 mm 로."""
+    window, commands = _deployed_window(qtbot)
+    moves = _lift_up(window)
+
+    window.erut_session.handle_request("reset", {"req_id": "rst-l"})
+
+    assert "home" in commands
+    assert moves == [], "팔이 홈에 서기 전에는 리프트를 움직이지 않는다"
+    window._on_robot_at_home(True)
+    window._run_pending_motions()
+    assert moves == [(0.0, "리셋 뒤 0 mm")]
+    window.close()
+
+
+def test_erut_reset_at_home_only_lowers_the_lift(qtbot) -> None:
+    window, commands = _deployed_window(qtbot)
+    window._on_robot_at_home(True)
+    moves = _lift_up(window)
+
+    window.erut_session.handle_request("reset", {"req_id": "rst-h"})
+
+    assert "home" not in commands and moves == [(0.0, "리셋 뒤 0 mm")]
+    window.close()
+
+
+def test_reset_that_drops_paused_work_lowers_the_lift_only_once(qtbot) -> None:
+    """장애로 멈춰 둔 작업을 reset 이 버리면 ERUT 정지 처리(리프트 0)를 거친다 — 리셋이 또 걸지 않는다."""
+    window, commands = _deployed_window(qtbot)
+    window.erut_session._paused_work = "start"          # 비상정지로 멈춰 둔 구역
+    assert window.erut_session.activity_state() in ("error", "estop")
+    moves = _lift_up(window)
+
+    window.erut_session.handle_request("reset", {"req_id": "rst-d"})
+    assert window.erut_session._paused_work == "", "멈춰 둔 작업을 버렸다"
+    window._on_robot_at_home(True)
+    window._run_pending_motions()
+
+    assert [m[0] for m in moves] == [0.0], moves
+    window.close()
+
+
+def test_alarm_reset_button_moves_neither_arm_nor_lift(qtbot) -> None:
+    """화면 「알람 리셋」은 알람만 푼다 — 장애가 풀려도 팔을 거두지 않고 리프트도 그대로다."""
+    window, commands = _deployed_window(qtbot)
+    moves = _lift_up(window)
+
+    window._reset_alarms()
+    window._on_robot_at_home(True)
+    window._run_pending_motions()
+
+    assert window.erut_session.error_codes() == [], "알람은 풀린다"
+    assert "home" not in commands and moves == []
     window.close()
 
 
