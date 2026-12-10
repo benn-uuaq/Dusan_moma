@@ -1,3 +1,15 @@
+"""Elite CS 로봇 통신 — 30001(Primary) 상태·알람 수신, 29999 대시보드, 모드버스.
+
+30001 상태 메시지 형식: CS_UserManual_Robot_State_Message.xlsx 의 'Package(>=v2.16.1)'
+(= RobotStateMessage.xlsx 의 'v2.16.1' 시트).
+
+2026-11-26 — 컨트롤러 2.16.1 부터 상태 메시지 끝에 '버튼 동작' 하위 묶음(종류 14, 17 바이트)이
+붙는다. 예전에는 메시지 전체를 고정 형식 하나로 struct.unpack 해서 크기가 1174 ≠ 1157 로 맞지
+않아 get_data() 가 항상 None 이었다. 이제는 하위 묶음을 길이로 하나씩 잘라 종류별로 읽는다:
+  - 모르는 종류는 건너뛴다 (RobotData.unknown_subs 에 남김)
+  - 새 펌웨어가 묶음 끝에 필드를 덧붙여도 아는 앞부분은 읽는다
+  - 받지 못한 묶음의 속성은 None (AttributeError 대신)
+"""
 import struct
 import socket
 import select
@@ -10,93 +22,185 @@ DEFAULT_TIMEOUT = 10.0
 MESSAGE_TYPE_ROBOT_STATE = 16
 MESSAGE_TYPE_ROBOT_MESSAGE = 20
 
+# 상태 메시지(16)의 하위 묶음 종류 — ROBOT_STATE_PACKAGE_TYPE_*
+SUB_ROBOT_MODE = 0
+SUB_JOINT = 1
+SUB_TOOL = 2
+SUB_MASTERBOARD = 3
+SUB_CARTESIAN = 4
+SUB_CONFIGURATION = 6
+SUB_ADDITIONAL = 8
+SUB_SAFETY = 10
+SUB_TOOL_COMM = 11
+SUB_BUTTON_ACTION = 14          # v2.16.1 에서 추가
+
+# 로봇 메시지(20)의 세부 종류 — ROBOT_MESSAGE_TYPE_*
+ROBOT_MESSAGE_ERROR_CODE = 6
+ROBOT_MESSAGE_RUNTIME_EXCEPTION = 10
+
+# 하위 묶음 형식 (빅 엔디언, 앞의 'IB' = 묶음 길이 · 종류). 괄호 안은 v2.16.1 바이트 수.
 FMT_HEADER = 'IB'
-FMT_ROBOT_MODE = 'IBQ???????BBdddB??I'
+FMT_ROBOT_MODE = 'IBQ???????BBdddB??I'                                   # (53)
 FMT_JOINT_HEADER = 'IB'
-FMT_JOINT_DATA = 'dddiiiffffBI'
-FMT_CARTESIAN = 'IBdddddddddddd'
-FMT_CONFIG = 'IB'+'dd'*6+'dd'*6+'ddddd'+'d'*6+'d'*6+'d'*6+'d'*6+'IIIBBBB'
-FMT_MASTERBOARD = 'IBIIBBBdddBBBdddffffB???B'
-FMT_ADDITIONAL = 'IB????B'
-FMT_TOOL = 'IBBBddfBffB'
-FMT_SAFETY = 'IBIbBdddd'
-FMT_TOOL_COMM = 'IB?III?Bff'
+FMT_JOINT_DATA = 'dddiiiffffBI'                                          # 관절 하나 57, x6 + 5 = (347)
+FMT_CARTESIAN = 'IBdddddddddddd'                                         # (101)
+FMT_CONFIG = 'IB'+'dd'*6+'dd'*6+'ddddd'+'d'*6+'d'*6+'d'*6+'d'*6+'IIIBBBB'   # (445)
+FMT_MASTERBOARD = 'IBIIBBBdddBBBdddffffB???B'                            # (88)
+FMT_ADDITIONAL = 'IB????B'                                               # (10)
+FMT_TOOL = 'IBBBddfBffB'                                                 # (37)
+FMT_SAFETY = 'IBIbBdddd'                                                 # (43)
+FMT_TOOL_COMM = 'IB?III?Bff'                                             # (28)
+FMT_BUTTON_ACTION = 'IB' + 'B' * 12                                      # (17) v2.16.1
+
+# 값 설명표 (엑셀의 같은 이름 시트)
+ROBOT_MODE = {0: "No connect", 1: "Confirm the safety", 2: "Initialize", 3: "Power off",
+              4: "Power on", 5: "Leisure", 6: "Back driver", 7: "Running",
+              8: "Updating firmware", 9: "Waiting calibration"}
+ROBOT_CONTROL_MODE = {0: "Position", 1: "Torque", 2: "Admittance (Axis Lock)"}
+ROBOT_SPEED_MODE = {0: "Unrestricted", 1: "Manual high speed", 2: "Manual reduced speed"}
+SAFETY_MODE = {1: "Normal", 2: "Reduce", 3: "Protective stop", 4: "Recovery", 5: "Safety stop",
+               6: "System emergency stop", 7: "Robot emergency stop", 8: "Safety violation",
+               9: "Safety error", 12: "Automatic mode safeguard stop",
+               13: "Three-position switch enabling stop",
+               14: "Teach pendant three-position enable switch enabling stop"}
+SAFETY_OPERATIONAL_MODE = {-1: "None", 0: "Automatic", 1: "Manual"}
+JOINT_AND_TOOL_MODE = {235: "Reset", 236: "Close", 238: "Back drive", 239: "Power off",
+                       240: "Power off", 245: "Not responding", 246: "Motor initialization",
+                       247: "Be launching", 249: "BootLoader", 251: "Violation state",
+                       252: "Error", 253: "Running", 255: "Idle"}
+BUTTON_ACTION = {0: "None", 1: "Freedrive hold", 2: "Freedrive toggle",
+                 3: "Unlock protective stop"}
+ROBOT_TYPE = {6203: "CS63", 6206: "CS66", 6212: "CS612"}
+ROBOT_STRUCTURE_TYPE = {52: "CSH Series", 51: "CSR Series", 61: "CS High-Speed Series",
+                        62: "CS Standard Series"}
+CONTROL_BOX_TYPE = {1: "CS Standard Control Box", 2: "CS B1 Control Box", 3: "CS MINI Control Box"}
+EXCEPTION_SOURCE = {99: "SAFETY", 103: "GUI", 104: "CONTROLLER", 105: "RTSI", 120: "JOINT",
+                    121: "TOOL", 122: "TP", 200: "JOINT_FPGA", 201: "TOOL_FPGA"}
+EXCEPTION_LEVEL = {0: "INFO", 1: "WARNING", 2: "ERROR", 3: "SEGMENT_FAULT"}
+
+# 하위 묶음별 속성 이름 (형식의 필드 순서와 같다)
+_MODE_NAMES = [
+    'mode_sub_len', 'mode_sub_type', 'timestamp', 'reserved_1', 'reserved_2',
+    'is_robot_power_on', 'is_emergency_stopped', 'is_robot_protective_stopped',
+    'is_task_running', 'is_task_paused', 'robot_mode', 'robot_control_mode',
+    'target_speed_fraction', 'speed_scaling', 'target_speed_fraction_limit',
+    'get_robot_speed_mode', 'reserved_3', 'is_in_package_mode', 'reserved_4',
+]
+_JOINT_HEADER_NAMES = ['joint_sub_len', 'joint_sub_type']
+_JOINT_NAMES = [
+    'actual_joint', 'target_joint', 'actual_velocity',
+    'joint_reserved_1', 'joint_reserved_2', 'joint_reserved_3',
+    'current', 'voltage', 'temperature', 'torques', 'mode', 'joint_reserved_4',
+]
+_CARTESIAN_NAMES = [
+    'cartesial_sub_len', 'cartesial_sub_type',
+    'tcp_x', 'tcp_y', 'tcp_z', 'rot_x', 'rot_y', 'rot_z',
+    'offset_px', 'offset_py', 'offset_pz', 'offset_rotx', 'offset_roty', 'offset_rotz',
+]
+_CONFIG_NAMES = (
+    ['configuration_sub_len', 'configuration_sub_type']
+    + [f'limit_{m}_joint_{i}' for i in range(6) for m in ('min', 'max')]
+    + [f'max_{m}_joint_{i}' for i in range(6) for m in ('velocity', 'acc')]
+    + ['default_velocity_joint', 'default_acc_joint', 'default_tool_velocity',
+       'default_tool_acc', 'internal_use']
+    + [f'dh_a_joint_{i}' for i in range(6)]
+    + [f'dh_d_joint_{i}' for i in range(6)]
+    + [f'dh_alpha_joint_{i}' for i in range(6)]
+    # 엑셀에서는 'reserved'. 예전 이름 그대로 둔다.
+    + [f'dh_theta_joint_{i}' for i in range(6)]
+    + ['masterboard_version', 'control_box_type', 'robot_type', 'robot_structure',
+       'tool_io_type', 'reserved_cfg2', 'reserved_cfg3']
+)
+_MASTERBOARD_NAMES = [
+    'masterboard_sub_len', 'masterboard_sub_type',
+    'digital_input_bits', 'digital_output_bits',
+    # 공구 아날로그 값은 공구 묶음(종류 2)에도 같은 이름으로 온다 — 예전에는 그쪽 값이 덮어썼다.
+    # 그 동작을 그대로 두고, 마스터보드 쪽 값은 masterboard_ 를 붙여 따로 남긴다.
+    'standard_analog_input_domain0', 'standard_analog_input_domain1',
+    'masterboard_tool_analog_input_domain',
+    'standard_analog_input_value0', 'standard_analog_input_value1',
+    'masterboard_tool_analog_input_value',
+    'standard_analog_output_domain0', 'standard_analog_output_domain1',
+    'masterboard_tool_analog_output_domain',
+    'standard_analog_output_value0', 'standard_analog_output_value1',
+    'masterboard_tool_analog_output_value',
+    'masterrbord_temperature', 'robot_voltage', 'robot_current', 'io_current',
+    'safety_mode', 'is_robot_in_reduced_mode', 'operational_mode_selector_input',
+    'threeposition_enabling_device_input', 'internal_use_mb',
+]
+_ADDITIONAL_NAMES = [
+    'additional_sub_len', 'additional_sub_type',
+    'is_freedrive_button_pressed', 'reserved_add', 'is_freedrive_io_enabled',
+    'is_dynamic_collision_detect_enabled', 'reserved_add2',
+]
+_TOOL_NAMES = [
+    'tool_sub_len', 'tool_sub_type',
+    'tool_analog_output_domain', 'tool_analog_input_domain',
+    'tool_analog_output_value', 'tool_analog_input_value',
+    'tool_voltage', 'tool_output_voltage', 'tool_current', 'tool_temperature', 'tool_mode',
+]
+_SAFETY_NAMES = [
+    'safe_sub_len', 'safe_sub_type',
+    'safety_crc_num', 'safety_operational_mode', 'reserved_safe',
+    'current_elbow_position_x', 'current_elbow_position_y', 'current_elbow_position_z',
+    'elbow_radius',
+]
+_TOOL_COMM_NAMES = [
+    'tool_comm_sub_len', 'tool_comm_sub_type',
+    'is_enable', 'baudrate', 'parity', 'stopbits', 'tci_modbus_status',
+    'tci_usage', 'reserved_tc1', 'reserved_tc2',
+]
+_BUTTON_ACTION_NAMES = [
+    'button_action_sub_len', 'button_action_sub_type',
+    'tool_button_1_pressed', 'tool_button_1_freedrive_request_active',
+    'tool_button_1_press_action', 'tool_button_1_double_action',
+    'tool_button_2_pressed', 'tool_button_2_freedrive_request_active',
+    'tool_button_2_press_action', 'tool_button_2_double_action',
+    'tp_freedrive_button_pressed', 'tp_freedrive_button_freedrive_request_active',
+    'tp_freedrive_button_press_action', 'tp_freedrive_button_double_action',
+]
+
+#: 종류 -> (형식, 이름). 관절 묶음(종류 1)은 관절마다 되풀이되어 따로 읽는다.
+SUB_LAYOUTS = {
+    SUB_ROBOT_MODE: (FMT_ROBOT_MODE, _MODE_NAMES),
+    SUB_CARTESIAN: (FMT_CARTESIAN, _CARTESIAN_NAMES),
+    SUB_CONFIGURATION: (FMT_CONFIG, _CONFIG_NAMES),
+    SUB_MASTERBOARD: (FMT_MASTERBOARD, _MASTERBOARD_NAMES),
+    SUB_ADDITIONAL: (FMT_ADDITIONAL, _ADDITIONAL_NAMES),
+    SUB_TOOL: (FMT_TOOL, _TOOL_NAMES),
+    SUB_SAFETY: (FMT_SAFETY, _SAFETY_NAMES),
+    SUB_TOOL_COMM: (FMT_TOOL_COMM, _TOOL_COMM_NAMES),
+    SUB_BUTTON_ACTION: (FMT_BUTTON_ACTION, _BUTTON_ACTION_NAMES),
+}
+for _t, (_fmt, _names) in SUB_LAYOUTS.items():           # 형식과 이름 수가 어긋나면 바로 알 수 있게
+    assert len(struct.unpack('>' + _fmt, bytes(struct.calcsize('>' + _fmt)))) == len(_names), _t
+assert len(struct.unpack('>' + FMT_JOINT_DATA, bytes(57))) == len(_JOINT_NAMES)
+
+#: v2.16.1 이 보내는 하위 묶음 (RobotData.complete 확인용)
+SUBS_V2_16_1 = (SUB_ROBOT_MODE, SUB_JOINT, SUB_CARTESIAN, SUB_CONFIGURATION, SUB_MASTERBOARD,
+                SUB_ADDITIONAL, SUB_TOOL, SUB_SAFETY, SUB_TOOL_COMM, SUB_BUTTON_ACTION)
 
 
 class RobotDataConfig():
+    """30001 상태 메시지(v2.16.1) 형식."""
+
     def __init__(self):
-        self.names_pre = [
-            'total_message_len', 'total_message_type',
-            'mode_sub_len', 'mode_sub_type', 'timestamp', 'reserved_1', 'reserved_2',
-            'is_robot_power_on', 'is_emergency_stopped', 'is_robot_protective_stopped',
-            'is_task_running', 'is_task_paused', 'robot_mode', 'robot_control_mode',
-            'target_speed_fraction', 'speed_scaling', 'target_speed_fraction_limit',
-            'get_robot_speed_mode', 'reserved_3', 'is_in_package_mode', 'reserved_4',
-            'joint_sub_len', 'joint_sub_type'
-        ]
-        self.names_joint = [
-            'actual_joint', 'target_joint', 'actual_velocity',
-            'joint_reserved_1', 'joint_reserved_2', 'joint_reserved_3',
-            'current', 'voltage', 'temperature', 'torques', 'mode', 'joint_reserved_4'
-        ]
-        self.names_post = [
-            'cartesial_sub_len', 'cartesial_sub_type',
-            'tcp_x', 'tcp_y', 'tcp_z', 'rot_x', 'rot_y', 'rot_z',
-            'offset_px', 'offset_py', 'offset_pz', 'offset_rotx', 'offset_roty', 'offset_rotz',
-            'configuration_sub_len', 'configuration_sub_type',
-            'limit_min_joint_0', 'limit_max_joint_0', 'limit_min_joint_1', 'limit_max_joint_1',
-            'limit_min_joint_2', 'limit_max_joint_2', 'limit_min_joint_3', 'limit_max_joint_3',
-            'limit_min_joint_4', 'limit_max_joint_4', 'limit_min_joint_5', 'limit_max_joint_5',
-            'max_velocity_joint_0', 'max_acc_joint_0', 'max_velocity_joint_1', 'max_acc_joint_1',
-            'max_velocity_joint_2', 'max_acc_joint_2', 'max_velocity_joint_3', 'max_acc_joint_3',
-            'max_velocity_joint_4', 'max_acc_joint_4', 'max_velocity_joint_5', 'max_acc_joint_5',
-            'default_velocity_joint', 'default_acc_joint', 'default_tool_velocity',
-            'default_tool_acc', 'internal_use',
-            'dh_a_joint_0', 'dh_a_joint_1', 'dh_a_joint_2',
-            'dh_a_joint_3', 'dh_a_joint_4', 'dh_a_joint_5',
-            'dh_d_joint_0', 'dh_d_joint_1', 'dh_d_joint_2',
-            'dh_d_joint_3', 'dh_d_joint_4', 'dh_d_joint_5',
-            'dh_alpha_joint_0', 'dh_alpha_joint_1', 'dh_alpha_joint_2',
-            'dh_alpha_joint_3', 'dh_alpha_joint_4', 'dh_alpha_joint_5',
-            'dh_theta_joint_0', 'dh_theta_joint_1', 'dh_theta_joint_2',
-            'dh_theta_joint_3', 'dh_theta_joint_4', 'dh_theta_joint_5',
-            'masterboard_version', 'control_box_type', 'robot_type', 'robot_structure',
-            'tool_io_type', 'reserved_cfg2', 'reserved_cfg3',
-            'masterboard_sub_len', 'masterboard_sub_type',
-            'digital_input_bits', 'digital_output_bits',
-            'standard_analog_input_domain0', 'standard_analog_input_domain1',
-            'tool_analog_input_domain',
-            'standard_analog_input_value0', 'standard_analog_input_value1',
-            'tool_analog_input_value',
-            'standard_analog_output_domain0', 'standard_analog_output_domain1',
-            'tool_analog_output_domain',
-            'standard_analog_output_value0', 'standard_analog_output_value1',
-            'tool_analog_output_value',
-            'masterrbord_temperature', 'robot_voltage', 'robot_current', 'io_current',
-            'safety_mode', 'is_robot_in_reduced_mode', 'operational_mode_selector_input',
-            'threeposition_enabling_device_input', 'internal_use_mb',
-            'additional_sub_len', 'additional_sub_type',
-            'is_freedrive_button_pressed', 'reserved_add', 'is_freedrive_io_enabled',
-            'is_dynamic_collision_detect_enabled', 'reserved_add2',
-            'tool_sub_len', 'tool_sub_type',
-            'tool_analog_output_domain', 'tool_analog_input_domain',
-            'tool_analog_output_value', 'tool_analog_input_value',
-            'tool_voltage', 'tool_output_voltage', 'tool_current', 'tool_temperature',
-            'tool_mode',
-            'safe_sub_len', 'safe_sub_type',
-            'safety_crc_num', 'safety_operational_mode', 'reserved_safe',
-            'current_elbow_position_x', 'current_elbow_position_y',
-            'current_elbow_position_z', 'elbow_radius',
-            'tool_comm_sub_len', 'tool_comm_sub_type',
-            'is_enable', 'baudrate', 'parity', 'stopbits', 'tci_modbus_status',
-            'tci_usage', 'reserved_tc1', 'reserved_tc2'
-        ]
+        self.layouts = SUB_LAYOUTS
+        self.joint_count = 6
+        # 예전과 같은 이름 목록 (RobotData 속성 이름)
+        self.names_pre = (['total_message_len', 'total_message_type']
+                          + _MODE_NAMES + _JOINT_HEADER_NAMES)
+        self.names_joint = list(_JOINT_NAMES)
+        self.names_post = (_CARTESIAN_NAMES + _CONFIG_NAMES + _MASTERBOARD_NAMES
+                           + _ADDITIONAL_NAMES + _TOOL_NAMES + _SAFETY_NAMES
+                           + _TOOL_COMM_NAMES + _BUTTON_ACTION_NAMES)
+        # 참고: v2.16.1 메시지 전체를 받는 순서대로 이은 형식 (1174 바이트). 읽을 때는 쓰지 않는다.
         self.fmt = (
             '>' +
             FMT_HEADER + FMT_ROBOT_MODE +
             FMT_JOINT_HEADER + (FMT_JOINT_DATA * 6) +
             FMT_CARTESIAN + FMT_CONFIG + FMT_MASTERBOARD +
-            FMT_ADDITIONAL + FMT_TOOL + FMT_SAFETY + FMT_TOOL_COMM
+            FMT_ADDITIONAL + FMT_TOOL + FMT_SAFETY + FMT_TOOL_COMM + FMT_BUTTON_ACTION
         )
 
 
@@ -111,50 +215,145 @@ class RobotHeader():
 
 
 class RobotData():
+    """상태 메시지(종류 16) 하나.
+
+    속성 이름은 RobotDataConfig 의 이름 그대로(관절 값은 관절 6개 목록). 받지 못한 하위 묶음의
+    속성은 None.
+
+    sub_types    읽은 하위 묶음 종류 (받은 순서)
+    unknown_subs 모르는 종류 [(종류, 길이)] — 건너뛰었다
+    short_subs   길이가 모자라 읽지 못한 묶음 [(종류, 길이)]
+    """
+
     @staticmethod
     def unpack(buf, config):
-        data = RobotData()
-        try:
-            unpacked = struct.unpack(config.fmt, buf)
-            it = iter(unpacked)
-            for name in config.names_pre:
-                setattr(data, name, next(it))
-            for name in config.names_joint:
-                setattr(data, name, [])
-            for _ in range(6):
-                for name in config.names_joint:
-                    getattr(data, name).append(next(it))
-            for name in config.names_post:
-                setattr(data, name, next(it))
-            return data
-        except (struct.error, StopIteration):
+        if len(buf) < 5:
             return None
+        total_len, total_type = struct.unpack_from('>IB', buf, 0)
+        if total_type != MESSAGE_TYPE_ROBOT_STATE or total_len > len(buf):
+            return None
+        data = RobotData()
+        for name in config.names_pre + config.names_joint + config.names_post:
+            setattr(data, name, None)
+        data.total_message_len, data.total_message_type = total_len, total_type
+        data.sub_types, data.unknown_subs, data.short_subs = [], [], []
+        p = 5
+        while p + 5 <= total_len:
+            sub_len, sub_type = struct.unpack_from('>IB', buf, p)
+            if sub_len < 5 or p + sub_len > total_len:
+                data.short_subs.append((sub_type, sub_len))     # 길이가 깨졌다 — 더 읽지 않는다
+                break
+            body = buf[p:p + sub_len]
+            if sub_type == SUB_JOINT:
+                ok = RobotData._unpack_joints(data, body, config)
+            elif sub_type in config.layouts:
+                fmt, names = config.layouts[sub_type]
+                ok = RobotData._unpack_fields(data, body, '>' + fmt, names)
+            else:
+                data.unknown_subs.append((sub_type, sub_len))
+                ok = None
+            if ok:
+                data.sub_types.append(sub_type)
+            elif ok is False:
+                data.short_subs.append((sub_type, sub_len))
+            p += sub_len
+        return data if data.sub_types else None
+
+    @staticmethod
+    def _unpack_fields(data, body, fmt, names):
+        if len(body) < struct.calcsize(fmt):
+            return False
+        for name, value in zip(names, struct.unpack_from(fmt, body)):
+            setattr(data, name, value)
+        return True
+
+    @staticmethod
+    def _unpack_joints(data, body, config):
+        fmt = '>' + FMT_JOINT_DATA
+        size = struct.calcsize(fmt)
+        if len(body) < 5 + config.joint_count * size:
+            return False
+        data.joint_sub_len, data.joint_sub_type = struct.unpack_from('>IB', body, 0)
+        for name in config.names_joint:
+            setattr(data, name, [])
+        for i in range(config.joint_count):
+            values = struct.unpack_from(fmt, body, 5 + i * size)
+            for name, value in zip(config.names_joint, values):
+                getattr(data, name).append(value)
+        return True
+
+    @property
+    def complete(self):
+        """v2.16.1 이 보내는 하위 묶음을 모두 읽었는가."""
+        return all(t in self.sub_types for t in SUBS_V2_16_1)
 
 
 class AlarmData:
-    def __init__(self, code=None, sub=None, level=None, msg=None):
+    """로봇 메시지 하나.
+
+    에러 코드(세부 6): code, sub, level, source, data_type, data
+    스크립트 실행 오류(세부 10): msg, script_line, script_column
+    """
+
+    def __init__(self, code=None, sub=None, level=None, msg=None, source=None,
+                 script_line=None, script_column=None, data_type=None, data=None):
         self.code = code
         self.sub = sub
         self.level = level
         self.msg = msg
+        self.source = source
+        self.script_line = script_line
+        self.script_column = script_column
+        self.data_type = data_type
+        self.data = data
         self.timestamp = time.time()
         self.active = True
 
 
 class ReadAlarm():
+    """로봇 메시지(종류 20) -> AlarmData.
+
+    엑셀 'Runtime Exception Package' / 'Robot Exception Package' 형식:
+      [0:4] 길이  [4] 20  [5:13] timestamp  [13] source(에러) / 예약(실행 오류)  [14] 세부 종류
+      세부 10: [15:19] script_line  [19:23] script_column  [23:] 글
+      세부 6 : [15:19] error_code  [19:23] sub_error_code  [23:27] level  [27:31] data_type
+               [31:] data
+    """
+
+    _DATA_FMT = {1: ">I", 2: ">i", 3: ">f", 4: ">I", 6: ">i"}   # ExceptionDataType
+
     @staticmethod
     def unpack(buf):
         data_length = struct.unpack(">i", buf[0:4])[0]
         data = buf[0:data_length]
+        if len(data) < 15:
+            return None
         msg_type = data[14]
-        if msg_type == 10:
-            msg = bytearray(data[23:data_length-1]).decode()
-            return AlarmData(msg=msg)
-        if msg_type == 6:
-            error_code = struct.unpack(">i", data[15:19])[0]
-            sub_error_code = struct.unpack(">i", data[19:23])[0]
-            level = struct.unpack(">i", data[23:27])[0]
-            return AlarmData(code=error_code, sub=sub_error_code, level=level)
+        if msg_type == ROBOT_MESSAGE_RUNTIME_EXCEPTION:
+            line = column = None
+            if len(data) >= 23:
+                line, column = struct.unpack_from(">ii", data, 15)
+            # 끝의 NUL 은 버린다 (예전에는 마지막 한 바이트를 무조건 잘랐다)
+            text = bytes(data[23:]).decode("utf-8", errors="replace").strip("\x00").strip()
+            return AlarmData(msg=text, script_line=line, script_column=column)
+        if msg_type == ROBOT_MESSAGE_ERROR_CODE and len(data) >= 27:
+            error_code, sub_error_code, level = struct.unpack_from(">iii", data, 15)
+            data_type = value = None
+            if len(data) >= 31:
+                data_type = struct.unpack_from(">I", data, 27)[0]
+                value = ReadAlarm._exception_data(data_type, bytes(data[31:]))
+            return AlarmData(code=error_code, sub=sub_error_code, level=level, source=data[13],
+                             data_type=data_type, data=value)
+        return None
+
+    @staticmethod
+    def _exception_data(data_type, raw):
+        fmt = ReadAlarm._DATA_FMT.get(data_type)
+        if fmt is not None and len(raw) >= 4:
+            value = struct.unpack_from(fmt, raw)[0]
+            return hex(value) if data_type == 4 else value
+        if data_type == 5:
+            return raw.decode("utf-8", errors="replace").strip("\x00").strip()
         return None
 
 
@@ -209,7 +408,7 @@ class Robot_30001():
         except Exception as e:
             print(f"[ERROR][Robot Primary] Connecting to {self.ip} on port {self.port2}: {e}")
             self.__sock = None
-            self.last_error = f"30001 연결 실패: {e}"
+            self.last_error = f"{self.port2} 연결 실패: {e}"
             return None
 
     def disconnect_30001(self):
@@ -231,7 +430,7 @@ class Robot_30001():
             self.__sock.sendall(body.encode("utf-8"))
             return True
         except Exception as e:
-            self._drop(f"30001 스크립트 전송 실패: {e}")
+            self._drop(f"{self.port2} 스크립트 전송 실패: {e}")
             return False
 
     def get_data(self):
@@ -247,6 +446,10 @@ class Robot_30001():
             try:
                 head = RobotHeader.unpack(self.__buf)
             except Exception:       # 헤더가 깨졌다 — 버퍼를 버리고 다시 맞춘다
+                self.__buf = b""
+                break
+            if head.size < 5 or head.size > (1 << 20):
+                # 길이가 말이 안 된다 — 그대로 두면 같은 자리에서 영원히 돈다. 버리고 다시 맞춘다.
                 self.__buf = b""
                 break
             if len(self.__buf) < head.size:
@@ -273,7 +476,7 @@ class Robot_30001():
             try:
                 readable, _, _ = select.select([self.__sock], [], [], 0)
             except (OSError, ValueError) as e:
-                self._drop(f"30001 소켓 오류: {e}")
+                self._drop(f"{self.port2} 소켓 오류: {e}")
                 break
             if not readable:
                 break
@@ -282,11 +485,11 @@ class Robot_30001():
             except BlockingIOError:
                 break
             except OSError as e:
-                self._drop(f"30001 수신 실패: {e}")
+                self._drop(f"{self.port2} 수신 실패: {e}")
                 break
             if not more:
                 # 로봇이 연결을 닫았다 — 예전에는 이 예외를 삼켜 끊긴 줄 몰랐다.
-                self._drop("로봇이 30001 연결을 닫았습니다")
+                self._drop(f"로봇이 {self.port2} 연결을 닫았습니다")
                 break
             self.__buf += more
 
@@ -316,9 +519,15 @@ class AlarmManager:
         print("================================")
         print("[ALARM TRIGGERED]")
         if alarm.msg:
-            print(f"[ALARM MSG] {alarm.msg}")
+            where = (f" (script line {alarm.script_line}, column {alarm.script_column})"
+                     if alarm.script_line is not None else "")
+            print(f"[ALARM MSG] {alarm.msg}{where}")
         else:
-            print(f"[ALARM CODE] E{alarm.code} S{alarm.sub} (level={alarm.level})")
+            source = EXCEPTION_SOURCE.get(alarm.source, alarm.source)
+            level = EXCEPTION_LEVEL.get(alarm.level, alarm.level)
+            data = f", data={alarm.data}" if alarm.data is not None else ""
+            print(f"[ALARM CODE] E{alarm.code} S{alarm.sub} "
+                  f"(level={level}, source={source}{data})")
         print("================================")
         return True
 
@@ -477,6 +686,7 @@ class Robot_29999():
     def robot_power_off(self): return self.send_command_29999("robotControl -off")
     def robot_brakeRelease(self): return self.send_command_29999("brakeRelease")
     # 알람 복구(2026-12-01) — 셋 다 로컬 제어 모드에서는 막힌다(대시보드 표 1-3) — 먼저 remoteControl -on.
+    # (2026-12-10 v2.16.1 판으로 바꿀 때 11-26 판을 바탕으로 해 빠졌던 것을 되살림 — 노드 복구 서비스가 쓴다.)
     #: 펜던트에 떠 있는 안전 알람 창을 닫는다.
     def robot_close_safety_dialog(self): return self.send_command_29999("closeSafetyDialog")
     #: 보호정지만 푼다 — 켜져 있던 팔은 그대로 켜져 있다.
