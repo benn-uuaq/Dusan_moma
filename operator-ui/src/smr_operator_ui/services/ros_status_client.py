@@ -95,7 +95,8 @@ class RosTopics:
     # 줄 바꿈에서 벽에서 물러섰다 오르는 데 쓴다.
     SCAN_Y_BASE = "robot/command/scan_y_base"
     # v7 그리퍼 부착 위치의 높이 = 플랜지 Z [0.1 mm, 부호 있음] (레지스터 361, 362 = 1 이면 씀 — 2026-12-08).
-    # RCS 가 스캔 시작 높이 − 로봇 베이스 높이 − 리프트로 계산한다(services/scan_height).
+    # RCS 가 스캔 시작 높이 − 로봇 베이스 높이 − 리프트로 계산한다(services/scan_height). 로봇은 티칭한
+    # 높이와의 차이만큼 툴 +Y 로 옮긴다(2026-12-10 — 베이스 Z 로 옮기면 기운 만큼 벽과의 거리가 바뀐다).
     START_Z = "robot/command/start_z"
     JOG_JOINT = "robot/command/jog_joint"
     # 스캔 시작 허가(레지스터 267). 로봇이 원점에서 기다리는 것을 푼다.

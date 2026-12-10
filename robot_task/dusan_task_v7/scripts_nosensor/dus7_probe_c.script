@@ -30,9 +30,10 @@ def pc_w6(a, p):
   pc_w1(a + 5, p[5] * 1000)
 end
 
-# v7(2026-12-08): 여기 오기 전 자세는 **접근 시작 자세**(티칭 X · Y · 회전 + RCS 가 준 바닥 기준 높이)다.
-# 여기서 잡는 접점(p_c_pose)이 진짜 그리퍼 부착 위치이고, 좌우 끝(dus7_probe_l · r)은 이 접점과
-# 모재 반지름으로 계산한다. 논센서판은 센서가 없어 접근 시작 자세에서 probe_dist 만큼 전진한 자리를 접점으로 본다.
+# v7(2026-12-10): 여기 오기 전 자세는 **접근 시작 자세** = 그리퍼 부착 위치(gripper_target_pose, 높이만 RCS 가
+# 툴 +Y 로 옮김)에서 툴 -Z 로 probe_dist 물러난 자리다(dus7_init). 논센서판은 센서가 없어 눌러 찾지 못하므로
+# probe_dist 만큼 전진해 **티칭한 그리퍼 부착 위치 = 프로브 센터 접점(p_c_pose)** 에 정확히 선다. 좌우 끝
+# (dus7_probe_l · r)은 이 접점과 모재 반지름으로 계산한다.
 write_port_register(290, 2)
 y_c = get_actual_tcp_pose()[1]
 z_base = get_actual_tcp_pose()[2]

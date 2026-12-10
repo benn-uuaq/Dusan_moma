@@ -6,6 +6,7 @@
 """
 
 import os
+import subprocess
 
 import pytest
 
@@ -43,12 +44,20 @@ def window(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(AgvNodeSupervisor, "local_pids", staticmethod(lambda exclude=None: []))
     w._test_calls = calls
     w._test_state = state
+    # 바탕화면 아이콘처럼 `bash …/run_agv_test_plc.sh` 로 뜬 실행 스크립트 대역 — 요청 파일엔 이 번호를 쓴다.
+    script = tmp_path / "launchers" / "run_agv_test_plc.sh"
+    script.parent.mkdir()
+    script.write_text("sleep 60\ntrue\n")
+    launcher = subprocess.Popen(["bash", str(script)])
+    w._test_launcher = launcher.pid
     yield w
     w.close()
+    launcher.kill()
+    launcher.wait()
 
 
 def _request(window) -> None:
-    window.agv_node.handover_path.write_text(str(os.getpid()))
+    window.agv_node.handover_path.write_text(str(window._test_launcher))
 
 
 def _reply(window) -> str:
@@ -109,6 +118,16 @@ def test_stale_request_from_a_dead_launcher_is_ignored(window) -> None:
     window.agv_node.handover_path.write_text("999999999")
     window._check_agv_handover()
     assert window._test_calls == [] and not window._agv_handed_over
+
+
+def test_stale_request_whose_pid_now_belongs_to_another_program_is_ignored(window) -> None:
+    """현장(2026-12-10) — 「AGV 테스트 PLC」를 실행하지도 않았는데 늘 「넘김」. 창을 연 채 PC 를 끄면 요청 파일이 남고,
+    켠 뒤 그 번호를 다른 프로세스가 받아 살아 있는 것으로 보였다."""
+    window.agv_node.handover_path.write_text(str(os.getpid()))
+    window._check_agv_handover()
+    window._apply_agv_node()
+    assert not window._agv_handed_over and "stop" not in window._test_calls
+    assert "연결권을 넘김" not in window._receiver_status()[0]
 
 
 def test_receiver_shows_the_handover_and_vehicle_link_stays(window, monkeypatch) -> None:

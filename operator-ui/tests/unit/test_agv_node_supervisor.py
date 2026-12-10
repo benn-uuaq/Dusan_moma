@@ -2,6 +2,7 @@
 
 import os
 import stat
+import subprocess
 
 import pytest
 
@@ -164,24 +165,47 @@ def test_old_default_camera_device_follows_the_udev_name(tmp_path, monkeypatch) 
 
 
 # ---- 「AGV 테스트 PLC」 연결권 넘기기 (2026-12-10) ------------------------------------------------
-def test_handover_request_needs_a_live_process(supervisor, tmp_path):
+@pytest.fixture
+def launcher(tmp_path):
+    """바탕화면 아이콘처럼 `bash -i …/run_agv_test_plc.sh` 로 뜬 실행 스크립트 대역(잠만 잔다)."""
+    folder = tmp_path / "launchers"
+    folder.mkdir()
+    script = folder / "run_agv_test_plc.sh"
+    script.write_text("sleep 60\ntrue\n")
+    proc = subprocess.Popen(["bash", str(script)])
+    yield proc.pid
+    proc.kill()
+    proc.wait()
+
+
+def test_handover_request_needs_the_live_launcher(supervisor, tmp_path, launcher):
     node, _said = supervisor
     node.handover_path = tmp_path / "handover"
     assert node.handover_pid() is None, "요청 파일이 없다"
-    node.handover_path.write_text(f"{os.getpid()}\n")
-    assert node.handover_pid() == os.getpid()
+    node.handover_path.write_text(f"{launcher}\n")
+    assert node.handover_pid() == launcher
     node.handover_path.write_text("999999999\n")
     assert node.handover_pid() is None, "그 프로세스가 죽었으면(창을 강제로 닫음) 낡은 요청이다"
     node.handover_path.write_text("abc")
     assert node.handover_pid() is None
 
 
-def test_start_is_refused_while_handed_over(supervisor, tmp_path, monkeypatch):
+def test_stale_request_whose_pid_was_reused_is_ignored(supervisor, tmp_path):
+    """현장(2026-12-10) — 창을 연 채 PC 를 끄면 요청 파일이 남고, 켠 뒤 그 번호를 다른 프로세스가 받는다."""
+    node, _said = supervisor
+    node.handover_path = tmp_path / "handover"
+    node.handover_path.write_text(f"{os.getpid()}\n")      # 살아 있지만 실행 스크립트가 아니다
+    assert node.handover_pid() is None
+    node.handover_path.write_text("1\n")
+    assert node.handover_pid() is None
+
+
+def test_start_is_refused_while_handed_over(supervisor, tmp_path, monkeypatch, launcher):
     node, _said = supervisor
     _install(tmp_path, "sleep 30")
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     node.handover_path = tmp_path / "handover"
-    node.handover_path.write_text(str(os.getpid()))
+    node.handover_path.write_text(str(launcher))
     assert node.start() is False and not node.running
     assert "AGV 테스트 PLC" in node.state
 

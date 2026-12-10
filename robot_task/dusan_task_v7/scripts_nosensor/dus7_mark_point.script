@@ -110,7 +110,13 @@ end
 # u = 0 이면 원점(th = s*arc_half), u = arc_run 이면 반대쪽 끝(-s*arc_half).
 mk_th = mk_s * (arc_half - mk_u * 1.0 / scan_radius)
 mk_tgt = mk_arc(p_c_pose, mk_th)
-mk_tgt[2] = zero_pose[2] + mk_v * 0.001
+# 높이(269, 원점 줄에서 위로 [mm])는 **툴 +Y**(원통 축 = p_c_pose 의 툴 Y)로 옮긴다(2026-12-10) — 베이스 Z 로
+# 올리면 툴이 기운 만큼 벽과의 거리가 앞뒤로 바뀐다(dus7_up 과 같다).
+mk_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+mk_tgt = [mk_tgt[0] + (mk_ax[0] - p_c_pose[0]) * mk_v * 0.001,
+          mk_tgt[1] + (mk_ax[1] - p_c_pose[1]) * mk_v * 0.001,
+          mk_tgt[2] + (mk_ax[2] - p_c_pose[2]) * mk_v * 0.001,
+          mk_tgt[3], mk_tgt[4], mk_tgt[5]]
 
 # 물러난 자세로 먼저 간다(곡면을 가로지르지 않게 probe 들과 같은 방식).
 mk_stand = pose_trans(mk_tgt, [0, 0, -probe_dist * 0.001, 0, 0, 0])

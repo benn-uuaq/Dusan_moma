@@ -317,19 +317,30 @@ class AgvNodeSupervisor(QObject):
         return sorted(found)
 
     # ------------------------------------------------------------------ 연결권 넘기기
+    #: 연결권을 달라는 실행 스크립트(바탕화면 「AGV 테스트 PLC」) — 요청 파일의 프로세스가 정말 그것인지 본다.
+    HANDOVER_SCRIPT = "run_agv_test_plc"
+
     def handover_pid(self) -> int | None:
-        """「AGV 테스트 PLC」가 연결권을 달라고 했으면 그 프로세스 번호 — 요청이 없거나 그 프로세스가 죽었으면 None."""
+        """「AGV 테스트 PLC」가 연결권을 달라고 했으면 그 프로세스 번호 — 요청이 없거나 그 창이 닫혔으면 None.
+
+        프로세스가 살아 있는지만 보면 안 된다(2026-12-10 현장 — 실행하지도 않았는데 늘 「넘김」). 창이 열린 채로
+        PC 를 끄거나 WSL 을 내리면 요청 파일이 남고, 다시 켠 뒤에는 그 번호를 **다른 프로세스**가 받는다(켠 직후의
+        작은 번호는 거의 늘 다시 쓰인다). 그래서 그 번호의 명령줄에 실행 스크립트 이름이 있어야 요청으로 본다.
+        """
         try:
             pid = int(self.handover_path.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             return None
-        if pid <= 0 or not Path(f"/proc/{pid}").is_dir():
+        if pid <= 0:
             return None
         try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
         except (OSError, IndexError):
-            return pid
-        return None if state == "Z" else pid
+            return None                       # 그 프로세스가 없다 — 창을 강제로 닫았다
+        if state == "Z" or self.HANDOVER_SCRIPT.encode() not in cmdline:
+            return None                       # 낡은 요청 파일 — 그 번호를 다른 프로세스가 받았다
+        return pid
 
     def answer_handover(self, text: str) -> None:
         """요청한 실행 스크립트에 답한다(바뀔 때만 쓴다) — "released" 또는 "wait <까닭>". 빈 글자는 답을 지운다."""

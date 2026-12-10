@@ -3,15 +3,15 @@
   <Variable name="Home_pose" value="[-0.41518, 0.12034, 0.15412, 1.55, -0.00306, -1.57098]" remarks="[계산값] 홈의 툴 플랜지 pose. dus7_init 이 Home_joint 로 매번 다시 계산한다 — 직접 바꾸지 말 것" favorite="false"/>
   <Variable name="Standby_joint" value="[-2.801, -1.93, -2.266, -2.042, -1.231, -0.009]" remarks="[v6: 새 설치 방향의 대기 위치를 아직 티칭하지 않아 홈과 같은 값 — 티칭할 것] 스캔 대기 위치 관절값 [rad] (예전의 홈). 홈과 작업 자리 사이는 언제나 여기를 거친다: 홈 -movej-&gt; 여기 -&gt; 시작 위치 / 스캔 끝 -&gt; 물러나고(여기보다 뒤로는 안 감) 이 높이로 상승 -movej-&gt; 여기 -movej-&gt; 홈. RCS 「스캔 대기 위치 저장」(레지스터 310~315, 308 = 1)이 있으면 그 값으로 덮어쓴다" favorite="false"/>
   <Variable name="Standby_pose" value="[-0.64721, -0.00273, 0.14874, 1.5282, -0.00606, -1.57006]" remarks="[계산값] 스캔 대기 위치의 툴 플랜지 pose. dus7_init 이 Standby_joint 로 매번 다시 계산한다 — 직접 바꾸지 말 것" favorite="false"/>
-  <Variable name="gripper_target_pose" value="[-0.87581, -0.05332, -0.27547, 1.49616, -0.00823, -1.53234]" remarks="[v7] 접근 시작 자세 — 벽에서 50~100 mm 떨어져 벽을 마주 본 자세를 **툴 플랜지 TCP [0,0,0,0,0,0]** 로 티칭한 플랜지 pose. X · Y · 회전은 이 값 그대로, Z 는 RCS 가 바닥 기준 스캔 시작 높이에서 계산해 361 로 준다(362 = 1 일 때). 진짜 그리퍼 부착 위치는 dus7_probe_c 가 여기서 툴 +Z 로 전진해 센서가 잡은 자리다(seek_limit 안에 벽이 있어야 한다). 논센서판은 여기서 probe_dist 만큼 전진한 자리가 부착 위치라 벽에서 정확히 probe_dist 떨어뜨려 티칭한다. 장착 홀더와 무관하다" favorite="false"/>
-  <Variable name="start_pose" value="[-0.77616, -0.04955, 0.09407, 1.49616, -0.00823, -1.53234]" remarks="[계산값] 접근 시작 자세(툴 플랜지 기준) = gripper_target_pose 에 RCS 높이(361)를 넣은 것. dus7_init 이 매 작업마다 다시 계산한다 — 여기 넣은 값은 덮어써진다" favorite="false"/>
+  <Variable name="gripper_target_pose" value="[-0.73543, -0.05434, -0.27397, 1.53801, -0.00977, -1.53327]" remarks="[v7] 그리퍼 부착 위치 — 벽을 마주 본 자세를 **툴 플랜지 TCP [0,0,0,0,0,0]** 로 티칭한 플랜지 pose(장착 홀더와 무관). 태스크가 이 값을 고치지 않는다. 벽까지 깊이(툴 Z) · 좌우 · 회전은 이 값 그대로, 높이만 RCS 가 바닥 기준 스캔 시작 높이에서 계산해 361 로 주면(362 = 1) 그 차이만큼 **툴 +Y** 로 옮긴다(2026-12-10). 센서판: 접근 시작 자세 — 벽에서 50~100 mm 떨어뜨려 티칭하고, dus7_probe_c 가 툴 +Z 로 전진해 센서가 잡은 자리가 진짜 부착 위치다(seek_limit 안에 벽이 있어야 한다). 논센서판: 이 자리가 곧 부착 위치 = 프로브 센터 접점(p_c_pose) — 벽에 붙여 티칭한다(probe_dist 만큼 물러났다가 전진해 정확히 여기에 선다)" favorite="false"/>
+  <Variable name="start_pose" value="[-1.00795, -0.05508, -0.27397, 1.53815, -0.00983, -1.53275]" remarks="[계산값] 접근 시작 자세(툴 플랜지 기준) = gripper_target_pose 를 RCS 높이(361)만큼 툴 +Y 로 옮긴 것. 논센서판은 거기서 툴 -Z 로 probe_dist 물러난 자리. dus7_init 이 매 작업마다 다시 계산한다 — 여기 넣은 값은 덮어써진다" favorite="false"/>
   <Variable name="start_z" value="0" remarks="[계산값] 접근 시작 높이 = 툴 플랜지 Z [m] (베이스 기준) — 레지스터 361(0.1mm, 362 = 1 · 266 = 1 일 때). RCS 가 바닥 기준 스캔 시작 높이 − 로봇 베이스 높이 − 리프트 높이로 계산한다" favorite="false"/>
   <Variable name="start_z_set" value="False" remarks="[계산값] RCS 가 접근 시작 높이(361)를 줬는가. 거짓이면 티칭한 Z 그대로" favorite="false"/>
   <Variable name="pub_a" value="0" remarks="발행 스레드 생존 확인용 — 워치독(293) 이전 값. dus7_init 이 두 제어주기 동안 293 이 안 변하면 스레드가 죽은 것으로 보고 다시 띄운다" favorite="false"/>
   <Variable name="pub_b" value="0" remarks="발행 스레드 생존 확인용 — 워치독(293) 이후 값" favorite="false"/>
   <Variable name="pub_started" value="1" remarks="좌표 발행 스레드(pub_thread)를 이미 띄웠으면 1. dus7_init 이 반복 실행돼도 스레드를 한 번만 띄우게 막는다 — 안 그러면 사이클마다 쌓여 Thread over the max size: 20 으로 멈춘다. 프로그램 시작 시 Init Variables Value 가 0 으로 되돌린다" favorite="false"/>
   <Variable name="eoat_type" value="8" remarks="장착된 그리퍼 종류. 0=노그리퍼(툴플랜지 그대로), 5=5축 홀더, 8=8축 홀더. 어느 쪽이든 ㄹ자 경로는 홀더(그리퍼) 중심이 지나는 선이고, 원점은 그 경로의 시작점(구역 왼쪽 아래)이다. 레지스터 264(param_src=1일 때, 레지스터 266)로 받거나 이 변수를 펜던트에서 직접 입력" favorite="false"/>
-  <Variable name="spd_in" value="100" remarks="작업 속도 입력 [mm/s] (입력레지스터 306). 0이면 v_l 유지" favorite="false"/>
+  <Variable name="spd_in" value="0" remarks="작업 속도 입력 [mm/s] (입력레지스터 306). 0이면 v_l 유지" favorite="false"/>
   <Variable name="di_touch" value="1" remarks="[계산값 · v6] 밀착 감지 = 툴 디지털 입력 번호. dus7_init 이 장착 홀더로 고른다 — 5축 홀더 0, 8축 홀더 1(노그리퍼는 0). ON 이면 적정 눌림 위치(2026-11-12 부터 표준 DI 가 아니라 툴 I/O)" favorite="false"/>
   <Variable name="di_limit" value="2" remarks="[계산값 · v6] 밀착 리미트 감지 = 툴 디지털 입력 2. ON 이면 눌림 한계 — TCP -Z 로 후퇴한다(2026-11-12 부터 표준 DI 가 아니라 툴 I/O)" favorite="false"/>
   <Variable name="app_radius" value="15000" remarks="벽 바깥 반지름 [mm] — 260 · 261 로 받는다(261 [m] x 1000 + 260 [0.1mm]). 0 이면 평면(1 km 호). RCS 는 검사 대상 지름 / 2 를 보낸다" favorite="false"/>
@@ -21,9 +21,9 @@
   <Variable name="eoat_w" value="75" remarks="프로브 유효 가로 커버 [mm]. 레지스터 262. 5축 홀더 30(가운데 프로브 지름) / 8축 홀더 75(좌우합). 경로에는 안 쓴다 — 좌우 끝도 프로브 중심 기준이다" favorite="false"/>
   <Variable name="eoat_h" value="167.5" remarks="프로브 유효 세로 커버 [mm]. 레지스터 263. 5축 홀더 30(가운데 프로브 지름) / 8축 홀더 167.5(상하합). scan_h 로 쓰이며 곧 up 동작의 최대 상승량이다" favorite="false"/>
   <Variable name="arc_run" value="110" remarks="TCP 가 실제로 움직일 호 길이 [mm] = app_arc 그대로. dus7_init 이 계산" favorite="false"/>
-  <Variable name="arc_ox" value="-16.12373" remarks="곡률 중심 X [m]. probe_l 이 계산" favorite="false"/>
-  <Variable name="arc_oy" value="-0.63082" remarks="곡률 중심 Y [m]. probe_l 이 계산" favorite="false"/>
-  <Variable name="arc_phi0" value="0.03419" remarks="원점(zero_pose)이 곡률 중심에서 보이는 각 [rad]" favorite="false"/>
+  <Variable name="arc_ox" value="-16.13066" remarks="곡률 중심 X [m]. probe_l 이 계산" favorite="false"/>
+  <Variable name="arc_oy" value="-0.63301" remarks="곡률 중심 Y [m]. probe_l 이 계산" favorite="false"/>
+  <Variable name="arc_phi0" value="0.03407" remarks="원점(zero_pose)이 곡률 중심에서 보이는 각 [rad]" favorite="false"/>
   <Variable name="arc_ok" value="False" remarks="호 기준이 잡혔는지. True 여야 호 위치를 발행한다" favorite="false"/>
   <Variable name="arc_s" value="0" remarks="원점부터 지금까지의 호 위 거리 [mm]. 레지스터 286 으로 발행" favorite="false"/>
   <Variable name="arc_half" value="0.00367" remarks="호 반각 [rad] = arc_run/(2*app_radius). dus7_init 이 계산" favorite="false"/>
@@ -31,7 +31,7 @@
   <Variable name="seek_step" value="2" remarks="자세 보정 중 한 걸음 전진/후퇴 거리 [mm]" favorite="false"/>
   <Variable name="seek_tries" value="80" remarks="전진·회전 되풀이 최대 횟수. 넘으면 포기하고 진행" favorite="false"/>
   <Variable name="seek_limit" value="400" remarks="접근 시작 자세에서 센서가 잡힐 때까지 전진하는 최대 거리 [mm]. 벽이 이 안에 없으면 299 = 1 로 멈춘다" favorite="false"/>
-  <Variable name="probe_dist" value="100" remarks="좌 · 우 · 원점에서 접촉하기 전에 툴 -Z 로 물러나 있는 거리 [mm](거기서 툴 +Z 로 전진해 접촉). 논센서판은 센서 없이 이만큼 전진하고 멈춘다 — 접근 시작 자세(gripper_target_pose)에서도 이만큼 전진한 자리가 부착 위치다" favorite="false"/>
+  <Variable name="probe_dist" value="100" remarks="좌 · 우 · 원점에서 접촉하기 전에 툴 -Z 로 물러나 있는 거리 [mm](거기서 툴 +Z 로 전진해 접촉). 논센서판은 센서 없이 이만큼 전진하고 멈춘다 — 그리퍼 부착 위치(gripper_target_pose)에서도 이만큼 물러난 자리에서 전진해 부착 위치에 선다" favorite="false"/>
   <Variable name="back_off" value="100" remarks="측정 후 후퇴 거리 [mm]" favorite="false"/>
   <Variable name="r_l" value="0.35" remarks="movel(스캔 제외) 블렌더 반경 [m]. probe_c에서 probe_l, probe_r로 이동할때에만 적용한다." favorite="false"/>
   <Variable name="v_l" value="0.1" remarks="[계산값] 벽 접근 movel 속도의 기준 [m/s] — 3점 · 접촉 탐색은 이 값의 1/3 · 1/10 으로 간다. dus7_init 이 v_l_set 에서 매번 다시 정한다(상한 100 mm/s). v6 부터 스캔 외 이동은 v_move, 레지스터 306 은 v_move 로 간다" favorite="false"/>
@@ -59,7 +59,7 @@
   <Variable name="up_rise" value="17" remarks="[계산값] dus7_up 의 이번 상승 [mm]. 레지스터 296 에 0.1 mm 로 쓴다" favorite="false"/>
   <Variable name="up_clear_h" value="0" remarks="바닥 근처 물러서기 적용 높이 [mm] — **바닥에서**(v7) 이 높이 안의 줄 바꿈(dus7_up)은 벽에 붙은 채 오르지 않고 up_clear_d 만큼 물러섰다 올라가 다시 붙는다. 받침대 · 모재 아래 끝에 튀어나온 홀더가 걸리지 않게. 0 이면 쓰지 않는다" favorite="false"/>
   <Variable name="up_clear_d" value="0" remarks="바닥 근처 줄 바꿈에서 벽에서 물러서는 거리 [mm] (툴 -Z). 오른 뒤 툴 +Z 로 같은 만큼 다시 붙는다(벽 접근 속도 v_l / 3). 0 이면 물러서지 않는다(2026-11-23)" favorite="false"/>
-  <Variable name="scan_y_base" value="377" remarks="[계산값] 이번 구역 첫 줄 높이 — **바닥에서** [mm](v7). 레지스터 359(266 = 1 일 때, RCS 가 구역마다 씀). 펜던트로 돌리면 0. dus7_up 이 up_clear_h 와 비교한다" favorite="false"/>
+  <Variable name="scan_y_base" value="0" remarks="[계산값] 이번 구역 첫 줄 높이 — **바닥에서** [mm](v7). 레지스터 359(266 = 1 일 때, RCS 가 구역마다 씀). 펜던트로 돌리면 0. dus7_up 이 up_clear_h 와 비교한다" favorite="false"/>
   <Variable name="lr_y" value="57" remarks="[계산값] dus7_init 이 좌·우 이동높이로 줄 수를 셀 때 쓰는 높이 [mm]" favorite="false"/>
   <Variable name="lr_right" value="0" remarks="[계산값] dus7_init 이 줄 수를 셀 때 지금 오른쪽 끝인가(1) 왼쪽 끝인가(0)" favorite="false"/>
   <Variable name="lr_rise" value="20" remarks="[계산값] dus7_init 이 줄 수를 셀 때 이번 상승 [mm]" favorite="false"/>
@@ -68,27 +68,27 @@
   <Variable name="pass_done" value="0" remarks="" favorite="false"/>
   <Variable name="n_probe" value="0" remarks="측정 완료한 점 수 (0~3)" favorite="false"/>
   <Variable name="n_hit" value="0" remarks="센서로 검출된 점 수" favorite="false"/>
-  <Variable name="p_cx" value="-0.8704" remarks="중앙 측정 X [m]" favorite="false"/>
-  <Variable name="p_lx" value="-0.86874" remarks="Y+ 끝 측정 X [m]" favorite="false"/>
+  <Variable name="p_cx" value="-0.87667" remarks="중앙 측정 X [m]" favorite="false"/>
+  <Variable name="p_lx" value="-0.87466" remarks="Y+ 끝 측정 X [m]" favorite="false"/>
   <Variable name="p_rx" value="-0.87285" remarks="Y- 끝 측정 X [m]" favorite="false"/>
-  <Variable name="y_c" value="-0.04953" remarks="중앙 Y [m]" favorite="false"/>
+  <Variable name="y_c" value="-0.05331" remarks="중앙 Y [m]" favorite="false"/>
   <Variable name="qa" value="0" remarks="벽면 2차식 계수 : x = qa*dy^2 + qb*dy + qc, dy = Y - y_c" favorite="false"/>
   <Variable name="qb" value="0" remarks="벽면 2차식 1차항" favorite="false"/>
   <Variable name="qc" value="0" remarks="벽면 2차식 상수항 (= 중앙 X)" favorite="false"/>
   <Variable name="zero_ok" value="False" remarks="" favorite="false"/>
-  <Variable name="x_start" value="[-0.77614, -0.04953, -0.14896, 1.49621, -0.00821, -1.53235]" remarks="" favorite="false"/>
-  <Variable name="z_base" value="-0.14896" remarks="" favorite="false"/>
-  <Variable name="zero_pose" value="[-0.86874, -0.10903, -0.14198, 1.49648, -0.00813, -1.53597]" remarks="원점 = Y+ 끝 측정 위치" favorite="false"/>
-  <Variable name="zero_inv" value="[-0.07756, 0.20697, -0.85901, -0.4307, 1.48899, 1.13068]" remarks="pose_inv(zero_pose)" favorite="false"/>
-  <Variable name="cur_pose" value="[-0.54022, 0.06466, 0.15658, 1.53798, -0.00391, -1.57034]" remarks="현재 절대 TCP (260~265 로 발행)" favorite="false"/>
+  <Variable name="x_start" value="[-0.7768, -0.05331, -0.27549, 1.53812, -0.00983, -1.53273]" remarks="" favorite="false"/>
+  <Variable name="z_base" value="-0.27549" remarks="" favorite="false"/>
+  <Variable name="zero_pose" value="[-0.87466, -0.113, -0.27224, 1.53814, -0.00983, -1.5364]" remarks="원점 = Y+ 끝 측정 위치" favorite="false"/>
+  <Variable name="zero_inv" value="[-0.08018, 0.30155, -0.86864, -0.80644, 1.52361, 0.75397]" remarks="pose_inv(zero_pose)" favorite="false"/>
+  <Variable name="cur_pose" value="[-1.00268, -0.05429, -0.27415, 1.5383, -0.00971, -1.53329]" remarks="현재 절대 TCP (260~265 로 발행)" favorite="false"/>
   <Variable name="rel_pose" value="[-0.00002, -0.00064, 0.05711, -0.00016, -0.00004, -0.00003]" remarks="원점 기준 상대 pose (280~285 로 발행)" favorite="false"/>
   <Variable name="tgt_pose" value="[-0.87302, 0.00351, -0.08498, 1.49639, -0.00814, -1.52863]" remarks="현재 구간 목표 pose" favorite="false"/>
   <Variable name="dy" value="0.3" remarks="" favorite="false"/>
   <Variable name="path_len" value="0" remarks="누적 이동거리 [mm]" favorite="false"/>
-  <Variable name="alive" value="260" remarks="워치독 카운터" favorite="false"/>
+  <Variable name="alive" value="1772" remarks="워치독 카운터" favorite="false"/>
   <Variable name="mv_h" value="0" remarks="이동 스레드 핸들" favorite="false"/>
-  <Variable name="pub_h" value="1760556128" remarks="발행 스레드 핸들" favorite="false"/>
-  <Variable name="probe_rot" value="[-0.77614, -0.04953, -0.14896, 1.49621, -0.00821, -1.53235]" remarks="정렬 전 기준 자세. 측정점 사이를 이동할 때 여기로 되돌린다 (probe_c 가 채운다)" favorite="false"/>
+  <Variable name="pub_h" value="1759507552" remarks="발행 스레드 핸들" favorite="false"/>
+  <Variable name="probe_rot" value="[-0.7768, -0.05331, -0.27549, 1.53812, -0.00983, -1.53273]" remarks="정렬 전 기준 자세. 측정점 사이를 이동할 때 여기로 되돌린다 (probe_c 가 채운다)" favorite="false"/>
   <Variable name="sv_dt" value="0.004" remarks="[v5] servoj 한 번의 제어 시간 [s] = 스캔 루프 주기. 매뉴얼 기본 0.004" favorite="false"/>
   <Variable name="sv_look" value="0.05" remarks="[v5] servoj lookahead_time [s], 범위 0.03~0.2. 작을수록 빨리 따라가고 클수록 부드럽다. 눌림 보정이 늦게 반영되지 않게 기본보다 짧게 둔다" favorite="false"/>
   <Variable name="sv_gain" value="300" remarks="[v5] servoj gain, 범위 100~2000. 클수록 빨리 따라간다" favorite="false"/>
@@ -96,8 +96,8 @@
   <Variable name="press_max" value="5" remarks="[v5] 한 줄 동안 허용하는 눌림 보정 합 [mm](±). 넘으면 벽을 놓쳤거나 파고드는 것이라 멈춘다(299 = 6)" favorite="false"/>
   <Variable name="pass_len" value="110.67095" remarks="[v5] 방금 지난 한 줄의 실제 호 길이 [mm]. dus7_pass_r/l 이 채운다" favorite="false"/>
   <Variable name="arc_mode" value="1" remarks="[v5 에서는 안 쓴다] v4 movec 의 mode. 0 = 자세 고정" favorite="false"/>
-  <Variable name="p_c_pose" value="[-0.8704, -0.0531, -0.14197, 1.49635, -0.00818, -1.53233]" remarks="중앙 측정 pose — movec 의 경유점 (330~335 로 발행)" favorite="false"/>
-  <Variable name="p_r_pose" value="[-0.87285, 0.00284, -0.14201, 1.49648, -0.00815, -1.52868]" remarks="Y- 끝 측정 pose — movec 의 도착점 (340~345 로 발행)" favorite="false"/>
+  <Variable name="p_c_pose" value="[-0.87667, -0.05706, -0.27224, 1.53814, -0.00983, -1.53274]" remarks="중앙 측정 pose — movec 의 경유점 (330~335 로 발행)" favorite="false"/>
+  <Variable name="p_r_pose" value="[-0.87888, -0.00114, -0.27224, 1.53814, -0.00983, -1.52907]" remarks="Y- 끝 측정 pose — movec 의 도착점 (340~345 로 발행)" favorite="false"/>
   <Variable name="home_tol_j" value="0.02" remarks="홈 위치로 보는 관절 오차 [rad]. 6축 중 가장 큰 차이가 이 값 이하면 홈으로 보고 레지스터 303 에 1 을 쓴다(약 1.1도)" favorite="false"/>
   <Variable name="home_tol_p" value="5" remarks="홈 위치로 보는 TCP 오차 [mm]. 관절이 달라도 TCP 가 Home_pose 에서 이 안쪽이면 홈으로 본다" favorite="false"/>
   <Variable name="veh_wait_cyc" value="15000" remarks="차량 고정(레지스터 309)을 기다리는 최대 제어주기 수. 125Hz 기준 약 120초. 넘으면 299=8 로 알리고 멈춘다" favorite="false"/>
@@ -112,7 +112,7 @@
   <Variable name="a_move_set" value="0.4" remarks="[기준값 · v6] 스캔 외 이동 movel 가속도 [m/s^2]. 상한 0.8" favorite="false"/>
   <Variable name="v_move_j_set" value="0.34907" remarks="[기준값 · v6] 스캔 외 관절 이동(홈 ↔ 스캔 대기 위치 movej) 각속도 [rad/s]. 상한 0.5 — 팔을 멀리 뻗은 자세에서 크게 올리면 TCP 안전 한계(0.25 m/s)를 넘을 수 있다" favorite="false"/>
   <Variable name="a_move_j_set" value="0.69813" remarks="[기준값 · v6] 스캔 외 관절 이동 각가속도 [rad/s^2]. 상한 1.4" favorite="false"/>
-  <Variable name="v_move" value="0.1" remarks="[계산값 · v6] 스캔 외 이동 movel 속도 [m/s]. dus7_init 이 v_move_set 또는 레지스터 306 에서 매번 다시 정한다 — 바꾸려면 v_move_set 이나 RCS 「작업 속도」를 고친다" favorite="false"/>
+  <Variable name="v_move" value="0.2" remarks="[계산값 · v6] 스캔 외 이동 movel 속도 [m/s]. dus7_init 이 v_move_set 또는 레지스터 306 에서 매번 다시 정한다 — 바꾸려면 v_move_set 이나 RCS 「작업 속도」를 고친다" favorite="false"/>
   <Variable name="a_move" value="0.4" remarks="[계산값 · v6] 스캔 외 이동 movel 가속도 [m/s^2] (a_move_set 에서)" favorite="false"/>
   <Variable name="v_move_j" value="0.34907" remarks="[계산값 · v6] 스캔 외 관절 이동 각속도 [rad/s] (v_move_j_set 에서)" favorite="false"/>
   <Variable name="a_move_j" value="0.69813" remarks="[계산값 · v6] 스캔 외 관절 이동 각가속도 [rad/s^2] (a_move_j_set 에서)" favorite="false"/>

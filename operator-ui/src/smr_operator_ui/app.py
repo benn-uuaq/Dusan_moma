@@ -112,7 +112,8 @@ ROBOT_RESTART_DELAY_MS = 1200
 ROBOT_START_TIMEOUT_MS = 20_000
 
 #: 기본 태스크 버전. Cobot 설정의 '태스크 선택'으로 바꾼다(dusan_v7 / v6 / v5 / v4).
-#: v7(2026-12-08)은 그리퍼 부착 위치의 높이를 RCS 가 스캔 시작 높이로 계산해 준다(361 · 362).
+#: v7(2026-12-08)은 그리퍼 부착 위치의 높이를 RCS 가 스캔 시작 높이로 계산해 준다(361 · 362 —
+#: 로봇은 티칭 높이와의 차이를 툴 +Y 로 옮긴다, 2026-12-10).
 DEFAULT_TASK_VERSION = "dusan_v7"
 #: 논센서판 파일 이름이 `<버전>_nosensor.task` 인 판(v7 부터 — 그 전은 `_nosensor_seq`).
 PLAIN_NOSENSOR_TASKS = frozenset({"dusan_v7"})

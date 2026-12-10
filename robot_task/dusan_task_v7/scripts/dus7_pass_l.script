@@ -71,10 +71,17 @@ def sl_servo_arc(end_pose):
     sl_fail(4, "SCAN ARC: NO ARC CENTER (radius 260 / arc 256)")
   end
   p0 = get_actual_tcp_pose()
-  o_t = [arc_ox, arc_oy, 0, 0, 0, 0]
+  # 위 줄은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y)로 올라와 있다(2026-12-10, dus7_up).
+  # 원통 축이 수직에서 기운 만큼 이 줄의 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다 — 원점 줄
+  # 중심(arc_ox, arc_oy)으로 돌리면 위 줄일수록 벽과의 거리가 앞뒤로 어긋난다(1.9° 면 1 m 에 33 mm).
+  # 끝점(end_pose)은 원점 줄의 자세라 방위각은 원점 줄 중심에서 잰다.
+  sl_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+  sl_ox = arc_ox + (sl_ax[0] - p_c_pose[0]) * row_y * 0.001
+  sl_oy = arc_oy + (sl_ax[1] - p_c_pose[1]) * row_y * 0.001
+  o_t = [sl_ox, sl_oy, 0, 0, 0, 0]
   rel = pose_trans(pose_inv(o_t), p0)
-  rx = p0[0] - arc_ox
-  ry = p0[1] - arc_oy
+  rx = p0[0] - sl_ox
+  ry = p0[1] - sl_oy
   r_path = sqrt(rx * rx + ry * ry)
   dphi = sl_wrap(atan2(end_pose[1] - arc_oy, end_pose[0] - arc_ox) - atan2(ry, rx))
   sgn = 1
@@ -180,7 +187,7 @@ def sl_servo_arc(end_pose):
   # 로봇은 플랜지 기준으로 v_scan 으로 돌지만, 기록할 길이(297·287)는 **프로브 중심이
   # 벽 위로 지난 호**다 — 같은 각도를 프로브 중심 반지름으로 곱한다.
   tp = pose_trans(p0, eoat_ofs)
-  r_tip = sqrt((tp[0] - arc_ox) * (tp[0] - arc_ox) + (tp[1] - arc_oy) * (tp[1] - arc_oy))
+  r_tip = sqrt((tp[0] - sl_ox) * (tp[0] - sl_ox) + (tp[1] - sl_oy) * (tp[1] - sl_oy))
   return dphi * sgn * r_tip * 1000.0
 end
 

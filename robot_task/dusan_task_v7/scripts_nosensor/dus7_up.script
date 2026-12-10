@@ -60,8 +60,16 @@ end
 # 296 = 이번 상승 [0.1 mm] — RCS 가 evt/motion +y 의 remain_mm 으로 쓴다.
 up_w1(296, up_rise * 10)
 
+# 오르는 방향은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y, 2026-12-10)다. 예전에는 베이스 Z(수직)로
+# 올라 툴이 수평에서 기운 만큼(12-10 덤프 1.9° → 1 m 에 33 mm) 벽과의 거리가 앞뒤로 바뀌었다 — 센서판은 눌림
+# 보정이 메우지만 논센서판은 못 메운다. 지금 자리에서 up_rise 만큼 축을 따라 옮긴다(자세는 그대로). 이 줄의
+# 호 중심은 dus7_pass_l · r 이 row_y 로 같은 만큼 옮겨 잡는다.
+up_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+up_ax = [up_ax[0] - p_c_pose[0], up_ax[1] - p_c_pose[1], up_ax[2] - p_c_pose[2]]
+up_m = up_rise * 0.001
 tgt_pose = get_actual_tcp_pose()
-tgt_pose[2] = zero_pose[2] + row_y * 0.001
+tgt_pose = [tgt_pose[0] + up_ax[0] * up_m, tgt_pose[1] + up_ax[1] * up_m, tgt_pose[2] + up_ax[2] * up_m,
+            tgt_pose[3], tgt_pose[4], tgt_pose[5]]
 # 줄 바꿈도 ㄹ자 스캔이다 — 스캔 줄(servoj 호)과 같은 속도 비율(307 — ERUT 속도 ·
 # RCS 속도 비율)을 건다(v6, 2026-11-04). 예전에는 컨트롤러 전체 비율만 따랐는데, 이제
 # ERUT 속도는 스캔에만 걸리고 컨트롤러 전체 비율은 바꾸지 않는다.
@@ -84,7 +92,8 @@ if (up_rise > 0.0005):
   if (up_clear_d > 0 and scan_y_base + up_y0 < up_clear_h):
     up_back = pose_trans(get_actual_tcp_pose(), [0, 0, -up_clear_d * 0.001, 0, 0, 0])
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
-    up_back[2] = tgt_pose[2]
+    up_back = [up_back[0] + up_ax[0] * up_m, up_back[1] + up_ax[1] * up_m, up_back[2] + up_ax[2] * up_m,
+               up_back[3], up_back[4], up_back[5]]
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
     movel(tgt_pose, a = a_l, v = v_l / 3.0)
   else:

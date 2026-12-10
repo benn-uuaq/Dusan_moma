@@ -197,8 +197,11 @@ def pub_rel():
     #   286 = 이번 줄의 호 위 거리 [0.1mm]  (0 ~ 11100)
     #   287 = 완료된 줄까지 더한 누적 [mm]
     if (arc_ok == True):
-      adx = scan_pose[0] - arc_ox
-      ady = scan_pose[1] - arc_oy
+      # 위 줄은 툴 +Y(원통 축)로 올라와 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다(2026-12-10,
+      # dus7_pass_l · r 과 같다). 원점 방위각은 원점 줄 중심(arc_ox, arc_oy)에서 잰다.
+      pub_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+      adx = scan_pose[0] - (arc_ox + (pub_ax[0] - p_c_pose[0]) * row_y * 0.001)
+      ady = scan_pose[1] - (arc_oy + (pub_ax[1] - p_c_pose[1]) * row_y * 0.001)
       # 원점 방위각도 프로브 중심 기준으로 잰다(오프셋 0 이면 arc_phi0 와 같다).
       zero_scan = pose_trans(zero_pose, eoat_ofs)
       aph = atan2(ady, adx) - atan2(zero_scan[1] - arc_oy, zero_scan[0] - arc_ox)
@@ -261,7 +264,8 @@ end
 #   362 361 을 쓰라는 표시 — 1 일 때만 361 을 쓴다. 아니면 티칭한 Z 그대로.
 #       RCS 가 바닥 기준 스캔 시작 높이에서 계산한다:
 #         Z = 스캔 시작 높이(첫 줄 탐촉자 중심, 바닥에서) − 로봇 베이스 높이(리프트 0) − 리프트 높이
-#       툴 Z 가 수평이라 탐촉자 중심(eoat_ofs 는 툴 Z 축 위)과 플랜지의 높이가 같다.
+#       이 높이는 **툴 +Y**(벽을 따라 위)로 잰 값으로 쓴다 — 티칭한 높이와의 차이만큼 툴 +Y 로 옮긴다
+#       (2026-12-10). 탐촉자 중심(eoat_ofs 는 툴 Z 축 위)과 플랜지는 툴 Y 높이가 같다.
 #       (v6 의 358 「팔 올림」은 없앴다 — 티칭 Z 에 더하던 차이값이었다.)
 # 0.1mm 를 쓰는 자리는 소수가 나오는 값들이다 — 반지름 834.6, 프로브
 # 167.5 처럼. 정수 mm 로 반올림하면 호 모양과 줄 간격이 눈에 띄게 틀어진다.
@@ -573,22 +577,26 @@ di_limit = 2
 write_port_register(347, floor(eoat_ofs[0] * 10000 + 0.5))
 write_port_register(348, floor(eoat_ofs[1] * 10000 + 0.5))
 write_port_register(349, floor(eoat_ofs[2] * 10000 + 0.5))
-# ---- 접근 시작 자세 = 툴 플랜지 TCP 로 티칭한 값 + RCS 높이 (v7, 2026-12-08) -------------
-# gripper_target_pose 는 v7 부터 **접근 시작 자세**다 — 벽에서 조금(50~100 mm) 떨어져 벽을 마주 본
+# ---- 접근 시작 자세 = 툴 플랜지 TCP 로 티칭한 값 + RCS 높이 (v7, 2026-12-08 · 12-10) --------
+# 센서판의 gripper_target_pose 는 **접근 시작 자세**다 — 벽에서 조금(50~100 mm) 떨어져 벽을 마주 본
 # 자세를 툴 플랜지 TCP [0, 0, 0, 0, 0, 0] 로 티칭한다(장착 홀더와 무관). 여기서
-#   * X · Y · 회전은 티칭값 그대로,
-#   * Z 는 RCS 가 준 접근 시작 높이(361 · 362)로 바꾼다 — 바닥 기준 스캔 시작 높이에서 계산한 값.
-# 진짜 그리퍼 부착 위치는 dus7_probe_c 가 이 자세에서 툴 +Z 로 전진하다 센서가 잡은 자리(p_c_pose)다
-# (논센서판은 probe_dist 만큼 전진한 자리). 좌우 끝(dus7_probe_l · r)은 그 실제 접점과 모재 반지름으로
-# 계산한다. 그래서 티칭값은 벽에 딱 붙일 필요가 없고 seek_limit 안에 벽이 있으면 된다.
-# 새 리스트로 만든다 — `a = b` 는 같은 리스트라 아래에서 [2] 를 고치면 펜던트 변수 gripper_target_pose
-# 자체가 바뀐다(2026-11-24 현장 — 구역마다 높이가 쌓였다).
+#   * 벽까지 깊이(툴 Z) · 좌우(툴 X) · 회전은 티칭값 그대로,
+#   * 높이만 RCS 가 준 접근 시작 높이(361 · 362)로 **툴 +Y** 를 따라 옮긴다.
+# 진짜 그리퍼 부착 위치는 dus7_probe_c 가 이 자세에서 툴 +Z 로 전진하다 센서가 잡은 자리(p_c_pose)다.
+# 좌우 끝(dus7_probe_l · r)은 그 실제 접점과 모재 반지름으로 계산한다. 그래서 티칭값은 벽에 딱 붙일
+# 필요가 없고 seek_limit 안에 벽이 있으면 된다.
+# 높이는 **툴 +Y**(벽을 따라 위 — 원통 축)로 옮긴다(2026-12-10). 예전에는 베이스 Z 를 361 값으로 바꿔
+# 수직으로 옮겼는데, 티칭 자세의 툴이 수평에서 기운 만큼(12-10 덤프 1.9° → 높이 1 m 에 33 mm, 12-08 덤프
+# 4.3° → 75 mm) 벽과의 거리(툴 Z)가 앞뒤로 바뀌었다. 툴 +Y 로 옮기면 툴 Z 깊이는 티칭값 그대로다.
+# 옮기는 양 = 361(플랜지 높이, 로봇 베이스 기준) − 티칭한 높이. 줄 바꿈(dus7_up) · 마킹 높이도 같은 축이다.
+# pose_trans 는 새 리스트를 돌려준다 — 펜던트 변수 gripper_target_pose 는 고치지 않는다(`a = b` 로 받아
+# [2] 를 고치면 펜던트 변수 자체가 바뀐다 — 2026-11-24 현장에서 구역마다 높이가 쌓였다).
 gripper_touch_flange = [gripper_target_pose[0], gripper_target_pose[1], gripper_target_pose[2],
                         gripper_target_pose[3], gripper_target_pose[4], gripper_target_pose[5]]
 if (start_z_set):
-  gripper_touch_flange[2] = start_z
+  gripper_touch_flange = pose_trans(gripper_target_pose, [0, start_z - gripper_target_pose[2], 0, 0, 0, 0])
 end
-# 접근 시작 자세가 곧 start_pose 다 — v6 처럼 probe_dist 만큼 더 물러나지 않는다(티칭값이 이미 떨어진 자리).
+# 접근 시작 자세가 곧 start_pose 다 — 센서판은 probe_dist 만큼 더 물러나지 않는다(티칭값이 이미 떨어진 자리).
 start_pose = [gripper_touch_flange[0], gripper_touch_flange[1], gripper_touch_flange[2],
               gripper_touch_flange[3], gripper_touch_flange[4], gripper_touch_flange[5]]
 
@@ -1956,10 +1964,17 @@ def sr_servo_arc(end_pose):
     sr_fail(4, "SCAN ARC: NO ARC CENTER (radius 260 / arc 256)")
   end
   p0 = get_actual_tcp_pose()
-  o_t = [arc_ox, arc_oy, 0, 0, 0, 0]
+  # 위 줄은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y)로 올라와 있다(2026-12-10, dus7_up).
+  # 원통 축이 수직에서 기운 만큼 이 줄의 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다 — 원점 줄
+  # 중심(arc_ox, arc_oy)으로 돌리면 위 줄일수록 벽과의 거리가 앞뒤로 어긋난다(1.9° 면 1 m 에 33 mm).
+  # 끝점(end_pose)은 원점 줄의 자세라 방위각은 원점 줄 중심에서 잰다.
+  sr_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+  sr_ox = arc_ox + (sr_ax[0] - p_c_pose[0]) * row_y * 0.001
+  sr_oy = arc_oy + (sr_ax[1] - p_c_pose[1]) * row_y * 0.001
+  o_t = [sr_ox, sr_oy, 0, 0, 0, 0]
   rel = pose_trans(pose_inv(o_t), p0)
-  rx = p0[0] - arc_ox
-  ry = p0[1] - arc_oy
+  rx = p0[0] - sr_ox
+  ry = p0[1] - sr_oy
   r_path = sqrt(rx * rx + ry * ry)
   dphi = sr_wrap(atan2(end_pose[1] - arc_oy, end_pose[0] - arc_ox) - atan2(ry, rx))
   sgn = 1
@@ -2065,7 +2080,7 @@ def sr_servo_arc(end_pose):
   # 로봇은 플랜지 기준으로 v_scan 으로 돌지만, 기록할 길이(297·287)는 **프로브 중심이
   # 벽 위로 지난 호**다 — 같은 각도를 프로브 중심 반지름으로 곱한다.
   tp = pose_trans(p0, eoat_ofs)
-  r_tip = sqrt((tp[0] - arc_ox) * (tp[0] - arc_ox) + (tp[1] - arc_oy) * (tp[1] - arc_oy))
+  r_tip = sqrt((tp[0] - sr_ox) * (tp[0] - sr_ox) + (tp[1] - sr_oy) * (tp[1] - sr_oy))
   return dphi * sgn * r_tip * 1000.0
 end
 
@@ -2228,10 +2243,17 @@ def sl_servo_arc(end_pose):
     sl_fail(4, "SCAN ARC: NO ARC CENTER (radius 260 / arc 256)")
   end
   p0 = get_actual_tcp_pose()
-  o_t = [arc_ox, arc_oy, 0, 0, 0, 0]
+  # 위 줄은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y)로 올라와 있다(2026-12-10, dus7_up).
+  # 원통 축이 수직에서 기운 만큼 이 줄의 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다 — 원점 줄
+  # 중심(arc_ox, arc_oy)으로 돌리면 위 줄일수록 벽과의 거리가 앞뒤로 어긋난다(1.9° 면 1 m 에 33 mm).
+  # 끝점(end_pose)은 원점 줄의 자세라 방위각은 원점 줄 중심에서 잰다.
+  sl_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+  sl_ox = arc_ox + (sl_ax[0] - p_c_pose[0]) * row_y * 0.001
+  sl_oy = arc_oy + (sl_ax[1] - p_c_pose[1]) * row_y * 0.001
+  o_t = [sl_ox, sl_oy, 0, 0, 0, 0]
   rel = pose_trans(pose_inv(o_t), p0)
-  rx = p0[0] - arc_ox
-  ry = p0[1] - arc_oy
+  rx = p0[0] - sl_ox
+  ry = p0[1] - sl_oy
   r_path = sqrt(rx * rx + ry * ry)
   dphi = sl_wrap(atan2(end_pose[1] - arc_oy, end_pose[0] - arc_ox) - atan2(ry, rx))
   sgn = 1
@@ -2337,7 +2359,7 @@ def sl_servo_arc(end_pose):
   # 로봇은 플랜지 기준으로 v_scan 으로 돌지만, 기록할 길이(297·287)는 **프로브 중심이
   # 벽 위로 지난 호**다 — 같은 각도를 프로브 중심 반지름으로 곱한다.
   tp = pose_trans(p0, eoat_ofs)
-  r_tip = sqrt((tp[0] - arc_ox) * (tp[0] - arc_ox) + (tp[1] - arc_oy) * (tp[1] - arc_oy))
+  r_tip = sqrt((tp[0] - sl_ox) * (tp[0] - sl_ox) + (tp[1] - sl_oy) * (tp[1] - sl_oy))
   return dphi * sgn * r_tip * 1000.0
 end
 
@@ -2456,8 +2478,16 @@ end
 # 296 = 이번 상승 [0.1 mm] — RCS 가 evt/motion +y 의 remain_mm 으로 쓴다.
 up_w1(296, up_rise * 10)
 
+# 오르는 방향은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y, 2026-12-10)다. 예전에는 베이스 Z(수직)로
+# 올라 툴이 수평에서 기운 만큼(12-10 덤프 1.9° → 1 m 에 33 mm) 벽과의 거리가 앞뒤로 바뀌었다 — 센서판은 눌림
+# 보정이 메우지만 논센서판은 못 메운다. 지금 자리에서 up_rise 만큼 축을 따라 옮긴다(자세는 그대로). 이 줄의
+# 호 중심은 dus7_pass_l · r 이 row_y 로 같은 만큼 옮겨 잡는다.
+up_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+up_ax = [up_ax[0] - p_c_pose[0], up_ax[1] - p_c_pose[1], up_ax[2] - p_c_pose[2]]
+up_m = up_rise * 0.001
 tgt_pose = get_actual_tcp_pose()
-tgt_pose[2] = zero_pose[2] + row_y * 0.001
+tgt_pose = [tgt_pose[0] + up_ax[0] * up_m, tgt_pose[1] + up_ax[1] * up_m, tgt_pose[2] + up_ax[2] * up_m,
+            tgt_pose[3], tgt_pose[4], tgt_pose[5]]
 # 줄 바꿈도 ㄹ자 스캔이다 — 스캔 줄(servoj 호)과 같은 속도 비율(307 — ERUT 속도 ·
 # RCS 속도 비율)을 건다(v6, 2026-11-04). 예전에는 컨트롤러 전체 비율만 따랐는데, 이제
 # ERUT 속도는 스캔에만 걸리고 컨트롤러 전체 비율은 바꾸지 않는다.
@@ -2480,7 +2510,8 @@ if (up_rise &gt; 0.0005):
   if (up_clear_d &gt; 0 and scan_y_base + up_y0 &lt; up_clear_h):
     up_back = pose_trans(get_actual_tcp_pose(), [0, 0, -up_clear_d * 0.001, 0, 0, 0])
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
-    up_back[2] = tgt_pose[2]
+    up_back = [up_back[0] + up_ax[0] * up_m, up_back[1] + up_ax[1] * up_m, up_back[2] + up_ax[2] * up_m,
+               up_back[3], up_back[4], up_back[5]]
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
     movel(tgt_pose, a = a_l, v = v_l / 3.0)
   else:
