@@ -1834,9 +1834,8 @@ class ConnectionSettingsScreen(FormScreen):
         self._section_forms["차량"].addRow(QLabel(""), self.plc_reconnect_btn)
         self.plc_message = QLabel(""); self.plc_message.setObjectName("Muted"); self.plc_message.setWordWrap(True)
         self._section_forms["차량"].addRow(QLabel(""), self.plc_message)
-        # RCS 가 PLC 에 직접 써 두는 거리 유지(DM110) — PLC 에서 다시 읽은 값(2026-12-10). 주행 속도(DM106)는
-        # 주행 명령 밖에서 0 이어야 해 쓰지 않는다.
-        # AGV 조작 패널의 「PC > PLC 송신」은 그 노드가 쓴 값만 보여 이 값은 거기 「—」로 남는다.
+        # RCS 가 PLC 에 직접 써 두는 거리 유지(DM110) · 주행 속도(DM106) — PLC 에서 다시 읽은 값(2026-12-10).
+        # AGV 조작 패널의 「PC > PLC 송신」은 그 노드가 쓴 값만 보여 이 값과 다를 수 있다(DM110 은 「—」).
         self.plc_preset_label = QLabel("아직 안 씀"); self.plc_preset_label.setObjectName("Muted")
         self.plc_preset_label.setWordWrap(True)
         self._section_forms["차량"].addRow("PLC 미리 쓴 값", self.plc_preset_label)
@@ -1922,7 +1921,7 @@ class ConnectionSettingsScreen(FormScreen):
         self.plc_message.setText(text)
 
     def set_plc_preset(self, text: str, kind: str = "Muted") -> None:
-        """「PLC 미리 쓴 값」 — 거리 유지 DM110 을 PLC 에서 읽은 결과."""
+        """「PLC 미리 쓴 값」 — 거리 유지 DM110 · 주행 속도 DM106 을 PLC 에서 읽은 결과."""
         self.plc_preset_label.setText(text)
         if self.plc_preset_label.objectName() != kind:
             self.plc_preset_label.setObjectName(kind)

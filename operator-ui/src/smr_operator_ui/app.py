@@ -5591,7 +5591,7 @@ class OperatorWindow(QMainWindow):
             self.erut_session.refresh_info()
 
     # ---- 차량 PLC 미리 쓰기 (2026-12-10) -------------------------------------------------
-    #: PLC 값을 다시 읽어 보는 간격 [ms] — 다른 데서 DM110 을 바꿨으면 되돌리고 화면의 확인 값을 새로 한다.
+    #: PLC 값을 다시 읽어 보는 간격 [ms] — AGV 노드가 PLC 에 새로 붙거나 멈추면 DM106 을 0 으로 덮는다.
     PLC_PRESET_CHECK_MS = 10_000
 
     def _plc_preset_blocker(self) -> str:
@@ -5609,12 +5609,12 @@ class OperatorWindow(QMainWindow):
         return ""
 
     def _preset_vehicle_plc(self, why: str) -> bool:
-        """거리 유지(DM110)를 PLC 에서 읽어 다르면 쓰고 다시 확인한다(services/plc_preset).
+        """거리 유지(DM110) · 주행 속도(DM106)를 PLC 에서 읽어 다르면 쓰고 다시 확인한다(services/plc_preset).
 
         로봇 레지스터처럼 연결되면 저장값을 쓴다 — 차량이 혼자(AGV 쪽에서) ALIGN 하려면 이 값이 PLC 에 있어야
-        한다. 주행 속도(DM106 TARGET SPEED)는 쓰지 않는다 — 주행 명령 밖(RCS 첫 시작 포함)에서는 0 이어야 한다
-        (0 이 아니면 「그 속도로 굴러라」, 2026-12-10 사용자). 주기적으로 다시 읽어 화면에 PLC 값을 보인다.
-        차량 제어가 실제 차량(「ROS 차량 노드 고정」, 또는 「자동」에서 차량 상태가 올 때)일 때만.
+        한다(주행 속도 100 이 맞다 — 차량 담당 확인, 2026-12-10). AGV 노드는 PLC 에 새로 붙을 때 · 주행 · ALIGN 을
+        마칠 때 DM106 을 0 으로 쓰므로 주기적으로 다시 본다. 차량 제어가 실제 차량(「ROS 차량 노드 고정」, 또는
+        「자동」에서 차량 상태가 올 때)일 때만.
         """
         why_not = self._plc_preset_blocker()
         if why_not:
@@ -5624,10 +5624,10 @@ class OperatorWindow(QMainWindow):
         host, port = self.screens["connection"].plc_endpoint()
         vehicle = self.screens["vehicle"]
         self._plc_preset_why = why
-        return self._plc_preset.send(host, port, vehicle.standoff_mm())
+        return self._plc_preset.send(host, port, vehicle.standoff_mm(), vehicle.speed_mm_s())
 
     def _preset_after_drive(self, _status=None) -> None:
-        """작업 · 차량 동작이 끝나면 다시 본다(주행 작업이 DM110 을 그 작업 값으로 썼다)."""
+        """작업 · 차량 동작이 끝나면 다시 본다(AGV 노드가 정지하며 DM106 을 0 으로 썼다)."""
         busy = self._agv_busy()
         was, self._plc_preset_was_busy = self._plc_preset_was_busy, busy
         if was and not busy:
@@ -5900,8 +5900,7 @@ class OperatorWindow(QMainWindow):
             motion.problem.connect(self._on_vehicle_problem)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
-        # 거리 유지(DM110)를 PLC 에 미리 쓴다 — 차량이 혼자 ALIGN 할 수 있게(2026-12-10). 주행 속도(DM106)는
-        # 주행 명령 밖에서 0 이어야 해 쓰지 않는다.
+        # 거리 유지(DM110) · 주행 속도(DM106)를 PLC 에 미리 쓴다 — 차량이 혼자 ALIGN 할 수 있게(2026-12-10).
         self._plc_preset_bridge = _PresetBridge(self)
         self._plc_preset_bridge.done.connect(self._on_plc_preset_done)
         self._plc_preset = PlcPreset(done=self._plc_preset_bridge.done.emit)

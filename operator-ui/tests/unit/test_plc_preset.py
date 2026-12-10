@@ -1,7 +1,6 @@
-"""차량 PLC 미리 쓰기 — 거리 유지 DM110 (2026-12-10).
+"""차량 PLC 미리 쓰기 — 거리 유지 DM110 · 주행 속도 DM106 (2026-12-10).
 
-읽고 → 다르면 쓰고 → 다시 읽어 확인한다. TARGET SPEED(DM106)는 쓰지 않는다 — 주행 명령 밖에서는 0 이어야
-한다(0 이 아니면 「그 속도로 굴러라」).
+읽고 → 다르면 쓰고 → 다시 읽어 확인한다. AGV 노드가 PLC 에 새로 붙거나 멈추면 DM106 을 0 으로 덮는다.
 """
 
 import re
@@ -63,41 +62,36 @@ def fake_plc():
     server.close()
 
 
-def _run(port, standoff=850):
+def _run(port, standoff=850, speed=100):
     results = []
     preset = plc_preset.PlcPreset(done=lambda ok, text, wrote: results.append((ok, text, wrote)))
-    preset.send("127.0.0.1", port, standoff, wait=True)
+    preset.send("127.0.0.1", port, standoff, speed, wait=True)
     return preset, results
 
 
-def test_only_the_standoff_is_preset_never_the_target_speed():
-    assert plc_preset.preset_words(850.4) == {110: 850}
+def test_words_are_standoff_mm_and_speed_mm_s():
+    assert plc_preset.preset_words(850.4, 100.4) == {110: 850, 106: 100}
     with pytest.raises(ValueError):
-        plc_preset.preset_words(-1)
+        plc_preset.preset_words(850, 40000)
+    with pytest.raises(ValueError):
+        plc_preset.preset_words(-1, 100)
 
 
 def test_reads_writes_what_differs_and_reads_back(fake_plc):
     port, dm, got, _opts = fake_plc
+    dm[110] = 850                                     # DM110 은 남아 있고 DM106 만 AGV 노드가 0 으로 썼다
     preset, results = _run(port)
-    assert got == ["RD DM110.U", "WR DM110 850", "RD DM110.U"]
-    assert results == [(True, "거리 유지 850 mm(DM110)", True)]
-    assert preset.last == {110: 850}
-    assert not any(line.startswith(("WR DM103", "WR DM106")) for line in got), \
-        "COMMAND · TARGET SPEED 는 건드리지 않는다 — 주행 명령 밖에서 속도는 0 이어야 한다"
-
-
-def test_target_speed_in_the_plc_is_left_alone(fake_plc):
-    port, dm, got, _opts = fake_plc
-    dm.update({106: 0, 110: 0})
-    _run(port)
-    assert dm[106] == 0 and dm[110] == 850 and not any("DM106" in line for line in got)
+    assert got == ["RD DM110.U", "RD DM106.U", "WR DM106 100", "RD DM110.U", "RD DM106.U"]
+    assert results == [(True, "거리 유지 850 mm(DM110) · 주행 속도 100 mm/s(DM106)", True)]
+    assert preset.last == {110: 850, 106: 100}
+    assert not any(line.startswith("WR DM103") for line in got), "DM103(COMMAND) 은 건드리지 않는다"
 
 
 def test_values_already_in_the_plc_are_not_written_again(fake_plc):
     port, dm, got, _opts = fake_plc
-    dm.update({110: 850})
+    dm.update({110: 850, 106: 100})
     _preset, results = _run(port)
-    assert got == ["RD DM110.U"]
+    assert got == ["RD DM110.U", "RD DM106.U"]
     assert results[0][0] and results[0][2] is False
 
 
