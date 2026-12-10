@@ -1,4 +1,8 @@
-"""v7 스캔 시작 높이 — RCS 가 리프트와 그리퍼 부착 높이(플랜지 Z, 361 · 362)를 정한다(2026-12-08)."""
+"""v7 스캔 시작 높이 — RCS 가 리프트와 그리퍼 부착 높이(플랜지 Z, 361 · 362)를 정한다(2026-12-08).
+
+2026-12-10 — 시작 높이는 첫 줄 **최하단 탐촉자** 높이다. 플랜지(홀더 중심)는 그보다 「홀더 최하단 탐촉자」
+(5축 233 · 8축 275, 노그리퍼 0)만큼 위로 간다. 아래 값은 5축(233) 기준.
+"""
 
 import pytest
 
@@ -28,20 +32,20 @@ def window(qtbot):
 def test_low_zone_keeps_the_lift_and_sends_the_flange_z(window) -> None:
     window.lift.reset(0.0)
     window._move_lift_for_cell_v7(0.0, 500.0)
-    assert ("start_z", 400) in window.sent, "40 mm = 1000 − 960 − 0 → 0.1 mm 단위"
-    assert ("scan_y_base", 1000) in window.sent, "359 는 바닥 기준"
+    assert ("start_z", 2730) in window.sent, "273 mm = 1000 + 233 − 960 − 0 → 0.1 mm 단위"
+    assert ("scan_y_base", 1000) in window.sent, "359 는 바닥 기준 — 구역 아래 끝(최하단 탐촉자)"
     assert "scan_z_offset" not in [name for name, _ in window.sent], "v7 은 358 을 쓰지 않는다"
     assert window.lift.target == 0.0
 
 
 def test_high_zone_raises_the_lift_then_rechecks_at_the_real_height(window) -> None:
     window.lift.reset(0.0)
-    window._move_lift_for_cell_v7(1000.0, 500.0)               # 첫 줄 2000 mm, 위 끝 2500
-    # 리프트 = 2500 − 960 − 960 + 여유 10 = 590, Z = 2000 − 960 − 590 = 450(위 끝 Z 950 ≤ 960)
-    assert window.lift.target == 590.0
+    window._move_lift_for_cell_v7(1000.0, 500.0)               # 첫 줄 탐촉자 2000, 홀더 중심 2233
+    # 리프트 = 2233 + 500 − 960 − 960 + 여유 10 = 823, Z = 2233 − 960 − 823 = 450(위 끝 Z 950 ≤ 960)
+    assert window.lift.target == 823.0
     assert ("start_z", 4500) in window.sent
     window.sent.clear()
-    window.lift.reset(585.0)                                    # 리프트가 5 mm 덜 올라가 섰다
+    window.lift.reset(818.0)                                    # 리프트가 5 mm 덜 올라가 섰다
     assert window._confirm_start_z()
     assert ("start_z", 4550) in window.sent
 
@@ -49,23 +53,26 @@ def test_high_zone_raises_the_lift_then_rechecks_at_the_real_height(window) -> N
 def test_same_start_height_gives_the_same_lift_whatever_the_lift_is_now(window) -> None:
     """하강 한계가 없다(2026-12-09) — 지금 리프트 높이와 상관없이 시작 높이만으로 리프트 · Z 를 정한다."""
     window.lift.reset(1500.0)
-    window._move_lift_for_cell_v7(0.0, 500.0)                  # 첫 줄 1000 — 리프트 0 · Z 40
+    window._move_lift_for_cell_v7(0.0, 500.0)                  # 첫 줄 1000 — 리프트 0 · Z 273
     assert window.lift.target == 0.0
-    assert ("start_z", 400) in window.sent
+    assert ("start_z", 2730) in window.sent
 
 
-def test_holder_below_the_floor_is_refused(window) -> None:
+@pytest.mark.parametrize("eoat, z", [(5, -7270), (8, -6850), (0, -9600)])
+def test_start_height_zero_puts_the_lowest_probe_of_each_holder_on_the_floor(window, eoat, z) -> None:
+    """시작 높이 0 — 최하단 탐촉자가 바닥 0 에서 시작한다. 플랜지는 홀더마다 233 · 275 · 0 위."""
     problems: list[str] = []
     window._on_vehicle_problem = problems.append
-    window.screens["scan_setup"].set_start_height(200)
+    window._work_area_extra["eoat_type"] = float(eoat)
+    window.screens["scan_setup"].set_start_height(0)
     window._move_lift_for_cell_v7(0.0, 500.0)
-    assert problems and "바닥보다 33 mm" in problems[0]
-    assert not [name for name, _ in window.sent if name == "start_z"]
+    assert not problems
+    assert ("start_z", z) in window.sent
 
 
 def test_erut_zone_blocker_uses_the_floor_limits(window) -> None:
-    assert window._zone_reach_blocker(3000, 600) == ""         # 4000 ~ 4600 ≤ 5420
-    reason = window._zone_reach_blocker(4000, 600)              # 5000 ~ 5600
+    assert window._zone_reach_blocker(3000, 600) == ""         # 홀더 중심 4233 ~ 4833 ≤ 5420
+    reason = window._zone_reach_blocker(3600, 600)              # 탐촉자 4600 ~ 5200, 홀더 중심 ~ 5433
     assert "5,420" in reason and "960" in reason
 
 
@@ -86,8 +93,9 @@ def test_main_screen_start_height_is_saved_with_the_scan_setup(window) -> None:
     assert ("scan_setup", setup.values()) in saved
     assert window.main_screen.scan_start_mm() == 1450
     preview = window.main_screen.start_height_preview(1450.0, 500.0)
-    # 위 끝 1950 − 960 − 960 = 30 → 리프트 30 + 여유 10 = 40, Z = 1450 − 960 − 40 = 450.
-    assert "리프트 40 mm · 플랜지 Z 450" in preview and "5축 홀더 맨 아래 1,217" in preview
+    # 홀더 중심 1683, 위 끝 2183 − 1920 = 263 → 리프트 273, Z = 1683 − 960 − 273 = 450.
+    assert "최하단 탐촉자 1,450 mm → 5축 홀더 중심(플랜지) 1,683 mm (+ 233)" in preview
+    assert "리프트 273 mm · 플랜지 Z 450" in preview
     assert "하강" not in preview
 
 

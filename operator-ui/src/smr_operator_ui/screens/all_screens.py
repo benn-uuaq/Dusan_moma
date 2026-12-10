@@ -1357,10 +1357,10 @@ class ScanSetupScreen(FormScreen):
     DEFAULTS = {START_FIELD: 1000, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM),
                 DROP5_FIELD: int(DEFAULT_HOLDER_DROP_MM[5]), DROP8_FIELD: int(DEFAULT_HOLDER_DROP_MM[8])}
     DISPLAY_LABELS = {
-        START_FIELD: "스캔 시작 높이 (바닥 → 첫 줄 탐촉자 중심 = ERUT y 0)",
+        START_FIELD: "스캔 시작 높이 (바닥 → 첫 줄 최하단 탐촉자 중심 = ERUT y 0)",
         BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
-        DROP5_FIELD: "5축 홀더 아래 끝 (플랜지 축 → 홀더 맨 아래)",
-        DROP8_FIELD: "8축 홀더 아래 끝 (플랜지 축 → 홀더 맨 아래)",
+        DROP5_FIELD: "5축 홀더 최하단 탐촉자 (플랜지 축 → 최하단 탐촉자 중심, 툴 −Y 쪽 거리 · 양수)",
+        DROP8_FIELD: "8축 홀더 최하단 탐촉자 (플랜지 축 → 최하단 탐촉자 중심, 툴 −Y 쪽 거리 · 양수)",
     }
 
     def __init__(self) -> None:
@@ -1373,9 +1373,10 @@ class ScanSetupScreen(FormScreen):
         self.summary_label.setWordWrap(True)
         super().__init__(
             "scan_setup", "스캔 작업 설정",
-            "스캔 시작 높이는 바닥에서 첫 줄 탐촉자 중심까지입니다(ERUT 구역 y 0). 로봇 태스크 v7 은 펜던트에서 "
-            "티칭한 그리퍼 부착 위치의 X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z = 시작 높이 − 로봇 베이스 높이 − "
-            "리프트)만 RCS 가 계산해 줍니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 하강 · 상승 "
+            "스캔 시작 높이는 바닥에서 첫 줄 최하단 탐촉자 중심까지입니다(ERUT 구역 y 0) — 0 이면 최하단 탐촉자가 "
+            "바닥 높이 0 에서 시작합니다. 로봇 태스크 v7 은 펜던트에서 티칭한 그리퍼 부착 위치의 X · Y · 회전을 "
+            "그대로 쓰고, 높이(플랜지 Z = 시작 높이 + 홀더 최하단 탐촉자 − 로봇 베이스 높이 − 리프트)만 RCS 가 "
+            "계산해 줍니다. 홀더 최하단 탐촉자는 장착 홀더(5축 · 8축)의 값을 쓰고, 노그리퍼는 0 입니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 하강 · 상승 "
             "한계와 리프트 한계는 차량 설정 값을 씁니다.",
             [
                 ("스캔 시작", None),
@@ -1403,7 +1404,7 @@ class ScanSetupScreen(FormScreen):
         return self._number(self.BASE_FIELD)
 
     def holder_drop_mm(self, eoat_type: int) -> float:
-        """홀더 맨 아래가 플랜지 축보다 아래인 거리 — 노그리퍼(0)는 0."""
+        """플랜지 축(홀더 중심)에서 최하단 탐촉자 중심까지 아래로 — 노그리퍼(0)는 0. (저장 이름은 「… 아래 끝」 그대로)"""
         field = {5: self.DROP5_FIELD, 8: self.DROP8_FIELD}.get(int(eoat_type))
         return self._number(field) if field else 0.0
 

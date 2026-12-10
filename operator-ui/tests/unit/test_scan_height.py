@@ -1,7 +1,8 @@
-"""v7 스캔 시작 높이 계산(services/scan_height, 2026-12-08 · 하강 한계 없앰 2026-12-09).
+"""v7 스캔 시작 높이 계산(services/scan_height, 2026-12-08 · 하강 한계 없앰 12-09 · 최하단 탐촉자 기준 12-10).
 
-Z_f = H − B0 − L, 홀더 맨 아래 = H − D_h ≥ 0, Z_f + 세로 ≤ Z_max, 위 끝 ≤ B0 + L_max + Z_max.
-리프트 = clamp(H + 세로 − B0 − Z_max + 여유 10, 0, L_max) — 시작 높이만으로 정한다.
+H = 첫 줄 최하단 탐촉자 바닥 높이, C = H + D_h(홀더 중심 = 플랜지), Z_f = C − B0 − L, H ≥ 0,
+Z_f + 세로 ≤ Z_max, C + 세로 ≤ B0 + L_max + Z_max.
+리프트 = clamp(C + 세로 − B0 − Z_max + 여유 10, 0, L_max) — 시작 높이만으로 정한다.
 """
 
 import pytest
@@ -13,41 +14,55 @@ from smr_operator_ui.services.scan_height import (
 LIMITS = HeightLimits(base_mm=960, lift_max_mm=3500, z_max_mm=960, holder_drop_mm=93)
 
 
-def test_flange_z_is_floor_height_minus_base_minus_lift():
+def test_flange_z_is_holder_centre_minus_base_minus_lift():
     assert start_z_mm(1000, 0, 960) == 40
     assert start_z_mm(2000, 1340, 960) == -300
+    assert LIMITS.center_mm(1000) == 1093, "홀더 중심 = 최하단 탐촉자 + D_h"
 
 
 def test_limits():
-    assert LIMITS.lowest_mm == 93, "홀더 맨 아래가 바닥에 닿는 높이"
+    assert LIMITS.lowest_mm == 0, "최하단 탐촉자는 바닥 0 까지 간다"
     assert LIMITS.top_mm == 5420
     assert LIFT_MARGIN_MM == 10
 
 
-def test_no_lift_when_the_zone_top_is_within_the_arm():
+def test_the_lowest_probe_goes_to_the_start_height_not_the_flange():
+    """2026-12-10 — 예전에는 시작 높이에 플랜지(홀더 중심)가 가서 최하단 탐촉자가 D_h 만큼 아래였다."""
     plan = plan_start_height(1000, 500, LIMITS)
-    assert (plan.lift_mm, plan.start_z_mm, plan.holder_bottom_mm, plan.reason) == (0, 40, 907, "")
+    assert (plan.lift_mm, plan.start_z_mm, plan.center_mm, plan.reason) == (0, 133, 1093, "")
+    assert plan.center_mm - LIMITS.holder_drop_mm == 1000, "최하단 탐촉자 = 시작 높이"
+
+
+def test_start_height_zero_puts_the_lowest_probe_on_the_floor():
+    plan = plan_start_height(0, 500, LIMITS)
+    assert plan.ok and plan.center_mm == 93 and plan.start_z_mm == 93 - 960
+
+
+def test_no_holder_means_the_flange_itself():
+    plan = plan_start_height(1000, 500, HeightLimits(960, 3500, 960, 0))
+    assert plan.center_mm == 1000 and plan.start_z_mm == 40
 
 
 def test_lift_is_the_lowest_that_brings_the_zone_top_inside_the_arm():
-    plan = plan_start_height(2000, 500, LIMITS)              # 2500 − 1920 = 580 + 10
-    assert plan.ok and plan.lift_mm == 590 and plan.start_z_mm == 450
+    plan = plan_start_height(2000, 500, LIMITS)              # 2093 + 500 − 1920 = 673 + 10
+    assert plan.ok and plan.lift_mm == 683 and plan.start_z_mm == 450
     assert plan.start_z_mm + 500 <= LIMITS.z_max_mm
 
 
 def test_there_is_no_arm_lower_limit():
-    plan = plan_start_height(200, 500, LIMITS)               # Z = 200 − 960 = −760 — 막지 않는다
-    assert plan.ok and plan.lift_mm == 0 and plan.start_z_mm == -760
+    plan = plan_start_height(200, 500, LIMITS)               # Z = 293 − 960 = −667 — 막지 않는다
+    assert plan.ok and plan.lift_mm == 0 and plan.start_z_mm == -667
 
 
 def test_lift_is_capped_at_its_limit():
-    plan = plan_start_height(5000, 415, LIMITS)              # 3495 + 10 → 3500
-    assert plan.ok and plan.lift_mm == 3500 and plan.start_z_mm == 540
+    plan = plan_start_height(4910, 415, LIMITS)              # 5003 + 415 − 1920 = 3498 + 10 → 3500
+    assert plan.ok and plan.lift_mm == 3500 and plan.start_z_mm == 543
 
 
 @pytest.mark.parametrize("target, span, words", [
-    (50, 500, "바닥보다 43 mm"),                    # 홀더 맨 아래 50 − 93
+    (-50, 500, "바닥보다 50 mm"),
     (5000, 600, "5,420"),
+    (4800, 600, "5,493"),                                    # 탐촉자 위 끝 5400 이어도 홀더 중심 5493 > 5420
 ])
 def test_unreachable_zones_say_why(target, span, words):
     reason = reach_problem(target, span, LIMITS)
@@ -56,7 +71,7 @@ def test_unreachable_zones_say_why(target, span, words):
 
 
 def test_rechecks_at_the_height_the_lift_actually_stopped():
-    plan = check_at_lift(2000, 500, 585, LIMITS)             # 5 mm 덜 올라갔다 — 여유 안
+    plan = check_at_lift(2000, 500, 678, LIMITS)             # 5 mm 덜 올라갔다 — 여유 안
     assert plan.ok and plan.start_z_mm == 455
-    assert "너무 낮" in check_at_lift(2000, 500, 570, LIMITS).reason      # 위 끝 Z 970 > 960
+    assert "너무 낮" in check_at_lift(2000, 500, 663, LIMITS).reason      # 위 끝 Z 970 > 960
     assert check_at_lift(2000, 500, 1400, LIMITS).ok, "더 올라간 것은 막지 않는다(하강 한계 없음)"

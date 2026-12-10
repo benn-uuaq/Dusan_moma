@@ -50,7 +50,7 @@ class MainScreen(QWidget):
     # 너비 · 높이 · 스캐너 높이 · 겹침 · 왼쪽 끝 상승 · 오른쪽 끝 상승 [mm].
     # 상승 두 값이 모두 0 이면 「자동」(스캐너 높이로 고르게 나눔)이다(2026-11-12).
     work_area_changed = pyqtSignal(float, float, float, float, float, float)
-    # 스캔 시작 높이 [mm] — 바닥에서 첫 줄 탐촉자 중심까지(= ERUT 구역 y 0, 2026-12-08). 작업 영역
+    # 스캔 시작 높이 [mm] — 바닥에서 첫 줄 최하단 탐촉자 중심까지(= ERUT 구역 y 0, 2026-12-08 · 12-10). 작업 영역
     # 대화상자에서 바꿨을 때만 나간다.
     scan_start_changed = pyqtSignal(float)
     # 세로 속도 바에서 로봇 동작 속도 비율(2~100 %)을 바꿨다.
@@ -324,7 +324,7 @@ class MainScreen(QWidget):
         pitch_left, pitch_right = getattr(self, "_side_pitch", None) or (0.0, 0.0)
         start_before = self.scan_start_mm()
         # 스캔 시작 높이(2026-12-08) — 가장 먼저 묻는다. 0 도 받는다(바닥).
-        start_input = mm_field(start_before, "스캔 시작 높이 입력 (바닥 → 첫 줄 탐촉자 중심)", minimum=0)
+        start_input = mm_field(start_before, "스캔 시작 높이 입력 (바닥 → 첫 줄 최하단 탐촉자 중심)", minimum=0)
         start_note = QLabel("")
         start_note.setObjectName("Muted")
         start_note.setWordWrap(True)
@@ -354,7 +354,7 @@ class MainScreen(QWidget):
         layout.addLayout(form)
 
         def show_start_note() -> None:
-            # 리프트 · 플랜지 Z · 홀더 맨 아래를 바로 보인다 — 계산은 app 이 준다(start_height_preview).
+            # 리프트 · 플랜지 Z · 홀더 중심을 바로 보인다 — 계산은 app 이 준다(start_height_preview).
             start_note.setText(self.start_height_preview(
                 float(start_input.value()), float(height_input.value())))
 

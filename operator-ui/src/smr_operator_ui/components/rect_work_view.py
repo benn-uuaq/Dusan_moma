@@ -203,7 +203,7 @@ class RectWorkView(QWidget):
         self._pos_along_arc = False
         self._has_position = False
         self._cell_label = ""
-        # 스캔 시작 높이(바닥 → 첫 줄 탐촉자 중심) [mm] — 제목 줄에 보인다(2026-12-08). None 이면 안 보인다.
+        # 스캔 시작 높이(바닥 → 첫 줄 최하단 탐촉자 중심) [mm] — 제목 줄에 보인다(2026-12-08). None 이면 안 보인다.
         self._start_height_mm: float | None = None
         # 최소 폭은 실제로 쓸 수 있는 공간에 맞춘다.
         # 메인 화면 기준은 1024x768 이다(2026-10-16). 우측 레일(272)·속도 바(90)·
