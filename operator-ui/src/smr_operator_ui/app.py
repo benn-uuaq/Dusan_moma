@@ -1707,7 +1707,7 @@ class OperatorWindow(QMainWindow):
                                       *(side if side else (-1.0, -1.0)))
         # 지름 · 홀더가 바뀌면 100 % 스캔 속도(홀더 중심 기준)도 바뀐다 — ERUT 자기소개 · 화면 mm/s.
         self._scan_speed_max_changed()
-        # 홀더 · 구역 세로가 바뀌면 시작 높이 계산(홀더 최하단 탐촉자 · 팔 범위)도 바뀐다.
+        # 홀더 · 구역 세로가 바뀌면 시작 높이 계산(EOAT 중심거리 · 팔 범위)도 바뀐다.
         self._refresh_scan_setup()
 
     #: 지금 작업 계획의 좌 · 우 끝 상승 [mm] — ERUT 에서 받았거나 화면에서 넣은 값. None = 자동.
@@ -5777,9 +5777,9 @@ class OperatorWindow(QMainWindow):
                             z_max_mm=vehicle.reach_mm(), holder_drop_mm=setup.holder_drop_mm(eoat))
 
     def _zone_floor_mm(self, bottom_mm: float) -> float:
-        """구역 첫 줄 최하단 탐촉자 중심의 바닥 높이 = 스캔 시작 높이(ERUT y 0) + 구역 아래 끝 y.
+        """구역 첫 줄 EOAT 중심의 바닥 높이 = 스캔 시작 높이(받침대 높이 = ERUT y 0) + 구역 아래 끝 y.
 
-        홀더 중심(플랜지)은 그보다 홀더 최하단 탐촉자(5축 · 8축)만큼 위다 — services/scan_height(2026-12-10).
+        플랜지 축은 그보다 EOAT 중심거리만큼 위다 — services/scan_height(2026-12-10).
         """
         return self.screens["scan_setup"].start_height_mm() + max(float(bottom_mm), 0.0)
 
@@ -5819,7 +5819,7 @@ class OperatorWindow(QMainWindow):
         setup.set_summary(self._start_height_preview(start, self._cell_span_mm()))
 
     def _start_height_preview(self, start_mm: float, span_mm: float) -> str:
-        """시작 높이 · 구역 세로로 정해지는 리프트 · 플랜지 Z · 홀더 중심을 한 문단으로(화면 표시용)."""
+        """시작 높이(받침대) · 구역 세로로 정해지는 리프트 · 플랜지 Z 를 한 문단으로(화면 표시용)."""
         if not self._uses_start_z():
             version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
             return (f"로봇 태스크 {version} 은(는) 시작 높이를 쓰지 않습니다 — "
@@ -5828,11 +5828,11 @@ class OperatorWindow(QMainWindow):
         plan = plan_start_height(start_mm, span_mm, limits)
         eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
         holder = {5: "5축 홀더", 8: "8축 홀더"}.get(eoat, "노그리퍼")
-        text = (f"첫 구역: 최하단 탐촉자 {start_mm:,.0f} mm → {holder} 중심(플랜지) {plan.center_mm:,.0f} mm "
-                f"(+ {limits.holder_drop_mm:,.0f}) · 리프트 {plan.lift_mm:,.0f} mm · 플랜지 Z "
+        text = (f"첫 구역: {holder} EOAT 중심 {start_mm:,.0f} mm (받침대 높이) → 플랜지 {plan.center_mm:,.0f} mm "
+                f"(+ EOAT 중심거리 {limits.holder_drop_mm:,.0f}) · 리프트 {plan.lift_mm:,.0f} mm · 플랜지 Z "
                 f"{plan.start_z_mm:,.0f} mm (= {plan.center_mm:,.0f} − 베이스 {limits.base_mm:,.0f} − 리프트)\n"
                 f"리프트는 구역 위 끝이 팔 상승 한계 {limits.z_max_mm:,.0f} mm 에 들어오는 가장 낮은 높이"
-                f"(0 ~ {limits.lift_max_mm:,.0f}) · 홀더 중심이 갈 수 있는 가장 높은 곳 {limits.top_mm:,.0f} mm")
+                f"(0 ~ {limits.lift_max_mm:,.0f}) · 플랜지가 갈 수 있는 가장 높은 곳 {limits.top_mm:,.0f} mm")
         if plan.reason:
             text += f"\n⚠ {plan.reason}"
         return text

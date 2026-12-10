@@ -168,7 +168,8 @@ def test_jog_page_is_replaced_by_scan_setup(qtbot) -> None:
     assert "cobot_jog" not in window.screens and not hasattr(window, "cobot_jog_screen")
     setup = window.screens["scan_setup"]
     assert setup.base_height_mm() == 960
-    assert setup.holder_drop_mm(5) == 233 and setup.holder_drop_mm(8) == 275 and setup.holder_drop_mm(0) == 0
+    assert setup.holder_drop_mm(5) == 140 and setup.holder_drop_mm(8) == 140 and setup.holder_drop_mm(0) == 0, \
+        "EOAT 중심거리 한 칸 — 5축 · 8축 같은 값, 노그리퍼 0"
     texts = [b.text() for b in window.screens["settings"].findChildren(QPushButton)]
     assert not any("조그" in t for t in texts)
     assert any("스캔 작업 설정" in t for t in texts), texts

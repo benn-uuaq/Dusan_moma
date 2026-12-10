@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from smr_operator_ui.components import MetricRow
 from smr_operator_ui.folder_picker import FolderPathEdit
-from smr_operator_ui.services.scan_height import DEFAULT_BASE_HEIGHT_MM, DEFAULT_HOLDER_DROP_MM
+from smr_operator_ui.services.scan_height import DEFAULT_BASE_HEIGHT_MM, DEFAULT_EOAT_CENTER_MM
 from smr_operator_ui.keypad import (
     TouchComboBox, TouchDoubleSpinBox, TouchLineEdit, TouchSpinBox,
 )
@@ -1364,7 +1364,7 @@ class VehicleSettingsScreen(FormScreen):
 
 
 class ScanSetupScreen(FormScreen):
-    """스캔 작업 설정(2026-12-08, v7) — 스캔 시작 높이와 높이 계산에 쓰는 로봇 · 홀더 치수.
+    """스캔 작업 설정(2026-12-08, v7) — 스캔 시작 높이(받침대 높이)와 높이 계산에 쓰는 로봇 · EOAT 치수.
 
     예전 「Cobot 조그 / 위치 저장」 화면 자리다. v7 로봇 태스크는 펜던트에서 티칭한 그리퍼 부착 위치의
     X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z)만 RCS 가 여기 값으로 계산해 준다(services/scan_height).
@@ -1373,15 +1373,13 @@ class ScanSetupScreen(FormScreen):
 
     START_FIELD = "스캔 시작 높이"
     BASE_FIELD = "로봇 베이스 높이"
-    DROP5_FIELD = "5축 홀더 아래 끝"
-    DROP8_FIELD = "8축 홀더 아래 끝"
-    DEFAULTS = {START_FIELD: 1000, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM),
-                DROP5_FIELD: int(DEFAULT_HOLDER_DROP_MM[5]), DROP8_FIELD: int(DEFAULT_HOLDER_DROP_MM[8])}
+    #: 5축 · 8축 홀더 같은 값 한 칸(2026-12-10) — 예전 「5축 · 8축 홀더 아래 끝」(최하단 탐촉자) 두 칸을 합쳤다.
+    EOAT_FIELD = "EOAT 중심거리"
+    DEFAULTS = {START_FIELD: 1000, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM)}
     DISPLAY_LABELS = {
-        START_FIELD: "스캔 시작 높이 (바닥 → 첫 줄 최하단 탐촉자 중심 = ERUT y 0)",
+        START_FIELD: "스캔 시작 높이 (받침대 높이 — 바닥 → 검사체 아래 끝 = ERUT y 0)",
         BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
-        DROP5_FIELD: "5축 홀더 최하단 탐촉자 (플랜지 축 → 최하단 탐촉자 중심, 툴 −Y 쪽 거리 · 양수)",
-        DROP8_FIELD: "8축 홀더 최하단 탐촉자 (플랜지 축 → 최하단 탐촉자 중심, 툴 −Y 쪽 거리 · 양수)",
+        EOAT_FIELD: "EOAT 중심거리 (플랜지 축 → EOAT 중심, 툴 −Y 쪽 거리 · 양수)",
     }
 
     def __init__(self) -> None:
@@ -1394,19 +1392,19 @@ class ScanSetupScreen(FormScreen):
         self.summary_label.setWordWrap(True)
         super().__init__(
             "scan_setup", "스캔 작업 설정",
-            "스캔 시작 높이는 바닥에서 첫 줄 최하단 탐촉자 중심까지입니다(ERUT 구역 y 0) — 0 이면 최하단 탐촉자가 "
-            "바닥 높이 0 에서 시작합니다. 로봇 태스크 v7 은 펜던트에서 티칭한 그리퍼 부착 위치의 X · Y · 회전을 "
-            "그대로 쓰고, 높이(플랜지 Z = 시작 높이 + 홀더 최하단 탐촉자 − 로봇 베이스 높이 − 리프트)만 RCS 가 "
-            "계산해 줍니다. 홀더 최하단 탐촉자는 장착 홀더(5축 · 8축)의 값을 쓰고, 노그리퍼는 0 입니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 하강 · 상승 "
-            "한계와 리프트 한계는 차량 설정 값을 씁니다.",
+            "스캔 시작 높이는 검사체(모재)를 올려 둔 받침대의 높이입니다 — 바닥에서 검사체 아래 끝(ERUT 구역 y 0)"
+            "까지. 구역의 y 는 EOAT 중심(ㄹ자 경로)이 지나는 높이이고, 플랜지 축은 그보다 EOAT 중심거리만큼 "
+            "위입니다(5축 · 8축 홀더 같은 값, 노그리퍼는 0). 로봇 태스크 v7 은 펜던트에서 티칭한 그리퍼 부착 위치의 "
+            "X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z = 받침대 높이 + 구역 y + EOAT 중심거리 − 로봇 베이스 높이 − "
+            "리프트)만 RCS 가 계산해 줍니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 상승 한계와 "
+            "리프트 한계는 차량 설정 값을 씁니다.",
             [
                 ("스캔 시작", None),
                 (self.START_FIELD, mm(self.DEFAULTS[self.START_FIELD], 20000)),
                 ("계산", self.summary_label),
-                ("로봇 · 홀더 치수", None),
+                ("로봇 · EOAT 치수", None),
                 (self.BASE_FIELD, mm(self.DEFAULTS[self.BASE_FIELD], 5000)),
-                (self.DROP5_FIELD, mm(self.DEFAULTS[self.DROP5_FIELD], 1000)),
-                (self.DROP8_FIELD, mm(self.DEFAULTS[self.DROP8_FIELD], 1000)),
+                (self.EOAT_FIELD, mm(self.DEFAULTS[self.EOAT_FIELD], 1000)),
             ],
             columns=2,
         )
@@ -1425,9 +1423,8 @@ class ScanSetupScreen(FormScreen):
         return self._number(self.BASE_FIELD)
 
     def holder_drop_mm(self, eoat_type: int) -> float:
-        """플랜지 축(홀더 중심)에서 최하단 탐촉자 중심까지 아래로 — 노그리퍼(0)는 0. (저장 이름은 「… 아래 끝」 그대로)"""
-        field = {5: self.DROP5_FIELD, 8: self.DROP8_FIELD}.get(int(eoat_type))
-        return self._number(field) if field else 0.0
+        """EOAT 중심거리(플랜지 축 → EOAT 중심) — 5축 · 8축 홀더는 같은 값, 노그리퍼(0)는 0."""
+        return self._number(self.EOAT_FIELD) if int(eoat_type) in (5, 8) else 0.0
 
     def set_summary(self, text: str) -> None:
         self.summary_label.setText(text)

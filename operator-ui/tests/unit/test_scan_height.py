@@ -1,6 +1,6 @@
-"""v7 스캔 시작 높이 계산(services/scan_height, 2026-12-08 · 하강 한계 없앰 12-09 · 최하단 탐촉자 기준 12-10).
+"""v7 스캔 시작 높이 계산(services/scan_height, 2026-12-08 · 하강 한계 없앰 12-09 · EOAT 중심 기준 12-10).
 
-H = 첫 줄 최하단 탐촉자 바닥 높이, C = H + D_h(홀더 중심 = 플랜지), Z_f = C − B0 − L, H ≥ 0,
+H = 첫 줄 EOAT 중심 바닥 높이(받침대 높이 + 구역 y), C = H + D_e(EOAT 중심거리 → 플랜지 축), Z_f = C − B0 − L, H ≥ 0,
 Z_f + 세로 ≤ Z_max, C + 세로 ≤ B0 + L_max + Z_max.
 리프트 = clamp(C + 세로 − B0 − Z_max + 여유 10, 0, L_max) — 시작 높이만으로 정한다.
 """
@@ -17,20 +17,20 @@ LIMITS = HeightLimits(base_mm=960, lift_max_mm=3500, z_max_mm=960, holder_drop_m
 def test_flange_z_is_holder_centre_minus_base_minus_lift():
     assert start_z_mm(1000, 0, 960) == 40
     assert start_z_mm(2000, 1340, 960) == -300
-    assert LIMITS.center_mm(1000) == 1093, "홀더 중심 = 최하단 탐촉자 + D_h"
+    assert LIMITS.center_mm(1000) == 1093, "플랜지 축 = EOAT 중심 + D_e"
 
 
 def test_limits():
-    assert LIMITS.lowest_mm == 0, "최하단 탐촉자는 바닥 0 까지 간다"
+    assert LIMITS.lowest_mm == 0, "EOAT 중심은 바닥 0 까지 간다"
     assert LIMITS.top_mm == 5420
     assert LIFT_MARGIN_MM == 10
 
 
-def test_the_lowest_probe_goes_to_the_start_height_not_the_flange():
-    """2026-12-10 — 예전에는 시작 높이에 플랜지(홀더 중심)가 가서 최하단 탐촉자가 D_h 만큼 아래였다."""
+def test_the_eoat_centre_goes_to_the_start_height_not_the_flange():
+    """2026-12-10 — 시작 높이(받침대 높이)에는 EOAT 중심이 가고, 플랜지 축은 EOAT 중심거리만큼 위다."""
     plan = plan_start_height(1000, 500, LIMITS)
     assert (plan.lift_mm, plan.start_z_mm, plan.center_mm, plan.reason) == (0, 133, 1093, "")
-    assert plan.center_mm - LIMITS.holder_drop_mm == 1000, "최하단 탐촉자 = 시작 높이"
+    assert plan.center_mm - LIMITS.holder_drop_mm == 1000, "EOAT 중심 = 시작 높이(받침대 높이)"
 
 
 def test_start_height_zero_puts_the_lowest_probe_on_the_floor():
@@ -62,7 +62,7 @@ def test_lift_is_capped_at_its_limit():
 @pytest.mark.parametrize("target, span, words", [
     (-50, 500, "바닥보다 50 mm"),
     (5000, 600, "5,420"),
-    (4800, 600, "5,493"),                                    # 탐촉자 위 끝 5400 이어도 홀더 중심 5493 > 5420
+    (4800, 600, "5,493"),                                    # EOAT 중심 위 끝 5400 이어도 플랜지 5493 > 5420
 ])
 def test_unreachable_zones_say_why(target, span, words):
     reason = reach_problem(target, span, LIMITS)
