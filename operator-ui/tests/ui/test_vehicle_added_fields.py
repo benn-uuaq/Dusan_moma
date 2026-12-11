@@ -352,7 +352,8 @@ def test_saved_speed_and_standoff_go_out_with_the_next_drive_job(qtbot, tmp_path
         assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85))
 
         save(500, 600)                                         # 달리는 중에 저장
-        assert "처음 받은 값 그대로" in said[-1]
+        assert any("처음 받은 값 그대로" in t for t in said[-2:])
+        assert "형상값을 AGV 노드에 넣지 않았습니다" in said[-1], "달리는 중에는 형상값(SetParms)도 보내지 않는다"
         assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85)), \
             "달리는 작업은 바뀌지 않는다"
         qtbot.waitUntil(lambda: not window.amr.moving, timeout=10000)

@@ -1128,7 +1128,8 @@ class VehicleSettingsScreen(FormScreen):
     더 바깥이라 R_v = √(R² − (g/2)²) + 850 + b — 센서 간격 0 이면 R + 850 + b.
 
     AGV 노드 형상값(SetParms, 2026-12-11) — 「가이드 센서 거리」(AGV 중심 → 가이드 센서, body_offset) ·
-    「모재 목표 거리」(standoff) · 모재 반지름을 RCS 가 노드에 넣는다(VehicleParmsSync).
+    「모재 목표 거리」(standoff) · 모재 반지름을 RCS 가 켜져 노드와 이어질 때와 이 화면에서 「저장」을 누를 때만
+    노드에 넣는다(VehicleParmsSender — ERUT 모재 정보 · 정렬 · 구간 검사 때는 보내지 않는다).
     """
 
     #: 예전 「차량 폭」 저장 키 — 주행 환산의 차량 중심을 폭 ÷ 2 로 잡던 칸. 2026-12-11 가이드 센서 거리로 바꾸며
@@ -1207,8 +1208,8 @@ class VehicleSettingsScreen(FormScreen):
                             "환산에도 씁니다.")
         body_offset = mm(self.DEFAULTS[self.BODY_OFFSET_FIELD], 5000)
         body_offset.setToolTip("AGV 중심에서 가이드 센서(모재 거리 센서)까지의 거리 — 주행 거리 환산의 센서 면 ↔ "
-                               "차량 중심이고, AGV 노드 형상값(SetParms body_offset)으로도 넣습니다(차량이 서 있고 "
-                               "작업이 없을 때 노드가 받습니다).")
+                               "차량 중심이고, AGV 노드 형상값(SetParms body_offset)으로도 넣습니다(RCS 시작 · "
+                               "「저장」 때).")
         # 상한은 AGV 노드가 받는 값(SetJob.set_speed ≤ 0.98 m/s — 차량 MAX_SPEED 980 mm/s, 2026-11-23).
         speed = mm(self.DEFAULTS[self.SPEED_FIELD], self.MAX_SPEED_MM_S, " mm/s")
         speed.setMinimum(10)
@@ -1236,8 +1237,8 @@ class VehicleSettingsScreen(FormScreen):
             "로봇팔 상승 한계는 로봇 베이스 기준 플랜지 높이입니다. 태스크 v7 은 스캔 작업 설정의 스캔 시작 높이로 "
             "리프트와 그리퍼 부착 높이(플랜지 Z)를 정합니다 — 리프트는 구역 위 끝이 팔 상승 한계에 들어오는 가장 "
             "낮은 높이(리프트 한계 높이까지)로 올리고, 나머지는 플랜지 Z 로 맞춥니다. 가이드 센서 거리 · 모재 목표 "
-            "거리 · 모재 반지름은 AGV 노드 형상값(SetParms)으로 차량 노드와 이어질 때 · 저장할 때 · 모재 크기가 "
-            "바뀔 때 넣습니다.",
+            "거리 · 모재 반지름(검사 대상 지름 ÷ 2)은 AGV 노드 형상값(SetParms)으로 RCS 가 켜질 때와 「저장」을 "
+            "누를 때만 넣습니다 — 차량이 서 있고 작업이 없을 때 누르세요.",
             [
                 ("주행 · 원주 이동 환산", None),
                 (self.STANDOFF_FIELD, standoff),

@@ -67,9 +67,10 @@ from smr_operator_ui.services.vehicle_adapters import (
     VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter,
 )
 from smr_operator_ui.services.vehicle_client import (
-    PARMS_RESULT, PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
+    PARMS_RESULT, PARMS_SERVICE, PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
 )
-from smr_operator_ui.services.vehicle_parms import VehicleParmsSync
+from smr_operator_ui.services.vehicle_parms import VehicleParmsSender
+from smr_operator_ui.services.vehicle_parms import describe as describe_parms
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
 )
@@ -1540,8 +1541,6 @@ class OperatorWindow(QMainWindow):
                                   "shape": shape, "width_m": width_m})
         # 차량 주행 배율도 모재 지름에 따라 바뀐다(차량 설정 화면 표시).
         self.screens["vehicle"].set_target_diameter(float(diameter_m) * 1000.0)
-        # AGV 노드 형상값(SetParms radius)도 모재 반지름이다(2026-12-11).
-        self._request_vehicle_parms("모재 지름 바뀜")
         width, height, scan_h, overlap = self.main_screen.rect_view.work_area()
         self._send_work_area(width, height, scan_h, overlap, **self._work_area_extra)
 
@@ -4162,8 +4161,7 @@ class OperatorWindow(QMainWindow):
             for key in ("diameter", "height", "width"))
         if changed:
             self._set_target_geometry(geometry)
-        # ERUT 가 모재 크기를 알려 오면 같은 값이어도 AGV 노드 형상값을 다시 넣는다(2026-12-11).
-        self._request_vehicle_parms("ERUT 모재 크기", force=True)
+        # AGV 노드 형상값(SetParms)은 여기서 넣지 않는다 — RCS 시작 · 차량 설정 저장 때만(2026-12-11 사용자 결정).
 
     def _send_scan_ratio(self, percent: int, source: str) -> bool:
         """307 에 쓰고 화면의 「스캔 줄」 표시를 맞춘다. 보냈는지 돌려준다."""
@@ -4647,7 +4645,6 @@ class OperatorWindow(QMainWindow):
         # ERUT 의 diameter 는 **바깥 지름**이다(곡판은 바깥면 반경 × 2). 검사 대상 바깥 지름을
         # 바꾸면 로봇 반지름도 그 절반이 된다(_outer_radius_mm) — 두께는 쓰지 않는다.
         self._set_target_geometry(geometry)
-        self._request_vehicle_parms("ERUT calibrate 모재 크기", force=True)
         diameter_mm = float(geometry.get("diameter") or 0.0)
         plate = geometry.get("shape") == SHAPE_PLATE
         self.main_screen.set_pause_override(False)
@@ -5669,14 +5666,14 @@ class OperatorWindow(QMainWindow):
                 self._apply_agv_node()
             if amr is not None and before != (amr.speed_mps, amr.standoff_m):
                 # 주행 속도 · 모재 거리는 주행 작업(SetJob)마다 실어 보낸다(2026-11-24 검토). 모재 목표 거리 ·
-                # 가이드 센서 거리는 아래 형상값(SetParms, 2026-12-11)으로도 노드에 바로 넣는다.
+                # 가이드 센서 거리는 아래 형상값(SetParms)으로 저장할 때 노드에 넣는다(2026-12-11).
                 moving = " 지금 달리는(멈춰 둔) 작업은 처음 받은 값 그대로 끝까지 갑니다." if (
                     self.amr.moving or getattr(amr, "paused", False)) else ""
                 self.main_screen.show_activity(
                     f"차량 설정 저장 — 주행 속도 {amr.speed_mps * 1000:,.0f} mm/s · 모재 목표 거리 "
                     f"{amr.standoff_m * 1000:,.0f} mm 는 다음 주행 작업(SetJob)부터 차량에 실려 갑니다.{moving}")
-            # 가이드 센서 거리 · 모재 목표 거리가 바뀌었으면 AGV 노드 형상값을 다시 넣는다(2026-12-11).
-            self._request_vehicle_parms("차량 설정 저장")
+            # 「저장」을 누르면 AGV 노드 형상값(SetParms)을 넣는다 — RCS 시작과 함께 보내는 두 때 중 하나(2026-12-11).
+            self._put_vehicle_parms("차량 설정 저장")
             # 정렬 최대 시간이 바뀌었으면 ERUT 자기소개를 다시 낸다(calibrate 시간).
             self.erut_session.refresh_info()
 
@@ -5699,14 +5696,59 @@ class OperatorWindow(QMainWindow):
             return "차량이 움직이는 중"
         if status.get("lift_state") in ("RUNNING", "PAUSE"):
             return "리프트 동작 중"
-        if self.amr.moving or self.lift.moving or self._calibration_active():
-            return "주행 · 리프트 · 정렬 작업 중"
+        if self.amr.moving or self.lift.moving or self._calibration_in_progress():
+            return "주행 · 리프트 · 캘리브레이션 작업 중"
         return ""
 
-    def _request_vehicle_parms(self, reason: str, force: bool = False) -> None:
-        sync = getattr(self, "vehicle_parms", None)
-        if sync is not None:
-            sync.request(reason, force=force)
+    def _put_vehicle_parms(self, reason: str) -> None:
+        """형상값을 AGV 노드에 한 번 넣는다 — RCS 시작(노드 연결) · 차량 설정 「저장」 때만 부른다(2026-12-11).
+
+        차량이 일하는 중이면 보내지 않고 알리기만 한다(노드가 거절한다) — 다시 보내지도 않는다. 노드와 아직
+        이어지지 않았으면 이어질 때 넣는다.
+        """
+        values = self._vehicle_parms()
+        if values is None:
+            self.main_screen.show_activity(
+                f"[차량] 검사 대상 지름이 없어 형상값을 AGV 노드에 넣지 않았습니다({reason}).")
+            return
+        if not self.vehicle.online or not self.vehicle.supports(PARMS_SERVICE):
+            self._parms_on_link = True
+            if reason != "RCS 시작":
+                self.main_screen.show_activity(
+                    f"[차량] 차량 노드와 이어지지 않아 형상값은 이어질 때 넣습니다({reason}).")
+            return
+        busy = self._vehicle_parms_busy()
+        if busy:
+            self.main_screen.show_activity(
+                f"[차량] 형상값을 AGV 노드에 넣지 않았습니다 — {busy}({reason}). 차량이 선 뒤 차량 설정에서 "
+                "「저장」을 다시 누르세요.")
+            return
+
+        def done(ok: bool, message: str) -> None:
+            if ok:
+                self.main_screen.show_activity(
+                    f"[차량] 형상값을 AGV 노드에 넣었습니다 — {describe_parms(values)} ({reason})")
+            else:
+                self.main_screen.show_activity(
+                    f"[차량] 형상값을 AGV 노드가 받지 않았습니다 — {message}({reason}). 차량이 서 있고 작업이 "
+                    "없을 때 차량 설정에서 「저장」을 다시 누르세요.")
+        self.vehicle_parms.send(values, done)
+
+    def _put_parms_on_link(self, *_args) -> None:
+        """RCS 가 켜져(또는 차량 노드가 다시 켜져) 노드와 이어지면 형상값을 한 번 넣는다."""
+        if not getattr(self, "_parms_on_link", False):
+            return
+        if not self.vehicle.online or not self.vehicle.supports(PARMS_SERVICE):
+            return                      # 상태는 왔는데 서비스가 아직 안 보인다 — 다음 상태에서 다시 본다
+        self._parms_on_link = False
+        self._put_vehicle_parms("RCS 시작")
+
+    def _on_vehicle_link_for_parms(self, online: bool) -> None:
+        if online:
+            self._put_parms_on_link()
+        else:
+            # 노드가 꺼졌을 수 있다 — 다시 켜지면 노드 기본값으로 뜬다. 이어지면 다시 넣는다.
+            self._parms_on_link = True
 
     def _travel_scale(self) -> float:
         """모재 표면 거리 → 차량 주행 거리 배율 (√(R² − (센서 간격/2)²) + 모재 목표 거리 + 가이드 센서 거리) ÷ R."""
@@ -5961,9 +6003,11 @@ class OperatorWindow(QMainWindow):
             motion.problem.connect(self._on_vehicle_problem)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
-        # 형상값(SetParms) — 노드와 이어질 때 · 차량 설정 저장 · 모재 지름 · ERUT 모재 크기에 넣는다(2026-12-11).
-        self.vehicle_parms = VehicleParmsSync(self.vehicle, self._vehicle_parms, self._vehicle_parms_busy,
-                                              self.main_screen.show_activity, parent=self)
+        # 형상값(SetParms) — RCS 가 켜져 노드와 이어질 때 · 차량 설정 「저장」 때만 넣는다(2026-12-11 사용자 결정).
+        self.vehicle_parms = VehicleParmsSender(self.vehicle, parent=self)
+        self._parms_on_link = True
+        self.vehicle.online_changed.connect(self._on_vehicle_link_for_parms)
+        self.vehicle.status_changed.connect(self._put_parms_on_link)
         # AGV 제어 노드(AGV 담당 steer_agv) — 내장이면 RCS 가 자식으로 띄운다(2026-11-24).
         self.agv_node = AgvNodeSupervisor(self)
         self.agv_node.external_present = lambda: self.vehicle.online
@@ -6652,7 +6696,7 @@ class OperatorWindow(QMainWindow):
 
     def _show_vehicle_command_result(self, name: str, ok: bool, message: str) -> None:
         if name == PARMS_RESULT:
-            return                      # 형상값 결과는 VehicleParmsSync 가 한 번만 알린다
+            return                      # 형상값 결과는 _put_vehicle_parms 가 한 번만 알린다
         if not ok:
             lift_max = self.screens["vehicle"].lift_max_mm()
             reason = explain_reject(message, lift_max)
