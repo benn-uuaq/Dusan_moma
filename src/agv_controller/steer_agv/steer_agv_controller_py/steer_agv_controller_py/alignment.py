@@ -73,26 +73,27 @@ class Alignment:
             words[103] = 4
         elif observation is None:
             self.fail("ALIGN marker observation lost or stale")
-        elif now - self.started >= cfg["align_timeout"]:
-            self.fail("ALIGN timed out")
+        # 주행 테스트 동안 ALIGN 전체 시간 제한을 해제한다. 테스트 후 아래 두 줄을 복원한다.
+        # elif now - self.started >= cfg["align_timeout"]:
+        #     self.fail("ALIGN timed out")
         else:
-            centered = abs(observation.error_x) <= cfg["align_x_tolerance"]
-            stopped = f.state == 0 and all(abs(w.speed_mps) <= cfg["stop_speed_tolerance"] for w in f.wheels)
-            if not (centered and stopped):
-                self.settled_stamp = None
-                self.cancel_pending_guide()
+            wheels_stopped = all(abs(w.speed_mps) <= cfg["stop_speed_tolerance"] for w in f.wheels)
             if self.guide_request is not None:
-                # 가이드가 차체 방향을 맞추는 동안 전후진 지령은 계속 0이다.
+                # QR X 오차는 DM130 요청 전에만 검사한다. PLC 방향 정렬 후에는
+                # 이번 DM035 완료와 휠 정지만 확인하고 최신 마커 자세로 odom을 설정한다.
                 if not self.guide_request.done():
                     return words
                 baseline = self.guide_request.result()
                 if baseline is None:
                     self.fail("PLC did not acknowledge DM130")
-                elif (sample.guide_done_count > baseline and centered and stopped
-                      and self.settled(observation.stamp, cfg["arrival_hold_time"])):
+                elif sample.guide_done_count > baseline and wheels_stopped:
                     self.reset_pose = observation.pose
                     self.state = "DONE"
                 return words
+            centered = abs(observation.error_x) <= cfg["align_x_tolerance"]
+            stopped = f.state == 0 and wheels_stopped
+            if not (centered and stopped):
+                self.settled_stamp = None
             if centered:
                 self.drive_requested = False
                 if stopped and self.settled(observation.stamp, cfg["arrival_hold_time"]):

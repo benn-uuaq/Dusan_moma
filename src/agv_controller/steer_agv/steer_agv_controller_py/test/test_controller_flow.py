@@ -67,7 +67,9 @@ class MockPlc(socketserver.StreamRequestHandler):
                     words[26:28] = struct.unpack("<HH", struct.pack("<i", height))
                     for i in range(4):
                         words[5+2*i:7+2*i] = struct.unpack("<HH", struct.pack("<i", round(distance)))
-                        words[13+2*i:15+2*i] = struct.unpack("<HH", struct.pack("<i", speed))
+                        wheel_speed = (self.server.wheel_speed_override if self.server.wheel_speed_override is not None
+                                       else speed)
+                        words[13+2*i:15+2*i] = struct.unpack("<HH", struct.pack("<i", wheel_speed))
                 else:
                     words[0] = self.server.obstacle
                 answer = " ".join(map(str, words))
@@ -99,6 +101,7 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
     server.mode, server.obstacle = 2, 0
     server.hold_finish_feedback = False
     server.auto_ready, server.coast_mm = True, 0
+    server.wheel_speed_override = None
     server.guide_done = 1  # 이전 ALIGN 완료 피드백이 남은 상황
     server.manual_outrig = False
     server.drop_reads = False
@@ -140,9 +143,16 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: statuses and statuses[-1].state == "STOP" and odom and start_requests)
         assert statuses[-1].lift_state == "STOP"
         assert start_requests[-1].data is True
-        # 형상 파라미터는 정지 중 서비스로 반영되고 PLC 거리·반경 워드에 기록된다.
-        assert call(SetParms, "parameters", body_offset=0.8, standoff=0.9, radius=1.2).success
-        until(lambda: server.registers.get(110) == 900 and server.registers.get(111) == 1200)
+        # DM031이 계속 0인 동안 실제 PLC에 거리·반경을 쓰고 이동 출력은 중립으로 유지한다.
+        until(lambda: server.registers.get(110) == 1000 and server.registers.get(111) == 1250)
+        server.auto_ready = False
+        until(lambda: controller.sample().fast.auto_ready is False)
+        result = call(SetParms, "parameters", body_offset=0.8, standoff=0.85, radius=1.2)
+        assert result.success
+        until(lambda: server.registers.get(110) == 850 and server.registers.get(111) == 1200)
+        assert all(server.registers[dm] == 0 for dm in (103, 106, 120, 121, 122, 123))
+        server.auto_ready = True
+        until(lambda: controller.sample().fast.auto_ready)
         assert controller.get_parameter("body_offset").value == pytest.approx(0.8)
         assert server.registers[103] == 0 and server.registers[106] == 0
         assert not call(SetParms, "parameters", body_offset=0.8, standoff=0.9, radius=0.0).success
@@ -203,17 +213,26 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert (103, 0) in server.writes[reverse+1:guide_start]
         assert server.writes.index((110, 900)) < guide_start
         assert controller.jobs.align.state == "RUNNING"
-        # 이전 DM035=1은 무시하고 이번 상승 에지를 기다린다. 가이드 중에는 X가 흔들려도 전후진하지 않는다.
+        # 이전 DM035=1은 무시한다. 가이드 후에는 QR X가 달라져도 휠 정지만 확인한다.
         error_x = 0.02
         until(lambda: controller.fresh_marker() and controller.fresh_marker().error_x == error_x)
         server.guide_done = 0
         until(lambda: not controller.previous.fast.guide_done)
+        server.wheel_speed_override = 20  # DM035가 먼저 켜져도 휠이 움직이면 완료하지 않는다.
         server.guide_done = 1
-        until(lambda: controller.previous.fast.guide_done)
+        until(lambda: controller.previous.fast.guide_done
+              and all(w.speed_mps == 0.02 for w in controller.previous.fast.wheels))
         assert controller.jobs.align.state == "RUNNING"
         assert (server.registers[103], server.registers[106]) == (0, 0)
-        error_x = 0.003
+        server.wheel_speed_override = 0
         until(lambda: statuses[-1].lap_state == "DONE")
+        server.wheel_speed_override = None
+        for _ in range(15):
+            executor.spin_once(timeout_sec=0.01)
+        assert controller.get_parameter("standoff").value == pytest.approx(1.0)
+        assert controller.jobs.target_standoff_word == 900
+        assert server.registers[110] == 900  # ALIGN 후 시작 기본값 1000으로 되돌리지 않는다.
+        error_x = 0.003
         assert statuses[-1].lap_origin_ok and statuses[-1].lap_path_m > 0
         assert (server.registers[103], server.registers[106]) == (0, 0)
         until(lambda: tf_buffer.can_transform("marker_ground", "base_footprint", Time()))
@@ -272,6 +291,7 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: statuses[-1].state == "STOP" and statuses[-1].job_id == "after_finish")
         assert call(RobotControl, "robot_control", state="FINISH").success
         until(lambda: statuses[-1].state == "FINISH")
+        assert server.registers[111] == 1000  # SetJob 반경도 완료 뒤 시작 기본값 1250으로 돌아가지 않는다.
         assert call(RobotControl, "robot_control", state="STOP", job_cancel=1).success
         until(lambda: statuses[-1].state == "STOP")
         assert call(SetJob, "set_job", job_id="obstacle", set_dist=0.3,

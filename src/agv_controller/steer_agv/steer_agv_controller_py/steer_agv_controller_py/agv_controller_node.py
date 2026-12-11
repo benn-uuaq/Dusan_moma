@@ -237,7 +237,16 @@ class AgvControllerNode(Node):
 
     def set_geometry_parameters(self, r, s, now):
         """정지 상태에서 RCS 형상값을 저장하고 PLC 거리·반경 목표를 갱신한다."""
-        self.permit(s, now)
+        # 정지 상태의 거리·반경 설정은 DM031 운전 허가와 독립적으로 제출한다.
+        if not self.config["plc_writes_enabled"]:
+            raise ValueError("PLC writes disabled")
+        if self.pending_reset:
+            raise ValueError("PLC RESET pending")
+        fault = self.safety.current_fault(s, now) or self.safety.latched
+        if fault:
+            raise ValueError(f"vehicle fault {fault}")
+        if s.fast.estop or s.slow.obstacle_stop or s.fast.state == 16:
+            raise ValueError("parameters blocked by E-STOP, obstacle or initialization")
         if (self.jobs.job and not self.jobs.completed or self.jobs.command == 1
                 or self.jobs.align and self.jobs.align.active or self.jobs.manual or self.jobs.lift
                 or s.fast.state not in (0, 2, 32)
@@ -249,6 +258,7 @@ class AgvControllerNode(Node):
         if not result.successful:
             raise ValueError(result.reason)
         self.config.update(values)
+        self.jobs.set_geometry_targets(standoff=r.standoff, radius=r.radius)
         return "parameters accepted; PLC target write queued"
 
     def manual(self, r, s, now):
@@ -292,6 +302,7 @@ class AgvControllerNode(Node):
                 raise ValueError("ALIGN requires a fresh filtered marker observation")
             align = Alignment(r, now, from_finish=(s.fast.state == 32 or jobs.command == 32))
             jobs.stop(discard=True)
+            jobs.set_geometry_targets(standoff=r.standoff)
             jobs.align = align
             jobs.used_ids.add(r.job_id)
             self.feedback.demo_lap_result = None
@@ -480,7 +491,10 @@ class AgvControllerNode(Node):
     def control_tick(self):
         """피드백 판정, odom 갱신, 작업 계산, PLC 제출을 한 주기로 수행한다."""
         now = monotonic()
+        old_standoff, old_radius = self.config["standoff"], self.config["radius"]
         self.config.update((p.name, p.value) for p in self.get_parameters(sorted(self.tunable)))
+        if (self.config["standoff"], self.config["radius"]) != (old_standoff, old_radius):
+            self.jobs.set_geometry_targets(standoff=self.config["standoff"], radius=self.config["radius"])
         self.safety.freshness = self.config["plc_feedback_timeout"]
         self.safety.life_timeout = self.config["plc_life_timeout"]
         if self.pending_reset:
@@ -542,8 +556,8 @@ class AgvControllerNode(Node):
                     self.feedback.publish_motion(s, self.odom, self.get_clock().now().to_msg(), now)
                 except ValueError:
                     self.safety.latched = 102
-            if not (fault or self.safety.latched or s.fast.estop or s.slow.obstacle_stop
-                    or s.fast.state == 16 or not s.fast.auto_ready):
+            blocked = fault or self.safety.latched or s.fast.estop or s.slow.obstacle_stop or s.fast.state == 16
+            if not blocked and s.fast.auto_ready:
                 try:
                     if align and align.active:
                         words.update(align.outputs(s, self.fresh_marker(), now, self.config))
@@ -559,6 +573,9 @@ class AgvControllerNode(Node):
                 # PLC 자체 감속 중에는 PC 속도 프로파일이 PLC 정지를 덮어쓰지 않게 한다.
                 # stop()은 JOB/진행 거리/odom 기준을 보존하며 실제 이동량은 위에서 계속 적분한다.
                 self.jobs.stop()
+                if not blocked:
+                    words[110] = self.jobs.target_standoff_word
+                    words[111] = self.jobs.target_radius_word
         elif old and old.fast:
             self.jobs.stop()
         if s and s.fast and fault != 701:

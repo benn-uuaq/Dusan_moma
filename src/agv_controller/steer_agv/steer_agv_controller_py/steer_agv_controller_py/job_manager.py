@@ -37,6 +37,9 @@ class JobManager:
     def __init__(self, config):
         self.config = config
         self.motion = MotionController(config)
+        # 시작 기본값은 한 번만 목표 워드로 복사한다. 이후에는 마지막 RCS 값을 유지한다.
+        self.target_standoff_word = PlcCodec.encode_scaled(config.get("standoff", 1.0), 1000)
+        self.target_radius_word = PlcCodec.encode_scaled(config.get("radius", 1.25), 1000)
         self.align = None
         self.job = None
         self.circle_center = None
@@ -55,6 +58,14 @@ class JobManager:
         self.hold_height = None
         self.used_ids = set()
         self.best_progress = self.progress_at = 0.0
+
+    def set_geometry_targets(self, *, standoff=None, radius=None):
+        """PLC의 마지막 거리·반경 목표를 갱신하고 STOP 이후에도 보존한다."""
+        standoff_word = (self.target_standoff_word if standoff is None else
+                         PlcCodec.encode_scaled(standoff, 1000))
+        radius_word = (self.target_radius_word if radius is None else
+                       PlcCodec.encode_scaled(radius, 1000))
+        self.target_standoff_word, self.target_radius_word = standoff_word, radius_word
 
     def stop(self, command=0, discard=False):
         """동작 출력을 중지하고 필요하면 등록된 주행 작업까지 폐기한다."""
@@ -104,6 +115,7 @@ class JobManager:
         self.stop(command=2 if sample.fast.state == 2 else 0, discard=True)
         self.used_ids.add(request.job_id)
         self.job = request
+        self.set_geometry_targets(standoff=request.standoff, radius=request.radius)
 
     def run(self, sample, yaw, now):
         """등록된 작업을 시작하거나 PAUSE된 작업을 재개한다."""
@@ -226,13 +238,9 @@ class JobManager:
         else:
             idle_command = sample.fast.state if sample.fast.state in (2, 32) else 0
             words[103] = self.command if self.command is not None else idle_command
-            if self.job and not self.started and not self.completed:
-                # 작업 수락 직후에는 해당 작업의 거리·반경이 기본 형상값보다 우선한다.
-                standoff, radius = self.job.standoff, self.job.radius
-            else:
-                standoff, radius = self.config.get("standoff", 1.0), self.config.get("radius", 1.25)
-            words[110] = PlcCodec.encode_scaled(standoff, 1000)
-            words[111] = PlcCodec.encode_scaled(radius, 1000)
+            # 완료·취소·대기 중에도 마지막 목표를 유지한다. YAML 기본값을 다시 쓰지 않는다.
+            words[110] = self.target_standoff_word
+            words[111] = self.target_radius_word
         if self.manual and now < self.manual_until and sample.fast.mode in (0, 1) and sample.fast.state in (0, 2):
             words.update(self.manual)
             if sample.slow.obstacle_slow or sample.fast.outrig or sample.fast.mode != 1:

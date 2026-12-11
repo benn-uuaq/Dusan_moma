@@ -306,7 +306,8 @@ class PlcClient:
             if self._writes_enabled and sample.connected and sample.interlock_epoch == self._snapshot.interlock_epoch:
                 if not sample.fast.auto_ready:
                     # 외부 STOP 중에는 오래된 RUN/수동 출력이 다시 큐에 들어오지 못하게 한다.
-                    words, lift_request, guide_request = stopped_words(), None, None
+                    geometry = {addr: words[addr] for addr in (110, 111) if addr in words}
+                    words, lift_request, guide_request = {**stopped_words(), **geometry}, None, None
                 now = monotonic()
                 previous = self._desired
                 if (lift_request is None or previous is None or previous[0] != sample.interlock_epoch
