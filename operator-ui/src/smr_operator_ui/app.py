@@ -5729,8 +5729,9 @@ class OperatorWindow(QMainWindow):
                 self.main_screen.show_activity(
                     f"[차량] 형상값을 AGV 노드에 넣었습니다 — {describe_parms(values)} ({reason})")
             else:
+                why = explain_reject(message, self.screens["vehicle"].lift_max_mm())
                 self.main_screen.show_activity(
-                    f"[차량] 형상값을 AGV 노드가 받지 않았습니다 — {message}({reason}). 차량이 서 있고 작업이 "
+                    f"[차량] 형상값을 AGV 노드가 받지 않았습니다 — {why}({reason}). 차량이 서 있고 작업이 "
                     "없을 때 차량 설정에서 「저장」을 다시 누르세요.")
         self.vehicle_parms.send(values, done)
 

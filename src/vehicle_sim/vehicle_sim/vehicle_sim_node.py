@@ -45,7 +45,8 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               스스로 다시 붙어 본다(plc_connect_s 걸림).
   9. 비상정지 estop 파라미터 = PLC 비상정지(DM030). 서고, 움직이는 명령을 거절하고, robot_estop 으로 낸다.
      외부 정지 auto_ready 파라미터 = PLC 자동 운전 준비(DM031, 2026-12-11 판). false 면 서고(작업은 둔다)
-              "external STOP active (DM031=0)" 로 움직이는 명령 · 형상값을 거절한다.
+              "external STOP active (DM031=0)" 로 움직이는 명령을 거절한다. 형상값(SetParms)은 서 있으면 받는다
+              (AGV 노드 2026-12-11 수정 — 거리 · 반경 설정은 DM031 과 따로 낸다).
  10. measure_lap  lap_supported 가 false 면 AGV 노드처럼 거절한다. true(기본)면 LAP: expected_dist 만큼 돌고,
               ALIGN: align_s 동안 정렬만 한 뒤 DONE · lap_origin_ok 로 STOP 에 선다 — 스스로 HOLD 하지 않는다.
               RCS 가 이어서 HOLD(거리 0 작업 → 도착 HOLD)로 아웃트리거를 고정한다(2026-11-24 캘리브레이션 =
@@ -503,9 +504,17 @@ class VehicleSim(Node):
         res.success, res.message = True, "auto_ready false"
         return res
 
+    def _parms_blocked(self) -> str:
+        """형상값을 받을 수 없는 까닭(AGV 노드 set_geometry_parameters 와 같은 글) — 외부 정지(DM031 0)는 막지 않는다."""
+        if self.error_code:
+            return f"vehicle fault {self.error_code}"
+        if self.estop_now or bool(self.param("obstacle_stop")):
+            return "parameters blocked by E-STOP, obstacle or initialization"
+        return ""
+
     def on_parameters(self, req, res):
-        """형상값(SetParms) — AGV 노드 set_geometry_parameters 와 같은 조건으로 받는다."""
-        res.success, res.message = False, self._blocked()
+        """형상값(SetParms) — AGV 노드 set_geometry_parameters 와 같은 조건으로 받는다(DM031 0 이어도 서 있으면 받는다)."""
+        res.success, res.message = False, self._parms_blocked()
         if res.message:
             return res
         values = {"body_offset": float(req.body_offset), "standoff": float(req.standoff),

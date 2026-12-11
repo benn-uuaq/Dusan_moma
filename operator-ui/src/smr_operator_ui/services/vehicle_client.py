@@ -248,7 +248,8 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
      "QR 정렬(measure_lap)은 아직 AGV 노드가 지원하지 않습니다"),
     ("odometry reset requires a stationary vehicle without a pending drive",
      "위치 맞추기는 차량이 서 있고 남은 주행이 없을 때만 됩니다"),
-    # 2026-12-11 AGV 판 — PLC 자동 운전 준비(DM031)가 0 이면 출발 · 수동 · 리프트 · 형상값을 받지 않는다.
+    # 2026-12-11 AGV 판 — PLC 자동 운전 준비(DM031)가 0 이면 출발 · 수동 · 리프트를 받지 않는다. 형상값(SetParms)은
+    # 차량이 서 있으면 DM031 과 상관없이 받는다(AGV 노드 2026-12-11 수정).
     ("external STOP active (DM031=0)",
      "차량이 외부 정지 상태입니다(PLC 자동 운전 준비 DM031 = 0) — 차량 「스타트」를 눌러 자동 운전 대기로 두세요"),
     ("wait for stationary wheels before RUNNING", "바퀴가 완전히 선 뒤에 출발합니다 — 잠시 뒤 다시"),
@@ -256,6 +257,8 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
      "형상값은 차량이 서 있고(정지 · HOLD · 작업 끝) 주행 · 정렬 · 리프트 작업이 없을 때만 받습니다"),
     ("geometry change requires no active job or ALIGN",
      "형상값은 주행 작업이나 QR 정렬이 없을 때만 바꿀 수 있습니다"),
+    ("parameters blocked by E-STOP, obstacle or initialization",
+     "형상값은 비상정지 · 장애물 감지 · 차량 초기화 중에는 받지 않습니다"),
 )
 
 

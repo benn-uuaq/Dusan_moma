@@ -97,9 +97,9 @@ def test_a_rejection_is_reported_once_and_not_resent(qtbot) -> None:
     window, calls = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(2.5, 6.0)
     _link(window)
-    window.vehicle.command_result.emit(PARMS_RESULT, False, "external STOP active (DM031=0)")
+    window.vehicle.command_result.emit(PARMS_RESULT, False, "parameters blocked by E-STOP, obstacle or initialization")
     text = window.main_screen.activity_label.text()
-    assert "받지 않았습니다" in text and "DM031" in text
+    assert "받지 않았습니다" in text and "비상정지 · 장애물 감지" in text, "노드 문구는 작업자 안내로 바꿔 보인다"
     assert "거절:" not in text, "형상값 결과는 한 번만 — 일반 「차량 … 거절」 줄은 내지 않는다"
     window.vehicle.status_changed.emit(window.vehicle.last_status)
     window.vehicle.auto_ready_changed.emit(1)
@@ -167,20 +167,28 @@ def test_parms_reach_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
         qtbot.waitUntil(lambda: window.vehicle.online, timeout=5000)
         qtbot.waitUntil(lambda: sim.parms == {"body_offset": 0.6, "standoff": 0.85, "radius": 1.25}, timeout=5000)
         qtbot.waitUntil(lambda: window.vehicle.auto_ready == 1, timeout=5000)     # start_request Bool
+        vehicle = window.screens["vehicle"]
         sim.set_parameters([Parameter("auto_ready", value=False)])                # 차량 「스톱」 — 외부 정지
         qtbot.waitUntil(lambda: window.vehicle.auto_ready == 0, timeout=5000)
-        window.screens["vehicle"].field(window.screens["vehicle"].BODY_OFFSET_FIELD).setValue(700)
-        window.screens["vehicle"].save_requested.emit("vehicle", window.screens["vehicle"].values())
-        qtbot.waitUntil(lambda: "형상값을 AGV 노드가 받지 않았습니다" in window.main_screen.activity_label.text(),
-                        timeout=5000)
-        assert "DM031" in window.main_screen.activity_label.text()
-        assert sim.parms["body_offset"] == pytest.approx(0.6), "외부 정지 중에는 노드가 받지 않는다"
-        sim.set_parameters([Parameter("auto_ready", value=True)])                 # 차량 「스타트」
-        qtbot.waitUntil(lambda: window.vehicle.auto_ready == 1, timeout=5000)
+        vehicle.field(vehicle.BODY_OFFSET_FIELD).setValue(700)
+        vehicle.save_requested.emit("vehicle", vehicle.values())
+        qtbot.waitUntil(lambda: sim.parms["body_offset"] == pytest.approx(0.7), timeout=5000)  # 외부 정지여도 받는다
+
+        said: list[str] = []
+        window.main_screen.show_activity = said.append
+        sim.set_parameters([Parameter("estop", value=True)])                      # 비상정지 중에는 노드가 받지 않는다
+        qtbot.waitUntil(lambda: window.vehicle.last_status.get("estop") is True, timeout=5000)
+        vehicle.field(vehicle.BODY_OFFSET_FIELD).setValue(750)
+        vehicle.save_requested.emit("vehicle", vehicle.values())
+        qtbot.waitUntil(lambda: any("형상값을 AGV 노드가 받지 않았습니다" in t for t in said), timeout=5000)
+        assert any("비상정지" in t for t in said if "형상값" in t)
+        assert sim.parms["body_offset"] == pytest.approx(0.7)
+        sim.set_parameters([Parameter("estop", value=False)])
+        qtbot.waitUntil(lambda: window.vehicle.last_status.get("estop") is False, timeout=5000)
         qtbot.wait(500)
-        assert sim.parms["body_offset"] == pytest.approx(0.6), "저절로 다시 보내지 않는다"
-        window.screens["vehicle"].save_requested.emit("vehicle", window.screens["vehicle"].values())
-        qtbot.waitUntil(lambda: sim.parms["body_offset"] == pytest.approx(0.7), timeout=5000)
+        assert sim.parms["body_offset"] == pytest.approx(0.7), "저절로 다시 보내지 않는다"
+        vehicle.save_requested.emit("vehicle", vehicle.values())
+        qtbot.waitUntil(lambda: sim.parms["body_offset"] == pytest.approx(0.75), timeout=5000)
     finally:
         executor.shutdown()
         sim.destroy_node()
