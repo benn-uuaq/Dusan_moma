@@ -321,13 +321,19 @@ class RectWorkView(QWidget):
         실제 형상을 재라고 있는 게 아니다. 그래서 가로세로를 **따로**
         늘려 칸을 채운다(축척이 서로 다르다 — 길이를 눈대중하면 안 된다).
         """
-        top_margin, bottom_margin, side_margin = 74, 26, 20
+        top_margin, bottom_margin, side_margin = 74 + self._start_line_h(), 26, 20
         return QRectF(
             side_margin,
             top_margin,
             max(self.width() - side_margin * 2, 10),
             max(self.height() - top_margin - bottom_margin, 10),
         )
+
+    #: 「시작 높이」 줄 높이 [px] — 제목 아래 따로 한 줄(2026-12-11).
+    START_LINE_PX = 18
+
+    def _start_line_h(self) -> int:
+        return self.START_LINE_PX if self._start_height_mm is not None else 0
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         """빈 곳 어디를 눌러도 크기 입력 대화상자를 연다."""
@@ -376,15 +382,23 @@ class RectWorkView(QWidget):
         painter.setPen(QColor(COLORS["text"]))
         painter.setFont(QFont("Malgun Gothic", 11, 600))
         title = f"작업 영역  {self._cell_label}" if self._cell_label else "작업 영역"
-        if self._start_height_mm is not None:
-            title += f"  · 시작 높이 {self._start_height_mm:,.0f} mm"
         painter.drawText(
             QRectF(text_area.x(), text_area.y(), text_area.width(), 20),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title,
         )
+        # 시작 높이는 제목 아래 따로 한 줄 — 제목 줄에 이어 붙이면 메인 화면 폭(300 px 남짓)에서 양 끝이
+        # 잘려 「410 mm」가 안 보였다(2026-12-11).
+        start_line = self._start_line_h()
+        if start_line:
+            painter.setFont(QFont("Malgun Gothic", 9, 600))
+            painter.drawText(
+                QRectF(text_area.x(), text_area.y() + 21, text_area.width(), start_line),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                f"시작 높이 {self._start_height_mm:,.0f} mm",
+            )
         painter.setFont(QFont("Malgun Gothic", 8))
         painter.drawText(
-            QRectF(text_area.x(), text_area.y() + 22, text_area.width(), 40),
+            QRectF(text_area.x(), text_area.y() + 22 + start_line, text_area.width(), 40),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
             f"{plan['width']:.0f} × {plan['height']:.0f} mm  "
             + (f"(ERUT 좌·우 이동높이)\n최대 상승 {plan['pitch']:.1f} mm  {plan['rows']} 행"

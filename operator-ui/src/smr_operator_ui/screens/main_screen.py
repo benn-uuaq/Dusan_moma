@@ -246,7 +246,9 @@ class MainScreen(QWidget):
         diameter_input.dialog_title = "검사 대상 지름 입력 (0 = 평면)"
         # 0 은 평면이다(2026-12-04) — 로봇이 직선(아주 큰 반지름의 호)으로 훑는다.
         diameter_input.setRange(0.00, 100.00)
-        diameter_input.setDecimals(2)
+        # 1 mm 단위(2026-12-11) — ERUT 모재 지름을 그대로 받는다. 소수 둘째 자리(10 mm)였을 때는 ERUT 가 준
+        # 1669 mm 가 1.67 m 로 보이고, 확인을 누르면 1670 mm 로 바뀌어 원점을 잡은 지름(±1 mm)과 어긋났다.
+        diameter_input.setDecimals(3)
         diameter_input.setSingleStep(0.10)
         diameter_input.setSuffix(" m")
         diameter_input.setValue(diameter_m)

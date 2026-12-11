@@ -237,14 +237,14 @@ class OrbitView(QWidget):
         elif self._target_shape == "curved_plate":
             target_text = (
                 "검사 대상 · 곡판\n"
-                f"Ø {self._target_diameter_m:.2f} · 가로 {self._target_width_m:.2f} m\n"
+                f"Ø {self._target_diameter_m:.3f} · 가로 {self._target_width_m:.2f} m\n"
                 f"H {self._target_height_m:.2f} m\n"
                 f"{self._current_row} / {self._total_rows} 층"
             )
         else:
             target_text = (
                 "검사 대상\n"
-                + (f"Ø {self._target_diameter_m:.2f} m\n" if self._target_diameter_m > 0
+                + (f"Ø {self._target_diameter_m:.3f} m\n" if self._target_diameter_m > 0
                    else "지름 0 (평면)\n") +
                 f"H {self._target_height_m:.2f} m\n"
                 f"{self._current_row} / {self._total_rows} 층"
