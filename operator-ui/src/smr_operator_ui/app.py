@@ -4844,7 +4844,9 @@ class OperatorWindow(QMainWindow):
         """
         lap["securing"] = True
         lap["detail"] = detail
-        self.amr.reset(0.0)
+        # 차량 · 더미 모두 0 — 고른 쪽만 0 으로 두면 자동 모드가 차량으로 다시 붙을 때 옛 위치가 살아나 다음 start
+        # 가 그 자리에서 한 칸만 갔다(2026-12-11 현장).
+        self.amr.reset_all(0.0)
         if getattr(self, "_calibration_lap", None) is not lap:
             return
         lap["secured"] = True
@@ -6002,6 +6004,8 @@ class OperatorWindow(QMainWindow):
         self._vehicle_hinted = False
         for motion in (self.amr, self.lift, self.outrigger, self._vehicle_finish):
             motion.problem.connect(self._on_vehicle_problem)
+        # E2001 다음에 — 출발한 뒤 접힌 주행은 위치를 잃었다(원점 무효 E1003).
+        self._vehicle_amr.problem.connect(self._on_drive_position_lost)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
         # 형상값(SetParms) — RCS 가 켜져 노드와 이어질 때 · 차량 설정 「저장」 때만 넣는다(2026-12-11 사용자 결정).
@@ -6757,6 +6761,20 @@ class OperatorWindow(QMainWindow):
         self._end_local_calibration(f"차량 동작 실패 — {message}")
         if not self.erut_session._calibrate_req_id:
             self.main_screen.set_pause_override(None)
+
+    def _on_drive_position_lost(self, message: str) -> None:
+        """주행이 도착하지 못하고 접혔다 — 차량이 이미 출발했으면 원점(캘리브레이션)을 무효로 돌린다(2026-12-11).
+
+        다음 start 의 주행 거리는 「구역 가운데(영점에서) − RCS 가 든 지금 위치」다. AGV 는 이동을 마칠 때마다 간
+        거리를 0 으로 되돌리므로(AGV 기준) 영점 기준 위치는 RCS 만 든다 — 오류 · 시간 초과로 중간에 선 차량은
+        어디 섰는지 RCS 가 모르고, 작업자가 차량을 QR 로 옮기기도 한다. 원점이 그대로 유효하면 calibrate 가
+        빠지거나 거절된 채 온 start 를 받아 옛 위치에서 거리를 계산한다(현장: 2번째 줄 위치에서 한 칸만 갔다).
+        무효(E1003 · calibrated=false)면 그 start 는 E6104 로 거절되고 브릿지가 calibrate 를 다시 보낸다 —
+        calibrate 가 끝나면 위치가 0(QR)이다. 출발 전 거절(설정 · 모드)은 차량이 서 있었으므로 그대로 둔다.
+        """
+        if not self._vehicle_amr.may_have_moved:
+            return
+        self.erut_session.invalidate_calibration(f"차량이 주행 중에 서서 위치를 잃었습니다 — {message}")
 
     def _record_job(self, source: str, job_id: str, plan) -> None:
         self.data_recorder.begin_job(source, job_id, plan, nosensor=self._nosensor)

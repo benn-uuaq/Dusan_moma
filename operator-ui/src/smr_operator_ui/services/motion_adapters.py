@@ -189,3 +189,12 @@ class SwitchableMotion(QObject):
 
     def reset(self, position: float = 0.0) -> None:
         self.backend.reset(position)
+
+    def reset_all(self, position: float = 0.0) -> None:
+        """고른 장비뿐 아니라 모든 장비(차량 · 더미)의 위치를 되돌린다 — 원점(QR)을 새로 잡을 때(2026-12-11).
+
+        고른 쪽만 되돌리면 나중에 다른 쪽으로 바뀔 때(자동 — 차량 노드가 끊겼다 다시 붙음) 그쪽의 옛 위치가
+        살아나, 다음 주행 거리를 그 옛 위치에서 계산한다.
+        """
+        for backend in self._backends.values():
+            backend.reset(position)

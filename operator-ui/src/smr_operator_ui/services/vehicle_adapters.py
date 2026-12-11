@@ -281,6 +281,15 @@ class VehicleAmrAdapter(_JobStep):
         """PAUSE 로 세워 둔 이동이 남아 있다(재개 전에는 FINISH 를 보내면 안 된다 — 작업이 끝나 버린다)."""
         return self._paused
 
+    @property
+    def may_have_moved(self) -> bool:
+        """이번 이동에서 차량이 출발했을 수 있다 — 달리는 것(RUNNING)을 봤거나 간 거리가 있다.
+
+        도착하지 못하고 접힌 주행이 이렇다면 RCS 가 든 위치(영점에서 간 거리)를 더는 믿을 수 없다 — AGV 는
+        이동을 마칠 때마다 간 거리를 0 으로 되돌려(AGV 기준) 영점 기준 위치는 RCS 만 안다.
+        """
+        return self._running_seen or abs(self._position - self._base) > 0.5
+
     def move_to(self, target: float | int, unit: str = "", label: str = "",
                 timeout_ms: int | None = None) -> None:
         """`timeout_ms` 를 주면 그 시간을 쓴다(캘리브레이션 한 바퀴 — 차량 설정의 최대 시간)."""
