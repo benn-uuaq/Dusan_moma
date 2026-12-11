@@ -1,0 +1,18 @@
+# RCS(.venv)와 로봇 제어 노드가 쓰는 파이썬 패키지 — 노트북에서 시험한 판으로 고정한다.
+# build_offline_packages.sh 가 휠을 받고, install_dusan_ws.sh 가 인터넷 없이 깐다.
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.1
+PyQt6_sip==13.12.0
+paho-mqtt==2.1.0
+psycopg==3.3.4
+psycopg-binary==3.3.4
+typing_extensions==4.16.0
+pyModbusTCP==0.3.0
+openpyxl==3.1.5
+et_xmlfile==2.0.0
+# RCS 를 venv 에 편집 설치(pip -e)할 때 쓰는 빌드 도구 — venv 안에 먼저 깐다. 22.04 의 pip 22.0 은 격리 빌드에서
+# 시스템(apt)의 옛 setuptools 59 · packaging 21 을 집어 실패했다. setuptools 는 80 미만(colcon-core 가 <80 을 요구,
+# 노트북 venv 도 79.0.1).
+setuptools==79.0.1
+packaging==26.4
+wheel==0.48.0

@@ -1,0 +1,40 @@
+# 새 리눅스 PC 에 apt 로 까는 목록 — build_offline_packages.sh 가 이 목록의 deb 을 의존성까지 받고,
+# install_dusan_ws.sh 가 USB 에서 그대로 깐다(추천 패키지 없이). 줄마다 하나, # 뒤는 설명.
+
+# ROS 2 Humble
+ros-humble-desktop                 # rclpy · launch · rviz2 · rqt · robot_state_publisher · tf2
+ros-humble-xacro                   # AGV 차량 모델(steer_agv_description)
+ros-humble-camera-calibration      # AGV 마커 카메라 보정(steer_agv_marker/calibrate_charuco.py)
+ros-dev-tools                      # colcon · rosdep
+python3-colcon-common-extensions
+build-essential                    # vehicle_interfaces 메시지 빌드(C/C++)
+cmake
+
+# AGV 노드 · 조작 패널(시스템 python3)
+python3-pyqt5
+python3-opencv
+python3-numpy
+python3-yaml
+python3-serial
+python3-reportlab
+
+# RCS 환경
+git
+python3-pip
+python3-venv
+authbind                           # TPAC 서버 포트 502(RCS 프로세스에만)
+mosquitto                          # 로컬 시험용 브로커(ERUT 시뮬레이터)
+mosquitto-clients
+libfuse2                           # MQTT Explorer(AppImage)
+# PyQt6(파이썬 휠) 화면 출력에 필요한 라이브러리 — 데스크톱에 대개 있지만 xcb-cursor 는 없다
+libxcb-cursor0
+libxkbcommon-x11-0
+libxcb-icccm4
+libxcb-image0
+libxcb-keysyms1
+libxcb-render-util0
+libxcb-xinerama0
+libxcb-xkb1
+libegl1
+libgl1
+sudo
