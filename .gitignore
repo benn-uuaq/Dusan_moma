@@ -26,11 +26,14 @@ mqtt_test/ERUT-3S_*.pdf
 # 펜던트가 저장할 때 남기는 이전 태스크 백업
 robot_task/**/*.old
 
-# AGV 개발자 프로그램(src/steer_agv)은 파일로 넣는다(자체 .git 은 빼고, 2026-11-26) — 빌드 산출물 ·
-# 디버그 기록 · 에이전트 설정도 뺀다.
-src/steer_agv/.git/
-src/steer_agv/build/
-src/steer_agv/install/
-src/steer_agv/log/
-src/steer_agv/debug/
-src/steer_agv/.agents/
+# AGV 개발자 프로그램은 파일로 넣는다(자체 .git 은 빼고, 2026-11-26) — 빌드 산출물 · 디버그 기록 · 에이전트 설정도 뺀다.
+# 2026-12-11 부터 src/agv_controller/ (steer_agv · vehicle_interfaces) 를 쓴다. 예전 자리 src/steer_agv 에는
+# 빌드 찌꺼기(옛 .git · build · debug …)만 남으므로 통째로 무시한다.
+src/steer_agv/
+src/agv_controller/steer_agv/.git/
+src/agv_controller/steer_agv/build/
+src/agv_controller/steer_agv/install/
+src/agv_controller/steer_agv/log/
+src/agv_controller/steer_agv/debug/
+src/agv_controller/steer_agv/.agents/
+src/agv_controller/**/.pytest_cache/

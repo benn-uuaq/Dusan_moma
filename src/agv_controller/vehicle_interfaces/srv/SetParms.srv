@@ -1,0 +1,9 @@
+# Request
+# 파라미터 입력 전용 service
+float64 body_offset         # AGV 중심에서 guide sensor까지의 거리 [m]
+float64 standoff            # 차량 안쪽 면과 모재 표면 사이의 목표 거리 [m]
+float64 radius              # 대상물의 반경 [m]
+---
+# Response
+bool success           # 명령 접수 성공 여부
+string message         # 처리 결과 또는 실패 사유

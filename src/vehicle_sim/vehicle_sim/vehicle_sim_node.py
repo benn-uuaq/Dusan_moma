@@ -1,11 +1,13 @@
 """차량(AMR·리프트·아웃트리거) 제어 노드 모의기.
 
-AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTROLLER, 2026-11-23 받음)와
+AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_STEER_AGV_CONTROLLER, 2026-12-11 판)와
 **같은 규칙**으로 돈다. RCS 는 이 모의기와 AGV 제어 노드 + 테스트 PLC 어느 쪽에 붙어도 똑같이 움직여야 한다.
 인터페이스는 vehicle_interfaces 를 그대로 쓴다.
 
   발행   <ns>/robot_status    RobotStatus   (rate_hz, 기본 10 Hz)
-         <ns>/start_request   std_msgs/Empty (차량 「작업 시작」 버튼 — 시험용 <ns>/sim/press_start 로 낸다)
+         <ns>/start_request   std_msgs/Bool  PLC 자동 운전 준비(DM031) 지금 값 — 상태 주기로 낸다(2026-12-11 판).
+                                            true 자동 운전 대기 · false 외부 정지(자동 운전 불가). auto_ready 파라미터,
+                                            시험용 <ns>/sim/press_start(true) · <ns>/sim/press_stop(false)
          <ns>/robot_estop     std_msgs/Bool  PLC(차량) 비상정지 상태 — AGV 가 내고 RCS 가 본다
   서비스 <ns>/robot_control   RobotControl   state "" · STOP · RUNNING · PAUSE · FINISH, reset, job_cancel
          <ns>/set_job         SetJob
@@ -13,6 +15,7 @@ AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTR
          <ns>/lift_control    SetMvLift      (리프트 — 자동 모드는 set_speed, 수동 모드는 PLC 속도)
          <ns>/measure_lap     MeasureLap     (캘리브레이션 — AGV 노드는 아직 거절한다: lap_supported 로 흉내)
          <ns>/reset_odometry  ResetOdometry
+         <ns>/parameters      SetParms       형상값 body_offset · standoff · radius [m] — 서 있고 작업이 없을 때만
   (<ns> 기본값 "vehicle" — AGV 노드는 /vehicle 로 고정)
 
 동작 규칙 (AGV 노드 job_manager · agv_controller_node 와 같다)
@@ -41,6 +44,8 @@ AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTR
               원인이 남아 있으면 reset 은 "reset cause still active" 로 거절. PLC 는 끊기면 plc_retry_s 마다
               스스로 다시 붙어 본다(plc_connect_s 걸림).
   9. 비상정지 estop 파라미터 = PLC 비상정지(DM030). 서고, 움직이는 명령을 거절하고, robot_estop 으로 낸다.
+     외부 정지 auto_ready 파라미터 = PLC 자동 운전 준비(DM031, 2026-12-11 판). false 면 서고(작업은 둔다)
+              "external STOP active (DM031=0)" 로 움직이는 명령 · 형상값을 거절한다.
  10. measure_lap  lap_supported 가 false 면 AGV 노드처럼 거절한다. true(기본)면 LAP: expected_dist 만큼 돌고,
               ALIGN: align_s 동안 정렬만 한 뒤 DONE · lap_origin_ok 로 STOP 에 선다 — 스스로 HOLD 하지 않는다.
               RCS 가 이어서 HOLD(거리 0 작업 → 도착 HOLD)로 아웃트리거를 고정한다(2026-11-24 캘리브레이션 =
@@ -48,7 +53,7 @@ AGV 담당이 만든 실제 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTR
               PAUSE → lap_state PAUSED · RUNNING 으로 잇고, STOP → FAILED.
 
 진단     /diagnostics 에 AGV 노드와 같은 이름(steer_agv: PLC feedback)으로 mode(DM001)를 1 Hz 로 낸다 — RCS 가
-         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. PLC 가 끊기면(plc_fail) mode 칸을 뺀다.
+         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. auto_ready(DM031)도 싣는다. PLC 가 끊기면(plc_fail) 뺀다.
 
 화면판: ros2 run vehicle_sim vehicle_sim_ui (모드 바꾸기 · 오류 · 비상정지 버튼)
 시험용 파라미터: ros2 param set /vehicle_sim fault_code 21 · plc_fail true · estop true · obstacle_stop true · mode 1
@@ -60,7 +65,8 @@ import math
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Bool, Empty
+from rclpy.parameter import Parameter
+from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
 from vehicle_interfaces.msg import RobotStatus
 
@@ -69,6 +75,11 @@ try:  # AGV 노드와 같은 진단(PLC 모드) — diagnostic_msgs 가 없으�
 except ImportError:  # pragma: no cover
     DiagnosticArray = None
 from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, RobotControl, SetJob, SetMvLift
+
+try:  # 2026-12-11 AGV 판 — 형상값 서비스. 옛 vehicle_interfaces 빌드에는 없다.
+    from vehicle_interfaces.srv import SetParms
+except ImportError:  # pragma: no cover
+    SetParms = None
 
 AUTO, DRIVE_MANUAL, COBOT_MANUAL = 2, 1, 0
 #: AGV 노드 PLC 진단 이름 — RCS(vehicle_client.PLC_FEEDBACK_NAME)가 이 이름의 mode 를 읽는다.
@@ -100,6 +111,7 @@ class VehicleSim(Node):
         p("battery_pct", 90)
         p("charging", False)
         p("estop", False)
+        p("auto_ready", True)                                       # PLC 자동 운전 준비(DM031) — false = 외부 정지
         p("obstacle_stop", False)
         p("plc_fail", False)                                        # true = PLC 응답 없음 → 701
         self.plc_connect_s = float(p("plc_connect_s", 1.0).value)  # 다시 붙는 데 걸리는 시간
@@ -135,6 +147,8 @@ class VehicleSim(Node):
         self.jog = (0.0, 0.0)       # (전후 속도, 회전 속도)
         self.jog_age = 0.0
         self.standoff = -1.0        # 마지막으로 받은 거리 유지 [m]
+        # 형상값(SetParms) — AGV 노드 기본값(controller.yaml)으로 시작한다.
+        self.parms = {"body_offset": 0.6, "standoff": 1.0, "radius": 1.25}
         self.lap_state = "IDLE"     # MeasureLap 진행
         self.lap_origin_ok = False
         self.lap_error = ""
@@ -155,9 +169,12 @@ class VehicleSim(Node):
         self.create_service(SetMvLift, f"{ns}/lift_control", self.on_lift)
         self.create_service(MeasureLap, f"{ns}/measure_lap", self.on_measure_lap)
         self.create_service(ResetOdometry, f"{ns}/reset_odometry", self.on_reset_odometry)
-        self.start_pub = self.create_publisher(Empty, f"{ns}/start_request", 10)
+        if SetParms is not None:
+            self.create_service(SetParms, f"{ns}/parameters", self.on_parameters)
+        self.start_pub = self.create_publisher(Bool, f"{ns}/start_request", 10)
         self.estop_pub = self.create_publisher(Bool, f"{ns}/robot_estop", 10)
         self.create_service(Trigger, f"{ns}/sim/press_start", self.on_press_start)
+        self.create_service(Trigger, f"{ns}/sim/press_stop", self.on_press_stop)
         self.dt = 1.0 / self.rate_hz
         self.create_timer(self.dt, self.tick)
         self.diag_pub = None
@@ -175,6 +192,7 @@ class VehicleSim(Node):
         status.values = [KeyValue(key="connection_generation", value="1")]
         if not bool(self.param("plc_fail")):
             status.values.append(KeyValue(key="mode", value=str(self.mode)))
+            status.values.append(KeyValue(key="auto_ready", value=str(self.auto_ready)))
         msg = DiagnosticArray()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.status = [status]
@@ -192,6 +210,11 @@ class VehicleSim(Node):
     def estop_now(self) -> bool:
         """PLC(차량) 비상정지 — estop 파라미터."""
         return bool(self.param("estop"))
+
+    @property
+    def auto_ready(self) -> bool:
+        """PLC 자동 운전 준비(DM031) — false 면 외부 정지(자동 운전 불가)."""
+        return bool(self.param("auto_ready"))
 
     @property
     def moving(self) -> bool:
@@ -212,6 +235,8 @@ class VehicleSim(Node):
             return f"vehicle fault {self.error_code}"
         if self.estop_now or bool(self.param("obstacle_stop")):
             return "motion blocked by E-STOP, obstacle or initialization"
+        if not self.auto_ready:
+            return "external STOP active (DM031=0)"
         return ""
 
     def _cause_active(self) -> bool:
@@ -467,9 +492,34 @@ class VehicleSim(Node):
         return res
 
     def on_press_start(self, _req, res):
-        """시험용 — 차량 「작업 시작」 버튼을 누른 것처럼 start_request 를 낸다."""
-        self.start_pub.publish(Empty())
-        res.success, res.message = True, "start_request published"
+        """시험용 — 차량 「스타트」: 자동 운전 대기(DM031 = 1). start_request 는 상태 주기로 true 가 된다."""
+        self.set_parameters([Parameter("auto_ready", value=True)])
+        res.success, res.message = True, "auto_ready true"
+        return res
+
+    def on_press_stop(self, _req, res):
+        """시험용 — 차량 「스톱」(외부 정지): DM031 = 0. 차량이 서고 자동 명령을 거절한다."""
+        self.set_parameters([Parameter("auto_ready", value=False)])
+        res.success, res.message = True, "auto_ready false"
+        return res
+
+    def on_parameters(self, req, res):
+        """형상값(SetParms) — AGV 노드 set_geometry_parameters 와 같은 조건으로 받는다."""
+        res.success, res.message = False, self._blocked()
+        if res.message:
+            return res
+        values = {"body_offset": float(req.body_offset), "standoff": float(req.standoff),
+                  "radius": float(req.radius)}
+        if (self.job_pending or self.moving or self.lift_moving or self.align_left > 0
+                or self.state not in ("STOP", "HOLD", "FINISH")):
+            res.message = "parameters require a stationary vehicle without an active job"
+            return res
+        for name, value in values.items():
+            if not math.isfinite(value) or value < 0 or (value == 0 and name == "radius"):
+                res.message = f"{name} has an invalid value"
+                return res
+        self.parms = values
+        res.success, res.message = True, "parameters accepted; PLC target write queued"
         return res
 
     # ------------------------------------------------------------ PLC 연결 · 오류
@@ -553,7 +603,7 @@ class VehicleSim(Node):
             "lift_h": self.lift_h, "lift_max": self.lift_max,
             "lift_moving": self.lift_moving,
             "legs": list(self.legs), "outrigger_moving": self.outrigger_goal is not None,
-            "jog": self.jog, "estop": self.estop_now,
+            "jog": self.jog, "estop": self.estop_now, "auto_ready": self.auto_ready, "parms": dict(self.parms),
             "plc_state": self.plc_state, "plc_error": self.plc_error, "plc_retries": self.plc_retries,
         }
 
@@ -563,7 +613,7 @@ class VehicleSim(Node):
         fault = int(self.param("fault_code"))
         if fault and self.error_code != fault and self.error_code != 701:
             self._latch(fault, f"{fault} 모의 PLC 오류 {fault}")
-        if (self.estop_now or bool(self.param("obstacle_stop"))) and (
+        if (self.estop_now or bool(self.param("obstacle_stop")) or not self.auto_ready) and (
                 self.moving or self.lift_target is not None):
             self._stop(pause=False, discard=False)
         if self.leave_finish and self.state == "FINISH":
@@ -624,6 +674,9 @@ class VehicleSim(Node):
             self.lift_state = "STOP"               # 오류로 섰다 — 차량 state ERROR 가 까닭을 알린다
 
         self.estop_pub.publish(Bool(data=self.estop_now))
+        if self.plc_state == "CONNECTED":
+            # AGV 노드처럼 PLC 값이 있을 때만 DM031 지금 값을 낸다(701 이면 내지 않는다).
+            self.start_pub.publish(Bool(data=self.auto_ready))
         msg = RobotStatus()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "odom"

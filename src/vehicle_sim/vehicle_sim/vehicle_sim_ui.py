@@ -65,6 +65,8 @@ class VehicleSimUI:
         ttk.Button(top, text="오류 주입", command=lambda: self._fault(21)).pack(side=tk.RIGHT, padx=3)
         ttk.Button(top, text="오류 해제", command=lambda: self._fault(0)).pack(side=tk.RIGHT, padx=3)
         ttk.Button(top, text="비상정지", command=self._toggle_estop).pack(side=tk.RIGHT, padx=3)
+        # 차량 「스타트」 · 「스톱」 — PLC 자동 운전 준비(DM031, start_request Bool, 2026-12-11).
+        ttk.Button(top, text="스타트/스톱", command=self._toggle_auto_ready).pack(side=tk.RIGHT, padx=3)
         ttk.Button(top, text="정지", command=self._stop).pack(side=tk.RIGHT, padx=3)
         # PLC 운전 모드(DM001) — 자동이면 RCS 자동 명령, 수동이면 수동 제어 화면 명령을 받는다.
         modes = ttk.Frame(root, padding=(8, 0))
@@ -98,6 +100,9 @@ class VehicleSimUI:
 
     def _toggle_estop(self) -> None:
         self.node.set_parameters([Parameter("estop", value=not self.node.estop_now)])
+
+    def _toggle_auto_ready(self) -> None:
+        self.node.set_parameters([Parameter("auto_ready", value=not self.node.auto_ready)])
 
     # ------------------------------------------------------------ 그리기
     def _tick(self) -> None:
@@ -213,8 +218,9 @@ class VehicleSimUI:
         error = "정상" if not s["error_code"] else f"{s['error_code']} {s['error_msg']}"
         plc = s.get("plc_state", "-") + (f" ({s['plc_error']})" if s.get("plc_error") else "")
         estop = "   비상정지" if s.get("estop") else ""
+        ready = "" if s.get("auto_ready", True) else "   외부 정지(DM031 0)"
         self.state_var.set(f"모드 {MODE_NAMES.get(s.get('mode'), s.get('mode'))}   상태 {s['state']}   "
-                           f"아웃트리거 {hold}   오류 {error}   PLC {plc}{estop}")
+                           f"아웃트리거 {hold}   오류 {error}   PLC {plc}{estop}{ready}")
         self.info_var.set(
             f"작업 {s['job_id'] or '-'}"
             + ("(끝남 — FINISH 기다림)" if s.get("job_done") and s["state"] == "HOLD" else "")

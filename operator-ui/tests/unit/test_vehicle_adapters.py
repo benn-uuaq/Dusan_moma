@@ -1,6 +1,6 @@
 """차량 어댑터 시험 — 가짜 차량 클라이언트로 명령 순서와 도착 판정을 본다.
 
-규칙은 AGV 담당 제어 노드(src/steer_agv, 2026-11-23)와 같다(vehicle_adapters · vehicle_sim):
+규칙은 AGV 담당 제어 노드(src/agv_controller/steer_agv)와 같다(vehicle_adapters · vehicle_sim):
   AMR     SetJob(새 job_id, 이번 이동 거리 m, radius) -> 차량이 STOP/PAUSE 면 RUNNING -> HOLD 이고 mv≈set 이면 도착
           일시정지 PAUSE(작업 유지) → 재개 RUNNING, 정지 STOP + job_cancel
   아웃트리거 고정 = 거리 0 SetJob + RUNNING → HOLD(hold SET), 해제 = FINISH → hold RELEASE

@@ -1,7 +1,7 @@
 # AGV 가상 차량(테스트 PLC + AGV 제어 노드) 사용법
 
 AGV 담당이 만든 **실제 차량 제어 프로그램**과 **테스트 PLC**를 PC 한 대에서 띄워, RCS 를 실제 차량에 붙이듯이
-시험하는 방법이다(2026-11-23 받음, 2026-11-24 새 판을 `src/steer_agv` 로 받음 — **고치지 않는다**).
+시험하는 방법이다(2026-11-23 받음, 2026-12-11 새 판을 `src/agv_controller/steer_agv` 로 받음 — 예전 자리 `src/steer_agv` 는 걷어냈다. **고치지 않는다**).
 
 우리 쪽 **AGV 시뮬레이터**(`vehicle_sim`)도 같은 규칙으로 맞춰 두었다. 둘의 쓰임새는 이렇게 나눈다.
 
@@ -20,10 +20,10 @@ AGV 담당이 만든 **실제 차량 제어 프로그램**과 **테스트 PLC**�
 
 ## 1. 들어 있는 것
 
-| 패키지 (`src/steer_agv/…`) | 하는 일 |
+| 패키지 (`src/agv_controller/steer_agv/…`) | 하는 일 |
 |---|---|
 | `steer_agv_controller_py` | **AGV 제어 노드** `QUAD_STEER_AGV_CONTROLLER` — `/vehicle/*` 서비스 · 상태를 열고 PLC 와 TCP(Keyence 상위 링크)로 10 ms 마다 주고받는다 |
-| `steer_agv_bringup` | 실행 파일(`controller.launch.py`)과 설정(`config/controller.yaml` — 기본 PLC 192.168.11.10:**8501**(실제 PLC 포트 — AGV 담당 실행 커맨드 `src/steer_agv/command` 도 8501). RCS 가 띄울 때 연결 설정 값으로 덮어 넘긴다) |
+| `steer_agv_bringup` | 실행 파일(`controller.launch.py`)과 설정(`config/controller.yaml` — 기본 PLC 192.168.11.10:**8501**(실제 PLC 포트 — AGV 담당 실행 커맨드 `src/agv_controller/steer_agv/command` 도 8501). RCS 가 띄울 때 연결 설정 값으로 덮어 넘긴다) |
 | `steer_agv_test_plc` | **테스트 PLC** — 127.0.0.1:8501 에서 PLC 대신 답하고, DM 값을 창에서 바꿀 수 있다 |
 | `steer_agv_operator_ui` | 제어 노드의 조작 패널만 따로 띄우기(`ros2 run steer_agv_operator_ui operator_ui`) |
 | `urdf` (패키지 이름 `steer_agv_description`) | 차량 모델 — RViz2 에서 이동 경로를 본다 |
@@ -31,13 +31,13 @@ AGV 담당이 만든 **실제 차량 제어 프로그램**과 **테스트 PLC**�
 | `steer_agv_sim_test` | Gazebo 주행 시험(Gazebo · `four_steer_amr_plugin` 필요 — 이 PC 에는 없다) |
 | `1.Documets/` | AGV 담당 문서 — 시나리오 · PLC 통신방식(DM 주소표) · 오류 코드 |
 
-인터페이스는 `src/vehicle_interfaces` 를 같이 쓴다(AGV 판에는 사본이 없다). 빌드:
+인터페이스는 `src/agv_controller/vehicle_interfaces` 를 같이 쓴다(2026-12-11 판 — `SetParms` 형상값 서비스가 더해졌다). 빌드:
 `colcon build --packages-select steer_agv_description steer_agv_bringup steer_agv_controller_py steer_agv_marker steer_agv_operator_ui steer_agv_sim_test steer_agv_test_plc`
 (소스 폴더는 바뀌지 않는다). AGV 노드의 일별 PLC · 주행 기록 폴더(`debug_log_dir`)는 기본값이 AGV 개발자 PC
 경로(`/home/rnd08/…`)라, RCS 는 띄울 때 `~/.ros/log/steer_agv_debug` 로 바꿔 넘긴다. 작업 끝(FINISH)은 `RobotControl.srv` 의 `string state` 로 보낸다 —
 `state = "FINISH"`(2026-11-23 AGV 측과 정함, 3S 판에 넣었던 `job_finish` 칸은 지웠다).
 
-차량 규칙의 근거는 AGV 담당 문서 **`src/steer_agv/1.Documets/시나리오`** 다(COMMAND · STATE 값, FINISH, 서비스 · 토픽 이름). RCS 와
+차량 규칙의 근거는 AGV 담당 문서 **`src/agv_controller/steer_agv/1.Documets/시나리오`** 다(COMMAND · STATE 값, FINISH, 서비스 · 토픽 이름). RCS 와
 `vehicle_sim` 은 이 문서와 제어 노드 코드(`steer_agv_controller_py`)에 맞춘다.
 
 ## 2. 빌드
@@ -83,7 +83,7 @@ IPv4 수동(또는 `nmcli connection modify <연결> +ipv4.addresses 192.168.11.
 덧붙이는 것은 `debug_log_dir:=~/.ros/log/steer_agv_debug`(PLC · 주행 기록)와 RCS 의 ROS 도메인뿐이다.
 
 ```bash
-ros2 launch steer_agv_bringup controller.launch.py marker_camera:=true device:=/dev/camera_qr calibration_file:="$HOME/dusan_ws/src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true
+ros2 launch steer_agv_bringup controller.launch.py marker_camera:=true device:=/dev/camera_qr calibration_file:="$HOME/dusan_ws/src/agv_controller/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true
 ```
 
 PLC 연결과 마커 카메라는 한 프로그램만 쥘 수 있어, RCS 가 노드를 띄워 두었으면(「RCS 에서 실행」) **연결권을 넘겨받는다**.
@@ -151,7 +151,7 @@ DM 칸에 값을 넣고 **Enter** 를 누르면 다음 읽기부터 반영된다
 | DM025 | 아웃트리거 고정 | 0 · 1 | HOLD 면 1, FINISH 면 0 이 된다 |
 | DM026 · 027 | 리프트 높이(float32 mm) | — | 리프트 보조가 채운다 |
 | DM030 | 비상정지 | 0 · 1 | 1 → RCS E1002 · 작업 정지 |
-| DM031 | 자동 운전 준비(차량 「스타트」 버튼) | 0 → 1 | 올라가는 순간 RCS 에 「자동 운전 준비」 알림만(`/vehicle/start_request`) — 계측은 RCS 「계측 시작」으로만(2026-12-10) |
+| DM031 | 자동 운전 준비(차량 「스타트」 · 「스톱」) | 1 · 0 | 노드가 지금 값을 `/vehicle/start_request`(std_msgs/Bool, 2026-12-11)로 늘 낸다 — 1 자동 운전 대기, 0 외부 정지(노드가 출발 · 리프트 · 형상값을 거절). RCS 는 0 → 1 · 1 → 0 을 알리기만 한다 — 계측은 RCS 「계측 시작」으로만(2026-12-10) |
 | DM031 | 자동 운전 준비 풀림(차량 「스톱」 등) | 1 → 0 | RCS 에 「차량 「스톱」 — 자동 운전 준비가 풀렸습니다」 알림(`/diagnostics` auto_ready). RCS 맨 아래 「운전 준비」 칸이 늘 DM031 을 보인다(2026-12-10) |
 | DM050 · 051 | 앞 · 뒤 장애물 | bit0(1) 정지 · bit1(2) 감속 | 1 → RCS 가 작업을 일시정지 |
 | DM060 | 배터리 잔량 | 0.1 % 단위 (750 = 75 %) | 상단 배터리 |

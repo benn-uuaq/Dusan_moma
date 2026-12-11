@@ -10,7 +10,7 @@
            -p plc_writes_enabled:=<쓰기> -p debug_ui:=<조작 패널> -p debug_log_dir:=~/.ros/log/steer_agv_debug
            -p camera_required:=<마커 노드를 함께 띄우면 true>
            -p max_lift_height:=<차량 설정 「리프트 한계 높이」 m>
-         AGV 담당 실행 커맨드(src/steer_agv/command — ros2 launch steer_agv_bringup controller.launch.py …)의
+         AGV 담당 실행 커맨드(src/agv_controller/steer_agv/command — ros2 launch steer_agv_bringup controller.launch.py …)의
          agv_controller 와 같다. 런치가 같이 띄우는 robot_state_publisher(TF · RViz 용)는 RCS 에 필요 없어 안 띄운다.
   안 띄움 - 차량 제어가 「ROS 차량 노드 고정」이 아니거나 AGV 제어 노드가 「외부」일 때
          - 이 PC 에 agv_controller 가 이미 돌거나, 다른 노드(다른 PC 의 AGV 노드 · vehicle_sim)가
@@ -71,7 +71,8 @@ MARKER_DEVICE = "/dev/camera_qr"
 #: 예전 기본값 — 저장값이 이것이고 /dev/camera_qr 가 있으면 그쪽을 쓴다(예전 기본값이 남은 PC 에서 703).
 OLD_MARKER_DEVICE = "/dev/video2"
 #: 보정 파일을 비워 두면 찾는 자리 — AGV 담당이 ChArUco 로 잰 1152×864 웹캠 보정값(설치본에 안 들어간다).
-MARKER_CALIBRATION = Path("src") / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
+MARKER_CALIBRATION = (Path("src") / "agv_controller" / "steer_agv" / "steer_agv_marker" / "config"
+                      / "camera_1152x864.yaml")
 #: 연결권 넘기기 요청(「AGV 테스트 PLC」 실행 스크립트의 프로세스 번호) · RCS 의 답(released / wait <까닭>).
 HANDOVER_PATH = Path.home() / ".ros" / "smr_agv_handover"
 HANDOVER_REPLY_PATH = Path.home() / ".ros" / "smr_agv_handover.reply"
@@ -179,7 +180,7 @@ class AgvNodeSupervisor(QObject):
 
     # ------------------------------------------------------------------ 마커 · 카메라 TF
     def marker_calibration_path(self) -> Path | None:
-        """마커 노드의 카메라 보정 파일. 칸이 비면 워크스페이스 src/steer_agv/…/camera_1152x864.yaml."""
+        """마커 노드의 카메라 보정 파일. 칸이 비면 워크스페이스 src/agv_controller/steer_agv/…/camera_1152x864.yaml."""
         if self.marker_calibration.strip():
             path = Path(self.marker_calibration.strip()).expanduser()
             return path if path.is_file() else None

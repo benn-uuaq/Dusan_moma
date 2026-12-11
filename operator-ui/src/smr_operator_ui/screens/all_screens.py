@@ -732,7 +732,7 @@ class SettingsMenuScreen(BaseScreen):
         super().__init__("설정 / 진단", "장비 설정과 운전 기록을 관리합니다.")
         self.setObjectName("SettingsScreen")
         grid=QGridLayout(); grid.setSpacing(14); self.body.addLayout(grid,1)
-        items=(("manual","수동 제어","AMR·리프트·아웃트리거"),("cobot_manual","Cobot 수동 제어","연결·전원·프로그램 제어"),("scan_setup","스캔 작업 설정","시작 높이·로봇 베이스·홀더 치수"),("io","I/O 상태","로봇·PLC 입출력 진단"),("connection","연결 설정","협동로봇·PLC·ERUT"),("system","시스템 설정","장비·기록 위치·보존 기간"),("cobot","Cobot 설정","검사 작업 슬롯"),("vehicle","차량 설정","폭·거리 유지·리프트·속도"),("tpac_bridge","TPAC 설정 / TCP 인코딩","로봇 값을 외부 Modbus로 중계"),("errors","오류 로그","활성 오류 해제·과거 기록"),("logs","로그 파일","기록 파일 보기·내보내기·삭제"),("modes","운전 모드 저장","작업 조건 묶음 저장·불러오기"))
+        items=(("manual","수동 제어","AMR·리프트·아웃트리거"),("cobot_manual","Cobot 수동 제어","연결·전원·프로그램 제어"),("scan_setup","스캔 작업 설정","시작 높이·로봇 베이스·홀더 치수"),("io","I/O 상태","로봇·PLC 입출력 진단"),("connection","연결 설정","협동로봇·PLC·ERUT"),("system","시스템 설정","장비·기록 위치·보존 기간"),("cobot","Cobot 설정","검사 작업 슬롯"),("vehicle","차량 설정","센서 거리·모재 거리·리프트·속도"),("tpac_bridge","TPAC 설정 / TCP 인코딩","로봇 값을 외부 Modbus로 중계"),("errors","오류 로그","활성 오류 해제·과거 기록"),("logs","로그 파일","기록 파일 보기·내보내기·삭제"),("modes","운전 모드 저장","작업 조건 묶음 저장·불러오기"))
         for i,(key,title,desc) in enumerate(items):
             # key를 기본 인자로 고정한다. 그렇지 않으면 모든 lambda가
             # 반복문의 마지막 key만 참조하게 된다.
@@ -1117,24 +1117,34 @@ class SystemSettingsScreen(FormScreen):
 class VehicleSettingsScreen(FormScreen):
     """차량(AGV · 리프트) 설정 — 원주 거리 환산 · 리프트 한계 · 그리퍼 접촉 위치 높이 · 상승 한계 · 주행 속도.
 
-    차량은 모재(벽)에서 모재 거리(850 mm 고정, 2026-12-08)만큼 떨어져, 차량 폭의 가운데를 기준으로
-    모재를 돈다. 모재 표면에서 s 만큼 옮기려면 차량은 s × R_v ÷ R 만큼 달려야 한다(R = 모재 반지름,
-    R_v = 모재 중심 ↔ 차량 중심) — 거리와 이 화면의 차량 폭 · 거리 센서 간격으로 RCS 가 환산한다.
+    차량은 가이드 센서(모재 거리 센서)가 모재에서 모재 목표 거리(처음 850 mm — 2026-12-08 에 고정했다가
+    2026-12-11 다시 입력칸)가 되게 붙어 차량 중심을 기준으로 모재를 돈다. 모재 표면에서 s 만큼 옮기려면 차량은
+    s × R_v ÷ R 만큼 달려야 한다(R = 모재 반지름, R_v = 모재 중심 ↔ 차량 중심).
 
     거리 센서 두 개(간격 g, 차량 가운데에서 양쪽 g/2)는 차량 옆면에 수직으로 모재까지를 재고, 차량은 둘 다
-    850 이 되게 붙는다. 센서 빛은 모재 맨 앞(차량 가운데 앞)이 아니라 g/2 옆에 닿아, 차량 옆면은 모재 맨 앞에서
-    850 보다 h = R − √(R² − (g/2)²) 만큼 가깝다(2026-12-09, 센서 간격 806 mm). 그래서
-    R_v = √(R² − (g/2)²) + 850 + 폭/2 — 센서 간격 0 이면 예전 식 R + 850 + 폭/2 와 같다.
+    850 이 되게 붙는다. 센서 빛은 모재 맨 앞(차량 가운데 앞)이 아니라 g/2 옆에 닿아, 차량 가운데 쪽은 모재가
+    볼록해 센서 면이 모재 맨 앞에서 850 보다 h = R − √(R² − (g/2)²) 만큼 가깝다(2026-12-09, 센서 간격 806 mm).
+    차량 중심은 센서 면에서 가이드 센서 거리 b(AGV 중심 → 가이드 센서, 2026-12-11 — 예전에는 차량 폭 ÷ 2)만큼
+    더 바깥이라 R_v = √(R² − (g/2)²) + 850 + b — 센서 간격 0 이면 R + 850 + b.
+
+    AGV 노드 형상값(SetParms, 2026-12-11) — 「가이드 센서 거리」(AGV 중심 → 가이드 센서, body_offset) ·
+    「모재 목표 거리」(standoff) · 모재 반지름을 RCS 가 노드에 넣는다(VehicleParmsSync).
     """
 
-    WIDTH_FIELD = "차량 폭"
+    #: 예전 「차량 폭」 저장 키 — 주행 환산의 차량 중심을 폭 ÷ 2 로 잡던 칸. 2026-12-11 가이드 센서 거리로 바꾸며
+    #: 뺐다(저장된 옛 값은 읽지 않는다).
+    OLD_WIDTH_FIELD = "차량 폭"
     #: 모재 거리 센서(레이저) 두 개 사이 [mm] — 차량 진행 방향, 차량 가운데에서 양쪽 반씩(2026-12-09 도면 806.16).
     SENSOR_GAP_FIELD = "거리 센서 간격"
-    #: 예전 「모재 거리 유지」 입력칸 이름(저장 키). 화면에서 뺐다 — 저장된 옛 값은 읽지 않는다.
-    STANDOFF_FIELD = "모재 거리 유지"
-    #: 벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08). SetJob.standoff 로 차량에 싣고 주행 배율에 쓴다.
-    #: 차량 가이드 센서 값(sen1 · sen2)은 차량 상태 화면에 보이기만 한다 — 주행 중에 튀는 값은 보지 않는다.
-    STANDOFF_MM = 850.0
+    #: 차량 안쪽 면 ↔ 모재 표면 목표 거리 [mm] (2026-12-11 다시 입력칸, 처음 850). SetParms · SetJob.standoff 로
+    #: 차량에 싣고 주행 배율에 쓴다. 차량 가이드 센서 값(sen1 · sen2)은 차량 상태 화면에 보이기만 한다.
+    STANDOFF_FIELD = "모재 목표 거리"
+    #: 예전 「모재 거리 유지」 입력칸 이름(저장 키) — 2026-12-08 에 850 고정으로 뺐던 칸이다. 그 옛 저장값은 읽지
+    #: 않는다(새 칸은 처음 850 에서 시작한다).
+    OLD_STANDOFF_FIELD = "모재 거리 유지"
+    #: AGV 중심 → 가이드 센서 거리 [mm] — SetParms.body_offset 이자 주행 환산의 센서 면 ↔ 차량 중심(2026-12-11,
+    #: 우선 600).
+    BODY_OFFSET_FIELD = "가이드 센서 거리"
     LIFT_MAX_FIELD = "리프트 한계 높이"
     #: 예전 「로봇팔 하강 한계」(그리퍼 접촉 높이) 저장 키 — 2026-12-09 에 뺐다(높이는 스캔 시작 높이로 셈한다).
     #: 저장된 옛 값은 읽지 않는다.
@@ -1158,13 +1168,15 @@ class VehicleSettingsScreen(FormScreen):
     BATTERY_MIN_FIELD = "배터리 최소"
     #: 예전 칸 이름 — 저장된 설정에 이것만 있으면 그 값을 옮겨 쓴다.
     OLD_ALIGN_FIELD = "곡판 QR 정렬 최대 시간"
-    #: 처음 값. 폭 0 이면 배율 1(예전과 같다).
-    DEFAULTS = {WIDTH_FIELD: 0, SENSOR_GAP_FIELD: 806, LIFT_MAX_FIELD: 5000,
+    #: 처음 값.
+    DEFAULTS = {SENSOR_GAP_FIELD: 806, STANDOFF_FIELD: 850, BODY_OFFSET_FIELD: 600,
+                LIFT_MAX_FIELD: 5000,
                 REACH_FIELD: 1600, SPEED_FIELD: 100,
                 ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
-        WIDTH_FIELD: "차량 폭 (모재 쪽 면 ↔ 바깥 면)",
         SENSOR_GAP_FIELD: "거리 센서 간격 (모재 거리 센서 두 개 사이)",
+        STANDOFF_FIELD: "모재 목표 거리 (가이드 센서 ↔ 모재 표면)",
+        BODY_OFFSET_FIELD: "가이드 센서 거리 (AGV 중심 → 가이드 센서)",
         LIFT_MAX_FIELD: "리프트 한계 높이",
         LIFT_SPEED_FIELD: "리프트 속도",
         REACH_FIELD: "로봇팔 상승 한계 (로봇 베이스 기준 플랜지 높이)",
@@ -1185,11 +1197,18 @@ class VehicleSettingsScreen(FormScreen):
         self.reach_label = QLabel("-")
         for label in (self.center_label, self.scale_label, self.reach_label):
             label.setWordWrap(True)
-        width = mm(self.DEFAULTS[self.WIDTH_FIELD], 5000)
         sensor_gap = mm(self.DEFAULTS[self.SENSOR_GAP_FIELD], 3000)
         sensor_gap.setToolTip("모재까지 거리를 재는 레이저 센서 두 개 사이(차량 진행 방향). 차량은 두 센서가 모두 "
-                              f"{self.STANDOFF_MM:,.0f} mm 가 되게 붙는데, 둥근 모재에서는 센서가 모재 맨 앞이 아닌 "
+                              "모재 목표 거리가 되게 붙는데, 둥근 모재에서는 센서가 모재 맨 앞이 아닌 "
                               "옆을 재서 차량이 그만큼 더 붙습니다 — 주행 거리 환산에 넣습니다. 0 이면 넣지 않습니다.")
+        standoff = mm(self.DEFAULTS[self.STANDOFF_FIELD], 5000)
+        standoff.setToolTip("가이드 센서 두 개가 모두 모재 표면에서 이 거리가 되게 붙어 돕니다(차량 안쪽 면 ↔ 모재). "
+                            "AGV 노드 형상값(SetParms standoff)과 주행 작업(SetJob · 정렬)에 실어 보내고, 주행 거리 "
+                            "환산에도 씁니다.")
+        body_offset = mm(self.DEFAULTS[self.BODY_OFFSET_FIELD], 5000)
+        body_offset.setToolTip("AGV 중심에서 가이드 센서(모재 거리 센서)까지의 거리 — 주행 거리 환산의 센서 면 ↔ "
+                               "차량 중심이고, AGV 노드 형상값(SetParms body_offset)으로도 넣습니다(차량이 서 있고 "
+                               "작업이 없을 때 노드가 받습니다).")
         # 상한은 AGV 노드가 받는 값(SetJob.set_speed ≤ 0.98 m/s — 차량 MAX_SPEED 980 mm/s, 2026-11-23).
         speed = mm(self.DEFAULTS[self.SPEED_FIELD], self.MAX_SPEED_MM_S, " mm/s")
         speed.setMinimum(10)
@@ -1211,15 +1230,18 @@ class VehicleSettingsScreen(FormScreen):
         reach = mm(self.DEFAULTS[self.REACH_FIELD], 3000)
         super().__init__(
             "vehicle", "차량 설정",
-            f"차량은 거리 센서 두 개가 모두 모재(벽)에서 {self.STANDOFF_MM:,.0f} mm(고정)가 되게 붙어 차량 폭의 가운데를 "
-            "기준으로 모재를 돕니다 — 모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 차량 폭 · "
+            "차량은 가이드 센서 두 개가 모두 모재(벽)에서 모재 목표 거리가 되게 붙어 차량 중심을 기준으로 모재를 "
+            "돕니다 — 모재 표면에서 200 mm 옮기려면 차량은 그보다 더 달려야 해서, 이 거리와 가이드 센서 거리 · "
             "거리 센서 간격으로 이동 거리를 환산합니다(둥근 모재에서는 센서가 모재 옆을 재서 차량이 그만큼 더 붙습니다). "
             "로봇팔 상승 한계는 로봇 베이스 기준 플랜지 높이입니다. 태스크 v7 은 스캔 작업 설정의 스캔 시작 높이로 "
             "리프트와 그리퍼 부착 높이(플랜지 Z)를 정합니다 — 리프트는 구역 위 끝이 팔 상승 한계에 들어오는 가장 "
-            "낮은 높이(리프트 한계 높이까지)로 올리고, 나머지는 플랜지 Z 로 맞춥니다.",
+            "낮은 높이(리프트 한계 높이까지)로 올리고, 나머지는 플랜지 Z 로 맞춥니다. 가이드 센서 거리 · 모재 목표 "
+            "거리 · 모재 반지름은 AGV 노드 형상값(SetParms)으로 차량 노드와 이어질 때 · 저장할 때 · 모재 크기가 "
+            "바뀔 때 넣습니다.",
             [
                 ("주행 · 원주 이동 환산", None),
-                (self.WIDTH_FIELD, width),
+                (self.STANDOFF_FIELD, standoff),
+                (self.BODY_OFFSET_FIELD, body_offset),
                 (self.SENSOR_GAP_FIELD, sensor_gap),
                 ("벽 ↔ 차량 중심", self.center_label),
                 ("주행 배율", self.scale_label),
@@ -1234,23 +1256,24 @@ class VehicleSettingsScreen(FormScreen):
             ],
             columns=2,
         )
-        for box in (width, sensor_gap, lift_max, reach, speed):
+        for box in (body_offset, sensor_gap, standoff, lift_max, reach, speed):
             box.valueChanged.connect(lambda _v: self._update_derived())
         self._update_derived()
 
     def _number(self, field: str) -> float:
         return float(self.values().get(field, self.DEFAULTS[field]) or 0.0)
 
-    def width_mm(self) -> float:
-        return self._number(self.WIDTH_FIELD)
-
     def sensor_gap_mm(self) -> float:
         """모재 거리 센서 두 개 사이 [mm] (2026-12-09)."""
         return self._number(self.SENSOR_GAP_FIELD)
 
     def standoff_mm(self) -> float:
-        """벽 ↔ 차량 센서 면 거리 [mm] — 850 고정(2026-12-08, 화면 입력칸은 뺐다)."""
-        return self.STANDOFF_MM
+        """모재 목표 거리 — 차량 안쪽 면 ↔ 모재 표면 [mm] (2026-12-11 다시 입력칸, 처음 850)."""
+        return self._number(self.STANDOFF_FIELD)
+
+    def body_offset_mm(self) -> float:
+        """가이드 센서 거리 — AGV 중심 → 가이드 센서 [mm] (SetParms.body_offset, 2026-12-11)."""
+        return self._number(self.BODY_OFFSET_FIELD)
 
     def lift_max_mm(self) -> float:
         return self._number(self.LIFT_MAX_FIELD)
@@ -1293,7 +1316,7 @@ class VehicleSettingsScreen(FormScreen):
         return self.align_time_s()
 
     def sensor_sag_mm(self, diameter_mm: float | None = None) -> float:
-        """센서 처짐 h = R − √(R² − (간격/2)²) [mm] — 차량 옆면이 모재 맨 앞에 850 보다 이만큼 더 붙는다.
+        """센서 처짐 h = R − √(R² − (간격/2)²) [mm] — 센서 면이 모재 맨 앞에 850 보다 이만큼 더 붙는다.
 
         센서가 모재를 못 보면(지름 ≤ 간격) R 로 둔다(sensors_miss 가 그 까닭을 준다). 지름을 모르면 0.
         """
@@ -1313,11 +1336,14 @@ class VehicleSettingsScreen(FormScreen):
                 "함께 볼 수 없습니다 — 차량이 모재를 따라 돌 수 없습니다(차량 설정 「거리 센서 간격」 확인)")
 
     def center_distance_mm(self, diameter_mm: float | None = None) -> float:
-        """벽(모재 맨 앞) ↔ 차량 중심(회전 · 주행 기준점) = 모재 거리(850 고정) + 차량 폭 ÷ 2 − 센서 처짐."""
-        return self.standoff_mm() + self.width_mm() / 2.0 - self.sensor_sag_mm(diameter_mm)
+        """벽(모재 맨 앞) ↔ 차량 중심(회전 · 주행 기준점) = 모재 목표 거리 + 가이드 센서 거리 − 센서 처짐."""
+        return self.standoff_mm() + self.body_offset_mm() - self.sensor_sag_mm(diameter_mm)
 
     def travel_scale(self, diameter_mm: float | None = None) -> float:
-        """차량 주행 배율 R_v ÷ R = (√(R² − (센서 간격/2)²) + 850 + 차량 폭/2) ÷ R. 모재 지름을 모르면 1."""
+        """차량 주행 배율 R_v ÷ R = (√(R² − (센서 간격/2)²) + 모재 목표 거리 + 가이드 센서 거리) ÷ R.
+
+        지름을 모르면 1. 가이드 센서 거리 = AGV 중심 → 가이드 센서(2026-12-11, 예전 차량 폭 ÷ 2).
+        """
         diameter = self._diameter_mm if diameter_mm is None else float(diameter_mm)
         radius = diameter / 2.0
         if radius <= 0:
@@ -1332,31 +1358,34 @@ class VehicleSettingsScreen(FormScreen):
     def _update_derived(self) -> None:
         if self._diameter_mm > 0 and self.sensor_gap_mm() > 0:
             self.center_label.setText(
-                f"{self.center_distance_mm():,.0f} mm = 모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2 "
-                f"{self.width_mm() / 2.0:,.0f} − 센서 처짐 {self.sensor_sag_mm():,.1f} "
+                f"{self.center_distance_mm():,.0f} mm = 모재 목표 거리 {self.standoff_mm():,.0f} + 가이드 센서 거리 "
+                f"{self.body_offset_mm():,.0f} − 센서 처짐 {self.sensor_sag_mm():,.1f} "
                 f"(모재 지름 {self._diameter_mm:,.0f} · 센서 간격 {self.sensor_gap_mm():,.0f})")
         else:
             self.center_label.setText(
-                f"{self.center_distance_mm():,.0f} mm (모재 거리 {self.STANDOFF_MM:,.0f} 고정 + 폭 ÷ 2)")
+                f"{self.center_distance_mm():,.0f} mm (모재 목표 거리 {self.standoff_mm():,.0f} + 가이드 센서 거리 "
+                f"{self.body_offset_mm():,.0f})")
         self.reach_label.setText(
             f"플랜지가 로봇 베이스보다 {self.reach_mm():,.0f} mm 위까지 · 리프트까지 "
             f"{self.top_limit_mm():,.0f} mm (+ 리프트 한계 — 바닥 높이는 스캔 작업 설정의 로봇 베이스 높이를 "
             f"더합니다)")
         if self._diameter_mm > 0:
             scale = self.travel_scale()
-            # 예시 거리(표면 200)는 빼고 쓰는 값만 적는다 — 배율은 입력한 폭 · 거리 유지로 바로 바뀐다.
+            # 예시 거리(표면 200)는 빼고 쓰는 값만 적는다 — 배율은 입력한 거리들로 바로 바뀐다.
             miss = self.sensors_miss()
             self.scale_label.setText(
                 f"⚠ {miss}" if miss else
-                f"× {scale:.3f} = (√(R² − (센서 간격/2)²) + 모재 거리 {self.STANDOFF_MM:,.0f} + 차량 폭/2) ÷ R, "
+                f"× {scale:.3f} = (√(R² − (센서 간격/2)²) + 모재 목표 거리 {self.standoff_mm():,.0f} + 가이드 센서 거리 "
+                f"{self.body_offset_mm():,.0f}) ÷ R, "
                 f"R = 모재 지름 {self._diameter_mm:,.0f} mm ÷ 2")
         else:
             self.scale_label.setText("모재 지름을 받으면 계산합니다")
 
     def apply_values(self, values: dict[str, object]) -> None:
         values = dict(values)
-        values.pop(self.STANDOFF_FIELD, None)        # 옛 입력값 — 850 고정이라 읽지 않는다(2026-12-08)
+        values.pop(self.OLD_STANDOFF_FIELD, None)    # 옛 「모재 거리 유지」 — 읽지 않는다(2026-12-08 · 12-11)
         values.pop(self.OLD_CONTACT_FIELD, None)     # 옛 「로봇팔 하강 한계」 — 칸을 뺐다(2026-12-09)
+        values.pop(self.OLD_WIDTH_FIELD, None)       # 옛 「차량 폭」 — 가이드 센서 거리로 바꿨다(2026-12-11)
         if self.ALIGN_FIELD not in values and values.get(self.OLD_ALIGN_FIELD):
             values[self.ALIGN_FIELD] = values[self.OLD_ALIGN_FIELD]     # 예전 「곡판 QR 정렬 최대 시간」
         super().apply_values(values)
@@ -1714,7 +1743,7 @@ class ConnectionSettingsScreen(FormScreen):
         # 외부 PC 주소 — 외부 PC 에서 받을 때 그 PC 를 확인(ping)하는 데 쓴다. ROS 는 주소가 아니라 같은 도메인으로 붙는다.
         external_pc = line(""); external_pc.setPlaceholderText("예: 192.168.11.13 (확인용)")
         marker_calibration = line("")
-        marker_calibration.setPlaceholderText("비우면 src/steer_agv/…/camera_1152x864.yaml")
+        marker_calibration.setPlaceholderText("비우면 src/agv_controller/steer_agv/…/camera_1152x864.yaml")
         # PLC 연결 상태 — 차량 상태(robot_status.error_code 701)로 본다(입력칸이 아니라 표시).
         self.plc_state_label = QLabel("● 모름"); self.plc_state_label.setWordWrap(True)
         self.plc_state_label.setProperty("plc", "unknown")
@@ -1738,7 +1767,7 @@ class ConnectionSettingsScreen(FormScreen):
                 ("PLC 명령 쓰기",combo(self.PLC_WRITE_MODES)),
                 ("AGV 조작 패널",combo(self.AGV_PANEL_MODES)),
                 # 곡판 ALIGN 용 마커 노드(2026-11-30) — RCS 가 AGV 노드와 함께 띄운다. 보정 파일을 비우면
-                # 워크스페이스 src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml. 카메라는 현장 PC 의
+                # 워크스페이스 src/agv_controller/steer_agv/steer_agv_marker/config/camera_1152x864.yaml. 카메라는 현장 PC 의
                 # udev 고정 이름 /dev/camera_qr(AGV 담당 실행 명령과 같다, 2026-12-02 — 예전 /dev/video2).
                 ("마커 카메라",line("/dev/camera_qr")),
                 ("마커 보정 파일",marker_calibration),

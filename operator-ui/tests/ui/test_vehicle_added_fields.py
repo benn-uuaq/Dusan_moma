@@ -627,8 +627,33 @@ def test_auto_ready_is_read_from_the_agv_diagnostics(qtbot) -> None:
     client._on_diagnostics(_diagnostics(2, auto_ready=False))
     assert seen == [1, 0] and client.auto_ready == 0
     client._plc_mode_time -= client.STALE_S + 1
+    client._auto_ready_time -= client.STALE_S + 1
     client._check_online()
     assert seen == [1, 0, -1], "진단이 끊기면 마지막 값을 그대로 두지 않는다"
+
+
+def test_start_request_bool_is_the_auto_ready_flag(qtbot) -> None:
+    """2026-12-11 AGV 판 — <ns>/start_request 는 std_msgs/Bool: true 자동 운전 대기 · false 외부 정지(DM031).
+    상태 주기로 늘 오므로 바뀔 때만 알리고, 0 → 1 에서만 차량 「스타트」(start_requested)를 낸다."""
+    from types import SimpleNamespace as NS
+
+    from smr_operator_ui.services.vehicle_client import VehicleClient
+
+    client = VehicleClient()
+    seen, starts = [], []
+    client.auto_ready_changed.connect(seen.append)
+    client.start_requested.connect(lambda: starts.append(1))
+    client._on_start_request(NS(data=True))           # 모름 → 1 (노드에 처음 붙음) — 스타트로 알리지 않는다
+    client._on_start_request(NS(data=True))
+    assert seen == [1] and starts == []
+    client._on_start_request(NS(data=False))          # 외부 정지
+    client._on_start_request(NS(data=True))           # 차량 「스타트」
+    assert seen == [1, 0, 1] and starts == [1]
+    client._on_diagnostics(_diagnostics(2))           # 진단에 auto_ready 칸이 없어도 start_request 가 살아 있으면 둔다
+    assert client.auto_ready == 1
+    client._auto_ready_time -= client.STALE_S + 1
+    client._check_online()
+    assert client.auto_ready == -1, "start_request 와 진단이 다 끊기면 모름"
 
 
 def test_vehicle_stop_shows_a_notice_and_the_bottom_bar_follows(qtbot, monkeypatch) -> None:
@@ -644,8 +669,7 @@ def test_vehicle_stop_shows_a_notice_and_the_bottom_bar_follows(qtbot, monkeypat
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=False))
     assert "아님" in bar.ready_label.text()
     assert "스톱" not in window.main_screen.activity_label.text(), "처음 받은 0 은 알리지 않는다"
-    window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=True))
-    window.vehicle.start_requested.emit()            # 노드는 같은 0 → 1 에 start_request 를 낸다
+    window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=True))     # 0 → 1 이면 start_requested 도 낸다
     assert "준비됨" in bar.ready_label.text() and bar.ready_label.property("mode") == "auto"
     assert "스타트" in window.main_screen.activity_label.text()
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=False))
@@ -658,10 +682,12 @@ def test_vehicle_stop_shows_a_notice_and_the_bottom_bar_follows(qtbot, monkeypat
     window.vehicle._on_diagnostics(_diagnostics(0, auto_ready=False))
     assert "「코봇」(수동)" in window.main_screen.activity_label.text(), "자동 모드가 풀려 준비가 내려간 것도 알린다"
 
-    window.main_screen.show_activity("다른 알림")
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=True))
+    assert "스타트" in window.main_screen.activity_label.text(), "0 → 1 은 진단으로 와도 차량 「스타트」로 알린다"
+    window.main_screen.show_activity("다른 알림")
     window.vehicle._plc_mode_time -= window.vehicle.STALE_S + 1
-    window.vehicle._check_online()                   # 진단 끊김 → 모름
+    window.vehicle._auto_ready_time -= window.vehicle.STALE_S + 1
+    window.vehicle._check_online()                   # 진단 · start_request 끊김 → 모름
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=False))
     assert window.main_screen.activity_label.text() == "다른 알림", "모름을 거친 변화(노드 재접속)는 알리지 않는다"
     window.close()

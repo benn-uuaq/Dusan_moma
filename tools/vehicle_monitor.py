@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """차량 노드 통신 모니터 — 시험용, RCS 바깥에서 따로 띄운다 (2026-12-01).
 
-RCS 와 AGV 제어 노드(src/steer_agv) 사이에 오가는 것을 같은 ROS 도메인에서 엿본다.
+RCS 와 AGV 제어 노드(src/agv_controller/steer_agv) 사이에 오가는 것을 같은 ROS 도메인에서 엿본다.
 **구독만 한다** — 차량 · 로봇에 아무것도 보내지 않는다.
 
   토픽
     /<ns>/robot_status          RobotStatus       차량 상태 — 표로 보이고, 바뀐 칸을 기록에 남긴다
     /<ns>/last_job_request      DiagnosticStatus  AGV 노드가 내는 set_job · lift_control 요청 값과 결과(접수 · 거절)
-    /<ns>/start_request         Empty             차량 「작업 시작」 버튼
+    /<ns>/start_request         Bool              PLC 자동 운전 준비(DM031) — true 대기 · false 외부 정지(2026-12-11)
     /<ns>/robot_estop           Bool              AGV 가 내는 비상정지
     /robot/command/vehicle_ready Int32            RCS → 로봇 노드 「차량 고정 확인」(로봇 레지스터 309)
     /diagnostics                DiagnosticArray   「steer_agv: PLC feedback」 — PLC 연결 · 모드 · 상태
@@ -214,7 +214,7 @@ class RosSide:
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.qos import DurabilityPolicy, QoSProfile
         from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
-        from std_msgs.msg import Bool, Empty, Int32
+        from std_msgs.msg import Bool, Int32
         from vehicle_interfaces.msg import RobotStatus
 
         self.queue: queue.Queue = queue.Queue()
@@ -232,7 +232,7 @@ class RosSide:
                                                      if isinstance(m.level, bytes) else int(m.level),
                                                      "message": m.message,
                                                      "values": [(kv.key, kv.value) for kv in m.values]})), job_qos)
-        n.create_subscription(Empty, self.topic("start_request"), lambda _m: put(("start",)), 10)
+        n.create_subscription(Bool, self.topic("start_request"), lambda m: put(("start", bool(m.data))), 10)
         n.create_subscription(Bool, self.topic("robot_estop"), lambda m: put(("estop", bool(m.data))), 10)
         n.create_subscription(Int32, "/robot/command/vehicle_ready", lambda m: put(("ready", int(m.data))), 10)
         n.create_subscription(DiagnosticArray, "/diagnostics", self._on_diagnostics, 10)
@@ -441,7 +441,12 @@ def build_window(ns: str, domain_text: str, agv_log_dir: str, ros: RosSide | Non
             elif kind == "job":
                 self.on_job(item[1])
             elif kind == "start":
-                self.add(Event(datetime.now(), "명령", "차량→RCS", self.topic("start_request"), "작업 시작 버튼"))
+                # 상태 주기로 늘 오므로 바뀔 때만 남긴다(2026-12-11 Bool 판).
+                if item[1] != getattr(self, "auto_ready", None):
+                    self.add(Event(datetime.now(), "상태", "차량→RCS", self.topic("start_request"),
+                                   "자동 운전 대기(DM031 1)" if item[1] else "외부 정지 — 자동 운전 불가(DM031 0)",
+                                   bad=not item[1]))
+                self.auto_ready = item[1]
             elif kind == "estop":
                 if item[1] != self.estop:
                     self.add(Event(datetime.now(), "상태", "차량", self.topic("robot_estop"),

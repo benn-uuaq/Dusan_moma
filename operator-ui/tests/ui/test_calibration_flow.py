@@ -17,10 +17,11 @@ def _window(qtbot):
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     window._work_area_extra = {"eoat_w_mm": 0.0, "eoat_h_mm": 0.0, "eoat_type": 0.0}
-    # 모재 거리는 850 mm 고정이다(2026-12-08). 이 파일은 구역 배치만 보므로 거리 0 · 거리 센서 간격 0(배율 = 폭만)
-    # 으로 둔다 — 850 · 센서 간격 806 환산은 test_vehicle_settings 가 본다.
+    # 모재 목표 거리 850 · 가이드 센서 거리 600 이 처음 값이다. 이 파일은 구역 배치만 보므로 셋 다 0(배율 1)
+    # 으로 둔다 — 실제 환산은 test_vehicle_settings 가 본다.
     vehicle = window.screens["vehicle"]
-    vehicle.STANDOFF_MM = 0.0
+    vehicle.field(vehicle.STANDOFF_FIELD).setValue(0)
+    vehicle.field(vehicle.BODY_OFFSET_FIELD).setValue(0)
     vehicle.field(vehicle.SENSOR_GAP_FIELD).setValue(0)
     return window
 
@@ -241,16 +242,16 @@ def test_prepared_area_is_placed_on_the_whole_circumference(qtbot):
 def test_vehicle_goes_to_the_same_angle_on_its_own_track(qtbot):
     """차량은 모재에서 떨어진 바깥 궤적을 돈다 — x 에 주행 배율을 곱한다(2026-11-09).
 
-    ERUT 의 x 는 검사면 둘레(π × 지름) 위 거리다. 배율 = (R + 거리 유지 + 차량 폭/2) ÷ R
-    — 지름 1690(R 845)에 폭 169 · 거리 0 이면 1.1 배라, 구역 1000~1600 의 가운데 1300 은
+    ERUT 의 x 는 검사면 둘레(π × 지름) 위 거리다. 배율 = (R + 모재 목표 거리 + 가이드 센서 거리) ÷ R
+    — 지름 1680(R 840)에 가이드 센서 거리 84 · 목표 거리 0 이면 1.1 배라, 구역 1000~1600 의 가운데 1300 은
     차량 1430 mm 다.
     """
     window = _window(qtbot)
     _tap(window)
     window.erut_session._calibrated = True
-    window.main_screen.orbit_view.set_target_dimensions(1.69, 6.0)
+    window.main_screen.orbit_view.set_target_dimensions(1.68, 6.0)
     vehicle = window.screens["vehicle"]
-    vehicle.field(vehicle.WIDTH_FIELD).setValue(169)
+    vehicle.field(vehicle.BODY_OFFSET_FIELD).setValue(84)
     targets: list[float] = []
     window.amr.move_to = lambda distance, unit="", label=None: targets.append(distance)
 

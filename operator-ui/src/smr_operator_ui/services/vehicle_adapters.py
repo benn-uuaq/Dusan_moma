@@ -5,7 +5,7 @@ position / target / moving, 시그널 arrived / activity / position_changed.
 그래서 시퀀서와 마킹 순회는 고치지 않고 `SwitchableMotion` 으로 더미와
 이것을 바꿔 끼운다.
 
-규칙은 AGV 담당이 만든 제어 노드(src/steer_agv — QUAD_STEER_AGV_CONTROLLER, 2026-11-23)를 따른다.
+규칙은 AGV 담당이 만든 제어 노드(src/agv_controller/steer_agv — QUAD_STEER_AGV_CONTROLLER)를 따른다.
 vehicle_sim 도 같은 규칙으로 돈다.
 
   AMR     : SetJob(job_id 새 번호, set_dist = 이번 이동 거리 m, 부호 = 방향, radius = 모재 반지름 m)
@@ -253,7 +253,7 @@ class VehicleAmrAdapter(_JobStep):
         self.speed_mps = float(speed_mps)
         #: 전체 속도 비율(메인 화면 속도 바, 0.02~1.0) — 보내는 주행 속도 = speed_mps × 이 값(2026-11-26).
         self.speed_scale = 1.0
-        #: 차량이 모재를 돌며 지킬 거리 [m] — SetJob.standoff (RCS 차량 설정 「모재 거리 유지」).
+        #: 차량이 모재를 돌며 지킬 거리 [m] — SetJob.standoff (RCS 차량 설정 「모재 목표 거리」).
         self.standoff_m = 0.0
         #: 목표 대상(모재) 반지름 [m]을 돌려주는 함수 — SetJob.radius. 보낼 때마다 묻는다. 없으면 0.
         self.radius_source = None

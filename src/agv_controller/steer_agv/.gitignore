@@ -1,0 +1,9 @@
+build/
+install/
+log/
+debug/
+**/__pycache__/
+*.pyc
+*.egg-info/
+.agents/
+skills-lock.json

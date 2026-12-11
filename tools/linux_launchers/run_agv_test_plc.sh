@@ -2,7 +2,7 @@
 # AGV 테스트 PLC — AGV 담당 실행 명령 그대로 AGV 제어 노드(실제 PLC) · 마커 카메라를 띄우고, 조작 패널
 # (debug_ui)로 PC ↔ PLC 주고받기를 본다(2026-12-10):
 #   ros2 launch steer_agv_bringup controller.launch.py marker_camera:=true device:=/dev/camera_qr \
-#     calibration_file:=$WS/src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml marker_id:=0 \
+#     calibration_file:=$WS/src/agv_controller/steer_agv/steer_agv_marker/config/camera_1152x864.yaml marker_id:=0 \
 #     plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true
 # PLC 주소는 controller.yaml(192.168.11.10:8501). 덧붙이는 것은 둘이다 —
 #   debug_log_dir : AGV 노드 기본값은 AGV 개발자 PC 경로라 이 PC 에서는 PLC · 주행 기록 저장이 실패한다
@@ -167,7 +167,7 @@ echo "   RCS 는 이 노드와 차량 명령 · 상태를 그대로 주고받습
 launched=1
 ros2 launch steer_agv_bringup controller.launch.py \
     marker_camera:=true device:=/dev/camera_qr \
-    calibration_file:="$WS/src/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" \
+    calibration_file:="$WS/src/agv_controller/steer_agv/steer_agv_marker/config/camera_1152x864.yaml" \
     marker_id:=0 plc_enabled:=true plc_writes_enabled:=true demo_lap_align:=false debug_ui:=true \
     debug_log_dir:="$DEBUG_LOG_DIR" &
 launch_pid=$!

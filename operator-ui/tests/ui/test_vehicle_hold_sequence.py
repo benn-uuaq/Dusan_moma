@@ -172,6 +172,37 @@ def test_rcs_resume_is_refused_while_the_plc_is_manual(qtbot, monkeypatch) -> No
     w.close()
 
 
+# ---- 외부 정지(DM031 0, 2026-12-11 AGV 판) — 수동 모드 전환처럼 일시정지 · 재개 거절 ------------------------------
+def test_external_stop_pauses_the_job_and_blocks_resume(qtbot, monkeypatch) -> None:
+    """차량 「스톱」이면 노드가 차량을 세우고(작업 · 간 거리는 둔다) 출발 · 리프트를 거절한다 — 남은 거리는 RCS 가
+    따로 RUNNING 을 보내야 잇는다. RCS 는 작업을 일시정지하고, 「스타트」 전에는 재개 · 새 일을 받지 않는다."""
+    from smr_operator_ui.services.job_sequencer import SequencerState
+    w = _running_window(qtbot)
+    w._vehicle_mode = lambda: "vehicle"
+    w.vehicle._set_auto_ready(1)
+    w.vehicle._set_auto_ready(0)
+    assert w.sequencer.state is SequencerState.PAUSED
+    text = w.main_screen.activity_label.text()
+    assert "외부 정지" in text and "일시정지했습니다" in text and "「스타트」" in text
+    assert "DM031" in w._system_mode_blocker(), "ERUT 새 일 · RCS 검사 시작도 같은 까닭으로 막는다"
+    w._toggle_pause()
+    assert w.sequencer.state is SequencerState.PAUSED
+    assert "재개 거절" in w.main_screen.activity_label.text() and "DM031" in w.main_screen.activity_label.text()
+    w.vehicle._set_auto_ready(1)                          # 차량 「스타트」 — 스스로 잇지 않는다
+    assert w.sequencer.state is SequencerState.PAUSED
+    assert w._system_mode_blocker() == ""
+    w._toggle_pause()
+    assert w.sequencer.state is not SequencerState.PAUSED, "「재개」로 잇는다"
+    w.close()
+
+
+def test_unknown_auto_ready_does_not_block(qtbot) -> None:
+    w = _running_window(qtbot)
+    w._vehicle_mode = lambda: "vehicle"
+    assert w.vehicle.auto_ready == -1 and w._system_mode_blocker() == ""
+    w.close()
+
+
 # ---- 모드별 거절(2026-12-09): 주행은 주행 수동(1) + 파킹, 로봇은 주행 수동에서 거절, 아웃트리거 · 리프트는 늘 연다 ----
 @pytest.fixture
 def plc(monkeypatch):

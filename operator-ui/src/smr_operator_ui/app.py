@@ -67,8 +67,9 @@ from smr_operator_ui.services.vehicle_adapters import (
     VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter,
 )
 from smr_operator_ui.services.vehicle_client import (
-    PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
+    PARMS_RESULT, PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
 )
+from smr_operator_ui.services.vehicle_parms import VehicleParmsSync
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
 )
@@ -1539,6 +1540,8 @@ class OperatorWindow(QMainWindow):
                                   "shape": shape, "width_m": width_m})
         # 차량 주행 배율도 모재 지름에 따라 바뀐다(차량 설정 화면 표시).
         self.screens["vehicle"].set_target_diameter(float(diameter_m) * 1000.0)
+        # AGV 노드 형상값(SetParms radius)도 모재 반지름이다(2026-12-11).
+        self._request_vehicle_parms("모재 지름 바뀜")
         width, height, scan_h, overlap = self.main_screen.rect_view.work_area()
         self._send_work_area(width, height, scan_h, overlap, **self._work_area_extra)
 
@@ -4159,6 +4162,8 @@ class OperatorWindow(QMainWindow):
             for key in ("diameter", "height", "width"))
         if changed:
             self._set_target_geometry(geometry)
+        # ERUT 가 모재 크기를 알려 오면 같은 값이어도 AGV 노드 형상값을 다시 넣는다(2026-12-11).
+        self._request_vehicle_parms("ERUT 모재 크기", force=True)
 
     def _send_scan_ratio(self, percent: int, source: str) -> bool:
         """307 에 쓰고 화면의 「스캔 줄」 표시를 맞춘다. 보냈는지 돌려준다."""
@@ -4642,6 +4647,7 @@ class OperatorWindow(QMainWindow):
         # ERUT 의 diameter 는 **바깥 지름**이다(곡판은 바깥면 반경 × 2). 검사 대상 바깥 지름을
         # 바꾸면 로봇 반지름도 그 절반이 된다(_outer_radius_mm) — 두께는 쓰지 않는다.
         self._set_target_geometry(geometry)
+        self._request_vehicle_parms("ERUT calibrate 모재 크기", force=True)
         diameter_mm = float(geometry.get("diameter") or 0.0)
         plate = geometry.get("shape") == SHAPE_PLATE
         self.main_screen.set_pause_override(False)
@@ -4922,21 +4928,24 @@ class OperatorWindow(QMainWindow):
         if mode not in (0, 1) or self.amr.active != "vehicle":
             return
         name = PLC_MODE_NAMES.get(mode, str(mode))
-        paused = False
-        if self.sequencer.state not in (SequencerState.IDLE, SequencerState.DONE,
-                                        SequencerState.STOPPED, SequencerState.PAUSED):
-            self.sequencer.pause()
-            paused = True
-        elif self._calibration_in_progress() and not self._calibration_paused():
-            self._toggle_calibration_pause()
-            paused = True
-        elif self.mark_runner.running and not self.mark_runner.paused:
-            self.mark_runner.pause()
-            paused = True
-        if paused:
+        if self._pause_work_for_vehicle():
             self.main_screen.show_activity(
                 f"차량 PLC 모드가 「{name}」(수동)으로 바뀌어 작업을 일시정지했습니다 — 수동 모드에서는 조작반으로 "
                 "리프트 · 아웃트리거 · 주행을 움직일 수 있습니다. 자동으로 돌린 뒤 「재개」하세요.")
+
+    def _pause_work_for_vehicle(self) -> bool:
+        """차량이 자동 명령을 받지 않게 됐다(수동 모드 · 외부 정지) — 도는 작업을 일시정지한다. 멈췄으면 True."""
+        if self.sequencer.state not in (SequencerState.IDLE, SequencerState.DONE,
+                                        SequencerState.STOPPED, SequencerState.PAUSED):
+            self.sequencer.pause()
+            return True
+        if self._calibration_in_progress() and not self._calibration_paused():
+            self._toggle_calibration_pause()
+            return True
+        if self.mark_runner.running and not self.mark_runner.paused:
+            self.mark_runner.pause()
+            return True
+        return False
 
     # ---- 비상정지 — 차량(PLC) · 로봇 컨트롤러 어느 쪽이든 (2026-11-18) ------------------------
     def _on_robot_estop(self, pressed: bool) -> None:
@@ -5093,7 +5102,7 @@ class OperatorWindow(QMainWindow):
             "차량 정렬은 「계측 시작」, 검사는 「검사 시작」으로 하세요.")
 
     def _on_auto_ready_changed(self, ready: int) -> None:
-        """PLC 자동 운전 준비(DM031)가 바뀌었다(/diagnostics auto_ready, 2026-12-10).
+        """PLC 자동 운전 준비(DM031)가 바뀌었다(start_request Bool · /diagnostics auto_ready, 2026-12-10 · 12-11).
 
         start_request 는 0 → 1 만 알려, 차량 「스톱」을 눌러도 RCS 알림이 「스타트 — 준비됐습니다」에 머물렀다.
         1 → 0 이면 알린다. 모름(-1, 진단 끊김)을 거친 변화는 알리지 않는다 — 노드가 PLC 에 다시 붙은 것이다.
@@ -5104,9 +5113,13 @@ class OperatorWindow(QMainWindow):
             mode = self.vehicle.plc_mode
             why = ("" if mode in (2, -1) else
                    f" PLC 모드가 「{PLC_MODE_NAMES.get(mode, str(mode))}」(수동)입니다.")
+            # 2026-12-11 AGV 판: DM031 0 = 외부 정지 — 노드가 차량을 세우고(작업 · 간 거리는 둔다) 출발 · 리프트를
+            # 받지 않는다. 남은 거리는 RCS 가 따로 RUNNING 을 보내야 잇는다 — 수동 모드 전환처럼 작업을 일시정지한다.
+            paused = self.amr.active == "vehicle" and self._pause_work_for_vehicle()
+            then = (" 작업을 일시정지했습니다 — 차량 「스타트」를 누른 뒤 「재개」하세요." if paused else
+                    " 다시 자동으로 쓰려면 차량 「스타트」를 누르세요.")
             self.main_screen.show_activity(
-                f"차량 「스톱」 — 자동 운전 준비가 풀렸습니다(PLC DM031 1 → 0).{why} 다시 자동으로 쓰려면 "
-                "차량 「스타트」를 누르세요.")
+                f"차량 「스톱」(외부 정지) — 자동 운전 준비가 풀렸습니다(PLC DM031 1 → 0).{why}{then}")
 
     def _calibration_active(self) -> bool:
         """캘리브레이션 주행 중인가(일시정지 아님) — ERUT calibrate 또는 RCS 「계측 시작」."""
@@ -5655,17 +5668,48 @@ class OperatorWindow(QMainWindow):
             if hasattr(self, "agv_node"):
                 self._apply_agv_node()
             if amr is not None and before != (amr.speed_mps, amr.standoff_m):
-                # AGV 노드에는 값만 바꾸는 명령이 없다 — 주행 작업(SetJob)마다 실어 보낸다(2026-11-24 검토).
+                # 주행 속도 · 모재 거리는 주행 작업(SetJob)마다 실어 보낸다(2026-11-24 검토). 모재 목표 거리 ·
+                # 가이드 센서 거리는 아래 형상값(SetParms, 2026-12-11)으로도 노드에 바로 넣는다.
                 moving = " 지금 달리는(멈춰 둔) 작업은 처음 받은 값 그대로 끝까지 갑니다." if (
                     self.amr.moving or getattr(amr, "paused", False)) else ""
                 self.main_screen.show_activity(
-                    f"차량 설정 저장 — 주행 속도 {amr.speed_mps * 1000:,.0f} mm/s · 모재 거리 유지 "
+                    f"차량 설정 저장 — 주행 속도 {amr.speed_mps * 1000:,.0f} mm/s · 모재 목표 거리 "
                     f"{amr.standoff_m * 1000:,.0f} mm 는 다음 주행 작업(SetJob)부터 차량에 실려 갑니다.{moving}")
+            # 가이드 센서 거리 · 모재 목표 거리가 바뀌었으면 AGV 노드 형상값을 다시 넣는다(2026-12-11).
+            self._request_vehicle_parms("차량 설정 저장")
             # 정렬 최대 시간이 바뀌었으면 ERUT 자기소개를 다시 낸다(calibrate 시간).
             self.erut_session.refresh_info()
 
+    def _vehicle_parms(self) -> tuple[float, float, float] | None:
+        """AGV 노드 형상값(SetParms) [m] — (가이드 센서 거리, 모재 목표 거리, 모재 반지름). 지름을 모르면 None."""
+        radius_mm = self._outer_radius_mm()
+        if radius_mm <= 0:
+            return None
+        vehicle = self.screens["vehicle"]
+        return (round(vehicle.body_offset_mm() / 1000.0, 4), round(vehicle.standoff_mm() / 1000.0, 4),
+                round(radius_mm / 1000.0, 4))
+
+    def _vehicle_parms_busy(self) -> str:
+        """차량이 형상값을 받을 수 없는 까닭(AGV 노드는 서 있고 작업 · 정렬 · 리프트가 없을 때만 받는다). 없으면 ""."""
+        status = self.vehicle.last_status
+        state = str(status.get("state", ""))
+        if state not in ("STOP", "HOLD", "FINISH"):
+            return f"차량 상태 {state or '모름'}"
+        if abs(float(status.get("speed", 0.0) or 0.0)) > 0.005:
+            return "차량이 움직이는 중"
+        if status.get("lift_state") in ("RUNNING", "PAUSE"):
+            return "리프트 동작 중"
+        if self.amr.moving or self.lift.moving or self._calibration_active():
+            return "주행 · 리프트 · 정렬 작업 중"
+        return ""
+
+    def _request_vehicle_parms(self, reason: str, force: bool = False) -> None:
+        sync = getattr(self, "vehicle_parms", None)
+        if sync is not None:
+            sync.request(reason, force=force)
+
     def _travel_scale(self) -> float:
-        """모재 표면 거리 → 차량 주행 거리 배율 (√(R² − (센서 간격/2)²) + 850 + 차량 폭/2) ÷ R (2026-12-09)."""
+        """모재 표면 거리 → 차량 주행 거리 배율 (√(R² − (센서 간격/2)²) + 모재 목표 거리 + 가이드 센서 거리) ÷ R."""
         diameter_mm = self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
         return self.screens["vehicle"].travel_scale(diameter_mm)
 
@@ -5917,6 +5961,9 @@ class OperatorWindow(QMainWindow):
             motion.problem.connect(self._on_vehicle_problem)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
+        # 형상값(SetParms) — 노드와 이어질 때 · 차량 설정 저장 · 모재 지름 · ERUT 모재 크기에 넣는다(2026-12-11).
+        self.vehicle_parms = VehicleParmsSync(self.vehicle, self._vehicle_parms, self._vehicle_parms_busy,
+                                              self.main_screen.show_activity, parent=self)
         # AGV 제어 노드(AGV 담당 steer_agv) — 내장이면 RCS 가 자식으로 띄운다(2026-11-24).
         self.agv_node = AgvNodeSupervisor(self)
         self.agv_node.external_present = lambda: self.vehicle.online
@@ -6359,7 +6406,7 @@ class OperatorWindow(QMainWindow):
                 "ROS_DOMAIN_ID 여야 보입니다(연결 설정 「AGV 제어 노드」를 「RCS 에서 실행」으로 두면 RCS 가 띄웁니다).")
 
     def _system_mode_blocker(self) -> str:
-        """차량 PLC 시스템 모드가 자동(DM001 = 2)이 아니면 그 까닭, 자동이면 "" (2026-12-03).
+        """차량 PLC 시스템 모드가 자동(DM001 = 2)이 아니거나 외부 정지(DM031 = 0)면 그 까닭, 아니면 "" (2026-12-03 · 12-11).
 
         ERUT 요청(query 빼고)과 RCS 「검사 시작」 · 「계측 시작」을 막는다. AGV 노드는 자동 모드에서만 주행 ·
         정렬 · 작업 끝을 받아, 수동 모드로 받아 두면 팔부터 움직인 뒤 차량 단계에서 E2001 로 멈췄다.
@@ -6370,6 +6417,11 @@ class OperatorWindow(QMainWindow):
             return ""
         mode = self.vehicle.plc_mode
         if mode == 2:
+            # 2026-12-11 AGV 판: 자동 모드여도 DM031 0(차량 「스톱」 = 외부 정지)이면 노드가 출발 · 리프트 · 재개를
+            # 모두 거절한다 — 수동 모드처럼 받지 않는다. 모름(-1)은 막지 않는다.
+            if getattr(self.vehicle, "auto_ready", -1) == 0:
+                return ("차량이 외부 정지 상태입니다(PLC 자동 운전 준비 DM031 = 0 — 자동 운전 불가) — 차량 "
+                        "「스타트」를 누른 뒤 다시 하세요")
             return ""
         if mode in PLC_MODE_NAMES:
             return (f"차량 PLC 시스템 모드가 「{PLC_MODE_NAMES[mode]}」(수동)입니다 — 차량 조작반에서 자동으로 "
@@ -6599,6 +6651,8 @@ class OperatorWindow(QMainWindow):
     _MANUAL_SCREEN_COMMANDS = ("manual_command", "reset_odometry", "robot_control", "lift_control")
 
     def _show_vehicle_command_result(self, name: str, ok: bool, message: str) -> None:
+        if name == PARMS_RESULT:
+            return                      # 형상값 결과는 VehicleParmsSync 가 한 번만 알린다
         if not ok:
             lift_max = self.screens["vehicle"].lift_max_mm()
             reason = explain_reject(message, lift_max)

@@ -109,7 +109,8 @@ def test_marker_and_camera_tf_commands(tmp_path, monkeypatch) -> None:
     (marker_prefix / "lib" / "steer_agv_marker").mkdir(parents=True)
     exe = marker_prefix / "lib" / "steer_agv_marker" / "marker_localizer"
     exe.write_text("#!/bin/sh\n")
-    calibration = ws / "src" / "steer_agv" / "steer_agv_marker" / "config" / "camera_1152x864.yaml"
+    calibration = (ws / "src" / "agv_controller" / "steer_agv" / "steer_agv_marker" / "config"
+                   / "camera_1152x864.yaml")
     calibration.parent.mkdir(parents=True)
     calibration.write_text("image_width: 1152\n")
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(marker_prefix))

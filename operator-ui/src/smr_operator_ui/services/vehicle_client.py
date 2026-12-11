@@ -1,11 +1,12 @@
 """차량(AMR·리프트·아웃트리거) 제어 노드와 이야기하는 Qt 서비스.
 
 차량 담당자가 준 인터페이스(ROS 패키지 `vehicle_interfaces`)를 쓴다. 이름 · 규칙은 AGV 담당이 만든 제어
-노드(src/steer_agv — QUAD_STEER_AGV_CONTROLLER, 2026-11-23)와 AGV 문서
-`src/steer_agv/1.Documets/시나리오` 에 맞췄다.
+노드(src/agv_controller/steer_agv — QUAD_STEER_AGV_CONTROLLER, 2026-12-11 판)와 AGV 문서
+`src/agv_controller/steer_agv/1.Documets/시나리오` 에 맞췄다.
 
   구독   <ns>/robot_status    RobotStatus   상태 (주기 발행)
-         <ns>/start_request   std_msgs/Empty 차량 「스타트」(자동 운전 준비) → RCS 알림만(12-10)
+         <ns>/start_request   std_msgs/Bool  PLC 자동 운전 준비(DM031) — true 자동 운전 대기, false 외부 정지 ·
+                                            자동 운전 불가(2026-12-11, 예전 Empty 0 → 1 알림). RCS 는 알리기만 한다
          (<ns>/robot_estop    std_msgs/Bool  AGV 가 PLC 비상정지를 낸다 — RCS 는 robot_status.estop 으로 본다)
   서비스 <ns>/robot_control   RobotControl  state RUNNING 출발 · 재개, PAUSE 일시정지(작업 유지), STOP 정지,
                                             FINISH 작업 끝(홀딩 해제 · 아웃트리거 올림), reset, job_cancel
@@ -14,6 +15,9 @@
          <ns>/lift_control    SetMvLift     리프트 — 자동 모드는 set_speed, 수동 모드는 PLC 속도
          <ns>/measure_lap     MeasureLap    캘리브레이션 한 바퀴 · QR 정렬(AGV 노드는 아직 거절 — LAP 은 SetJob 으로 대신)
          <ns>/reset_odometry  ResetOdometry 차량 위치(x · y · yaw)를 주는 값으로 다시 맞춘다
+         <ns>/parameters      SetParms      형상값 — body_offset(AGV 중심 → 가이드 센서) · standoff(차량 안쪽 면 ↔
+                                            모재 표면 목표 거리) · radius(모재 반지름) [m] (2026-12-11). 차량이 서
+                                            있고 작업이 없을 때만 받는다
 
 PLC 연결 상태 필드 · 서비스는 없다 — PLC 통신이 끊기면 차량 노드가 error_code 701(PLC_COMM_LOST)을 내고,
 다시 붙은 뒤 reset 을 받아야 푼다.
@@ -56,6 +60,11 @@ try:  # 2026-11-20 AGV 판 — 차량 위치 다시 맞추기. 옛 빌드면 없
 except ImportError:  # pragma: no cover
     ResetOdometry = None
 
+try:  # 2026-12-11 AGV 판 — 형상값(가이드 센서 거리 · 모재 목표 거리 · 모재 반지름) 넣기. 옛 빌드면 없다.
+    from vehicle_interfaces.srv import SetParms
+except ImportError:  # pragma: no cover
+    SetParms = None
+
 try:  # AGV 노드의 PLC 진단(/diagnostics) — 시스템 모드(DM001)를 여기서 읽는다(2026-12-03).
     from diagnostic_msgs.msg import DiagnosticArray
 except ImportError:  # pragma: no cover
@@ -63,10 +72,10 @@ except ImportError:  # pragma: no cover
 
 #: AGV 노드가 /diagnostics 로 10 Hz 발행하는 PLC 상태 이름. PLC 피드백이 살아 있을 때만 `mode` 칸이 있다.
 PLC_FEEDBACK_NAME = "steer_agv: PLC feedback"
-#: PLC 시스템 모드(DM001 AGV_MODE — src/steer_agv/1.Documets/시나리오) → 화면 이름. -1 = 모름.
+#: PLC 시스템 모드(DM001 AGV_MODE — src/agv_controller/steer_agv/1.Documets/시나리오) → 화면 이름. -1 = 모름.
 PLC_MODE_NAMES = {0: "코봇", 1: "차량", 2: "자동"}
 PLC_MODE_HINTS = {0: "COBOT Manual — 코봇 수동", 1: "DRIVE Manual — 주행 수동", 2: "Auto — 자동"}
-#: PLC 차량 상태(DM002 AGV_STATE — src/steer_agv/plc작동조건.md) → 화면 이름. -1 = 모름(2026-12-10).
+#: PLC 차량 상태(DM002 AGV_STATE — src/agv_controller/steer_agv/plc작동조건.md) → 화면 이름. -1 = 모름(2026-12-10).
 PLC_STATE_NAMES = {0: "정지 STOP", 1: "주행 RUNNING", 2: "HOLD", 4: "일시정지 PAUSE", 8: "오류 ERROR",
                    16: "PLC 초기화", 32: "작업 끝 FINISH"}
 
@@ -118,6 +127,9 @@ def plc_mode_from_diagnostics(msg) -> int | None:
 #: 리프트 서비스 이름(SetMvLift) — AGV 노드 /vehicle/lift_control(2026-11-23). 수동 화면 리프트는
 #: ManualCommand.cmd_mv_lift 로 간다(set_speed 는 자동 모드에서만, 수동 모드는 PLC 속도).
 LIFT_SERVICE = "lift_control"
+#: 형상값 서비스 이름(AGV 노드 /vehicle/parameters) — 결과는 command_result(PARMS_RESULT, …)로 낸다.
+PARMS_SERVICE = "parameters"
+PARMS_RESULT = "set_parms"
 
 #: PLC 통신 끊김 — 차량 노드가 error_code 로 낸다(RCS_AGV 인터페이스 오류 표). PLC 연결 표시가 이것을 본다.
 PLC_COMM_LOST = 701
@@ -127,9 +139,9 @@ PLC_COMM_LOST = 701
 FINISH_RESULT = "finish"
 
 try:
-    from std_msgs.msg import Empty
+    from std_msgs.msg import Bool
 except ImportError:  # pragma: no cover
-    Empty = None
+    Bool = None
 
 #: ManualCommand 의 필드 기본값. 보내지 않은 필드는 "명령 없음"이다.
 #: 2026-11-19 — 아웃트리거 개별(cmd_man_outrg1~3)은 뺐다(균형 때문에 전체로만).
@@ -188,7 +200,7 @@ def _added_fields(msg) -> dict[str, Any]:
     return out
 
 
-#: AGV 제어 노드(src/steer_agv)의 거절 문구 → 작업자 안내(2026-11-24). 노드는 영어 한 줄로만 답한다 —
+#: AGV 제어 노드(src/agv_controller/steer_agv)의 거절 문구 → 작업자 안내(2026-11-24). 노드는 영어 한 줄로만 답한다 —
 #: 「manual mode required」만 보고는 PLC 가 자동 모드라 수동 버튼이 안 먹는 줄 알기 어렵다.
 #: PLC 모드(DM001): 0 COBOT 수동(아웃트리거 · 리프트) · 1 주행 수동 · 2 자동.
 VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
@@ -236,6 +248,14 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
      "QR 정렬(measure_lap)은 아직 AGV 노드가 지원하지 않습니다"),
     ("odometry reset requires a stationary vehicle without a pending drive",
      "위치 맞추기는 차량이 서 있고 남은 주행이 없을 때만 됩니다"),
+    # 2026-12-11 AGV 판 — PLC 자동 운전 준비(DM031)가 0 이면 출발 · 수동 · 리프트 · 형상값을 받지 않는다.
+    ("external STOP active (DM031=0)",
+     "차량이 외부 정지 상태입니다(PLC 자동 운전 준비 DM031 = 0) — 차량 「스타트」를 눌러 자동 운전 대기로 두세요"),
+    ("wait for stationary wheels before RUNNING", "바퀴가 완전히 선 뒤에 출발합니다 — 잠시 뒤 다시"),
+    ("parameters require a stationary vehicle without an active job",
+     "형상값은 차량이 서 있고(정지 · HOLD · 작업 끝) 주행 · 정렬 · 리프트 작업이 없을 때만 받습니다"),
+    ("geometry change requires no active job or ALIGN",
+     "형상값은 주행 작업이나 QR 정렬이 없을 때만 바꿀 수 있습니다"),
 )
 
 
@@ -264,14 +284,15 @@ class VehicleClient(QObject):
     #: 상태가 들어오는지(STALE_S 안에 받았는지). 바뀔 때만 나간다.
     online_changed = pyqtSignal(bool)
     #: (명령 이름, 접수 성공, 문구) — "set_job" / "robot_control" / "manual_command" / "measure_lap" /
-    #: "lift_control" / "reset_odometry" / "finish"(robot_control FINISH)
+    #: "lift_control" / "reset_odometry" / "finish"(robot_control FINISH) / "set_parms"(parameters)
     command_result = pyqtSignal(str, bool, str)
-    #: 차량 「스타트」 버튼이 눌렸다(<ns>/start_request, 자동 운전 준비) — RCS 는 알리기만 한다(2026-12-10).
+    #: 차량 「스타트」 — 자동 운전 준비(DM031)가 0 → 1 로 올랐다(<ns>/start_request true). RCS 는 알리기만 한다
+    #: (2026-12-10). 2026-12-11 부터 start_request 는 Bool 로 지금 값을 늘 내므로 오를 때 한 번만 낸다.
     start_requested = pyqtSignal()
     #: PLC 시스템 모드(DM001: 0 코봇 · 1 차량 · 2 자동, -1 모름). 바뀔 때만 나간다(2026-12-03).
     plc_mode_changed = pyqtSignal(int)
-    #: PLC 자동 운전 준비(DM031 AUTO_READY: 1 준비 · 0 아님 · -1 모름). 바뀔 때만 나간다(2026-12-10) —
-    #: 차량 「스타트」면 1, 「스톱」 등으로 PLC 가 내리면 0. start_request 는 0 → 1 만 알려 「스톱」을 몰랐다.
+    #: PLC 자동 운전 준비(DM031 AUTO_READY: 1 자동 운전 대기 · 0 외부 정지 — 자동 운전 불가 · -1 모름). 바뀔 때만
+    #: 나간다(2026-12-10). <ns>/start_request(Bool, 2026-12-11)와 /diagnostics auto_ready 둘 다에서 읽는다.
     auto_ready_changed = pyqtSignal(int)
 
     STALE_S = 2.0
@@ -288,6 +309,7 @@ class VehicleClient(QObject):
         self._plc_mode = -1
         self._plc_state = -1
         self._auto_ready = -1
+        self._auto_ready_time = 0.0
         self._plc_mode_time = 0.0
         # set_job 번호 — AGV 노드는 켜진 동안 같은 job_id 를 다시 받지 않는다. RCS 를 다시 켜도 겹치지
         # 않게 켠 시각(일 · 시분초)을 앞에 붙인다: RCS-23153012-0001.
@@ -348,9 +370,11 @@ class VehicleClient(QObject):
             self._clients[LIFT_SERVICE] = node.create_client(SetMvLift, self.topic(LIFT_SERVICE))
         if ResetOdometry is not None:
             self._clients["reset_odometry"] = node.create_client(ResetOdometry, self.topic("reset_odometry"))
-        if Empty is not None:
-            node.create_subscription(Empty, self.topic("start_request"),
-                                     lambda _msg: self.start_requested.emit(), 10)
+        if SetParms is not None:
+            self._clients[PARMS_SERVICE] = node.create_client(SetParms, self.topic(PARMS_SERVICE))
+        if Bool is not None:
+            # 2026-12-11 AGV 판: std_msgs/Bool — DM031 지금 값(1 자동 운전 대기 · 0 외부 정지)을 상태 주기로 낸다.
+            node.create_subscription(Bool, self.topic("start_request"), self._on_start_request, 10)
         if DiagnosticArray is not None:
             # 이름공간 없는 /diagnostics 다(AGV 노드 그대로) — 다른 노드 진단도 오므로 이름으로 고른다.
             node.create_subscription(DiagnosticArray, "/diagnostics", self._on_diagnostics, 10)
@@ -362,7 +386,7 @@ class VehicleClient(QObject):
 
     @property
     def auto_ready(self) -> int:
-        """PLC 자동 운전 준비(DM031) — 1 준비 · 0 아님, -1 모름."""
+        """PLC 자동 운전 준비(DM031) — 1 자동 운전 대기 · 0 외부 정지(자동 운전 불가), -1 모름."""
         return self._auto_ready
 
     @property
@@ -377,13 +401,27 @@ class VehicleClient(QObject):
         self._plc_mode_time = time.monotonic()
         self._plc_state = plc_value_from_diagnostics(msg, "state")
         self._set_plc_mode(mode)
-        self._set_auto_ready(plc_flag_from_diagnostics(msg, "auto_ready"))
+        ready = plc_flag_from_diagnostics(msg, "auto_ready")
+        if ready in (0, 1):
+            self._auto_ready_time = time.monotonic()
+            self._set_auto_ready(ready)
+        elif time.monotonic() - self._auto_ready_time >= self.STALE_S:
+            self._set_auto_ready(-1)          # PLC 피드백이 끊겼고 start_request 도 오지 않는다
+
+    def _on_start_request(self, msg) -> None:
+        """<ns>/start_request(std_msgs/Bool) — DM031 지금 값. 0 → 1 이면 차량 「스타트」로도 알린다."""
+        self._auto_ready_time = time.monotonic()
+        self._set_auto_ready(1 if bool(getattr(msg, "data", False)) else 0)
 
     def _set_auto_ready(self, ready: int | None) -> None:
+        """DM031 을 바꾼다. 0 → 1 이면 start_requested 도 낸다(모름 -1 을 거친 것은 PLC 에 다시 붙은 것이라 뺀다)."""
         ready = ready if ready in (0, 1) else -1
         if ready != self._auto_ready:
+            rising = self._auto_ready == 0 and ready == 1
             self._auto_ready = ready
             self.auto_ready_changed.emit(ready)
+            if rising:
+                self.start_requested.emit()
 
     def _set_plc_mode(self, mode: int) -> None:
         mode = int(mode) if int(mode) in PLC_MODE_NAMES else -1
@@ -405,7 +443,8 @@ class VehicleClient(QObject):
         if self._plc_mode != -1 and time.monotonic() - self._plc_mode_time >= self.STALE_S:
             self._set_plc_mode(-1)             # 진단이 끊겼다 — 마지막 모드를 그대로 두지 않는다
             self._plc_state = -1
-            self._set_auto_ready(-1)
+        if self._auto_ready != -1 and time.monotonic() - self._auto_ready_time >= self.STALE_S:
+            self._set_auto_ready(-1)           # start_request · 진단 둘 다 끊겼다
         online = self._last_time > 0 and time.monotonic() - self._last_time < self.STALE_S
         if online != self._online:
             self._online = online
@@ -438,7 +477,7 @@ class VehicleClient(QObject):
         """이동 작업 설정. 거리 m, 속도 m/s, 거리 유지 m, 모재 반지름 m.
 
         차량은 받은 거리만큼 달리기만 한다 — 격자 · 구역 크기는 RCS 가 관리한다(2026-11-12).
-        `standoff` 는 차량이 모재를 돌며 지킬 거리(RCS 차량 설정 「모재 거리 유지」),
+        `standoff` 는 차량이 모재를 돌며 지킬 거리(RCS 차량 설정 「모재 목표 거리」),
         `radius` 는 목표 대상(모재) 반지름 = 검사 대상 바깥 지름 / 2(AGV 판 2026-11-20). 모르면 0.
         """
         if not VEHICLE_AVAILABLE:
@@ -451,6 +490,22 @@ class VehicleClient(QObject):
         if hasattr(req, "radius"):            # 옛 빌드(radius 없음)여도 돈다
             req.radius = float(radius)
         return self._call("set_job", req)
+
+    def set_parms(self, body_offset: float, standoff: float, radius: float) -> bool:
+        """형상값을 AGV 노드에 넣는다(SetParms, <ns>/parameters — 2026-12-11). 모두 m.
+
+        body_offset = AGV 중심 → 가이드 센서 거리, standoff = 차량 안쪽 면 ↔ 모재 표면 목표 거리,
+        radius = 모재 반지름. 노드는 차량이 서 있고(STOP · HOLD · FINISH) 작업 · 정렬 · 리프트가 없을 때만 받아
+        ROS 파라미터로 남기고, 쉬는 동안 PLC 거리 · 반경 목표(DM110 · DM111)로 쓴다 — RCS 는 PLC 에 직접 쓰지 않는다.
+        결과는 command_result("set_parms", …).
+        """
+        if not VEHICLE_AVAILABLE or SetParms is None:
+            return self._call(PARMS_SERVICE, None, result_name=PARMS_RESULT)
+        req = SetParms.Request()
+        req.body_offset = float(body_offset)
+        req.standoff = float(standoff)
+        req.radius = float(radius)
+        return self._call(PARMS_SERVICE, req, result_name=PARMS_RESULT)
 
     def supports(self, name: str) -> bool:
         """그 서비스를 차량 노드가 지금 내고 있는가(예: measure_lap — 없으면 다른 길로)."""

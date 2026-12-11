@@ -24,7 +24,7 @@ def _window(qtbot):
 
 def _set(window, **values):
     vehicle = window.screens["vehicle"]
-    fields = {"width": vehicle.WIDTH_FIELD, "gap": vehicle.SENSOR_GAP_FIELD,
+    fields = {"body": vehicle.BODY_OFFSET_FIELD, "gap": vehicle.SENSOR_GAP_FIELD, "standoff": vehicle.STANDOFF_FIELD,
               "lift_max": vehicle.LIFT_MAX_FIELD, "reach": vehicle.REACH_FIELD,
               "speed": vehicle.SPEED_FIELD}
     for key, value in values.items():
@@ -65,20 +65,24 @@ def test_defaults_keep_todays_behaviour_and_lift_limit_is_5000(qtbot) -> None:
     assert vehicle.field(vehicle.OLD_CONTACT_FIELD) is None   # 로봇팔 하강 한계 칸은 뺐다(2026-12-09)
     assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6600
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
-    # 모재 거리는 850 mm 고정(2026-12-08) — 화면 입력칸은 없다.
-    assert (vehicle.width_mm(), vehicle.standoff_mm()) == (0, 850)
-    assert vehicle.field(vehicle.STANDOFF_FIELD) is None
+    # 모재 목표 거리는 다시 입력칸(2026-12-11, 처음 850) · 가이드 센서 거리 처음 600(SetParms).
+    assert (vehicle.standoff_mm(), vehicle.body_offset_mm()) == (850, 600)
+    assert vehicle.field(vehicle.STANDOFF_FIELD) is not None and vehicle.field(vehicle.BODY_OFFSET_FIELD) is not None
+    # 차량 폭 칸은 뺐다 — 주행 환산의 센서 면 ↔ 차량 중심은 가이드 센서 거리다(2026-12-11).
+    assert vehicle.field(vehicle.OLD_WIDTH_FIELD) is None
+    vehicle.apply_values({vehicle.OLD_WIDTH_FIELD: 1330})
+    assert vehicle.OLD_WIDTH_FIELD not in vehicle.values()
     assert vehicle.sensor_gap_mm() == 806              # 모재 거리 센서 간격(도면 806.16, 2026-12-09)
-    assert vehicle.travel_scale(1300) == pytest.approx((math.sqrt(650 ** 2 - 403 ** 2) + 850) / 650)
+    assert vehicle.travel_scale(1300) == pytest.approx((math.sqrt(650 ** 2 - 403 ** 2) + 850 + 600) / 650)
     window.close()
 
 
 def test_surface_move_becomes_a_longer_vehicle_move(qtbot) -> None:
-    """지름 1300, 모재 거리 850(고정), 차량 폭 1000, 센서 간격 0 → 차량 중심 1350 mm, 배율 (650 + 1350) ÷ 650.
+    """지름 1300, 모재 목표 거리 850, 가이드 센서 거리 500, 센서 간격 0 → 차량 중심 1350 mm, 배율 (650 + 1350) ÷ 650.
     센서 간격 0 은 예전 식(센서가 모재 맨 앞을 잰다고 본다)과 같다."""
     window = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(1.3, 6.0)
-    vehicle = _set(window, width=1000, gap=0)
+    vehicle = _set(window, body=500, gap=0)
     vehicle.set_target_diameter(1300)
 
     assert vehicle.center_distance_mm() == 1350
@@ -177,7 +181,7 @@ def test_calibration_does_not_drive_a_lap_and_reports_the_surface(qtbot) -> None
     events, _responses = _tap(window)
     window._start_robot_scan = lambda: None
     window.outrigger.reset(0)
-    _set(window, width=1000)
+    _set(window, body=500)
     targets: list[float] = []
     original = window.amr.move_to
 
@@ -273,13 +277,18 @@ def test_default_align_time_is_announced_and_old_plate_value_carries_over(qtbot)
 
 
 def test_vehicle_keeps_the_standoff_the_rcs_sends(qtbot) -> None:
-    """거리 유지는 RCS 가 SetJob.standoff 로 보낸다(2026-11-12) — 850 mm 고정(2026-12-08), 옛 저장값은 무시."""
+    """거리 유지는 RCS 가 SetJob.standoff 로 보낸다(2026-11-12). 2026-12-11 「모재 목표 거리」 입력칸으로 다시 열었다 —
+    예전 「모재 거리 유지」 저장값(이 PC 에는 1000 이 남아 있다)은 읽지 않고 850 에서 시작한다."""
     window = _window(qtbot)
     vehicle = window.screens["vehicle"]
-    vehicle.apply_values({vehicle.STANDOFF_FIELD: 1500})      # 예전 설정 파일에 남은 값
+    vehicle.apply_values({vehicle.OLD_STANDOFF_FIELD: 1000})      # 예전 설정 파일에 남은 값
     vehicle.save_requested.emit("vehicle", vehicle.values())
-    assert vehicle.STANDOFF_FIELD not in vehicle.values()
+    assert vehicle.OLD_STANDOFF_FIELD not in vehicle.values()
     assert window._vehicle_amr.standoff_m == pytest.approx(0.85)
+    vehicle.field(vehicle.STANDOFF_FIELD).setValue(900)
+    vehicle.save_requested.emit("vehicle", vehicle.values())
+    assert window._vehicle_amr.standoff_m == pytest.approx(0.90)
+    assert vehicle.values()[vehicle.STANDOFF_FIELD] == 900
     window.close()
 
 
@@ -295,12 +304,12 @@ def test_align_result_shows_the_guide_sensors_against_850(qtbot, monkeypatch) ->
 
 
 def test_sensor_gap_brings_the_vehicle_closer_on_a_round_plate(qtbot) -> None:
-    """거리 센서 두 개(간격 806)가 둘 다 850 을 재면 차량 옆면은 모재 맨 앞에서 h = R − √(R² − 403²) 만큼 더
-    붙는다 — 지름 1600 · 차량 폭 1330: h 108.9, 차량 중심 반지름 2206.1, 배율 2.758(예전 식 2.894).
-    표면 200 mm 에 차량이 551.5 mm 를 달린다(예전 식으로는 578.8 — 27 mm 더 갔다)."""
+    """거리 센서 두 개(간격 806)가 둘 다 850 을 재면 센서 면은 모재 맨 앞에서 h = R − √(R² − 403²) 만큼 더
+    붙는다(차량 가운데 쪽은 모재가 볼록하다) — 지름 1600 · 가이드 센서 거리 665: h 108.9, 차량 중심 반지름 2206.1,
+    배율 2.758(예전 식 2.894). 표면 200 mm 에 차량이 551.5 mm 를 달린다(예전 식으로는 578.8 — 27 mm 더 갔다)."""
     window = _window(qtbot)
     window.main_screen.orbit_view.set_target_dimensions(1.6, 6.0)
-    vehicle = _set(window, width=1330, gap=806)
+    vehicle = _set(window, body=665, gap=806)
     vehicle.set_target_diameter(1600)
 
     root = math.sqrt(800 ** 2 - 403 ** 2)
@@ -344,9 +353,9 @@ def test_sensor_gap_wider_than_the_plate_is_refused(qtbot, monkeypatch) -> None:
 
 def test_travel_distance_follows_the_plate_size_from_the_main_screen_and_erut(qtbot) -> None:
     """주행 거리는 메인 화면에 넣은 모재 지름 · ERUT 로 받은 지름(geometry.diameter)으로 계산한다 — 모재 거리
-    850 고정 · 센서 간격 806 · 차량 폭(2026-12-09)."""
+    목표 거리 850 · 센서 간격 806 · 가이드 센서 거리(2026-12-09 · 12-11)."""
     window = _window(qtbot)
-    vehicle = _set(window, width=1330, gap=806)
+    vehicle = _set(window, body=665, gap=806)
 
     def expected(diameter_mm: float) -> float:
         r = diameter_mm / 2.0
@@ -362,4 +371,21 @@ def test_travel_distance_follows_the_plate_size_from_the_main_screen_and_erut(qt
     assert window._vehicle_x(200) == pytest.approx(200 * expected(1600))
     assert "1,600" in vehicle.scale_label.text()
     assert vehicle.standoff_mm() == 850
+    window.close()
+
+
+def test_travel_center_is_the_guide_sensor_distance(qtbot) -> None:
+    """주행 환산의 차량 중심은 센서 면에서 가이드 센서 거리(AGV 중심 → 가이드 센서)만큼 바깥이다(2026-12-11) —
+    센서가 모재까지 850 을 재고, 두 센서 간격과 모재 둘레로 가운데 쪽은 볼록해 h 만큼 더 붙는다.
+    지름 2500 · 기본값(850 · 600 · 806): R_v = √(1250² − 403²) + 850 + 600."""
+    window = _window(qtbot)
+    window.main_screen.orbit_view.set_target_dimensions(2.5, 6.0)
+    vehicle = window.screens["vehicle"]
+    vehicle.set_target_diameter(2500)
+    root = math.sqrt(1250 ** 2 - 403 ** 2)
+    assert vehicle.center_distance_mm() == pytest.approx(850 + 600 - (1250 - root))
+    assert window._travel_scale() == pytest.approx((root + 850 + 600) / 1250)
+    assert "가이드 센서 거리 600" in vehicle.center_label.text()
+    _set(window, body=650, standoff=900)
+    assert window._travel_scale() == pytest.approx((root + 900 + 650) / 1250), "입력하면 바로 바뀐다"
     window.close()
