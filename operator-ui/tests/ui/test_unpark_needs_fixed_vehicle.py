@@ -100,9 +100,21 @@ def test_erut_home_refused_answers_at_once(window, monkeypatch) -> None:
     assert "아웃트리거 해제 상태입니다" in args[4]["detail"]
 
 
-def test_unpark_found_by_joints_on_an_unfixed_vehicle_is_stopped(window, monkeypatch) -> None:
+def test_cobot_manual_home_with_outriggers_up_is_refused_before_any_task(window, monkeypatch) -> None:
+    """360 을 몰라도 — 아웃트리거가 올라가 있으면 로봇은 세이프가드로 서 있어 어떤 태스크도 틀지 않는다(2026-12-14)."""
     _mode(monkeypatch, 0)
     _status(window, state="STOP", hold="RELEASE")
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)          # 360 모름(0) — RCS 는 받침대 길인지 미리 모른다
+    window._send_home()
+    assert window.commands == []
+    title, text = window._last_popup
+    assert title == "로봇 홈 거절" and "아웃트리거가 고정됐을 때만" in text and "「전체 내리기 (고정)」" in text
+
+
+def test_unpark_found_by_joints_on_an_unfixed_vehicle_is_stopped(window, monkeypatch) -> None:
+    _mode(monkeypatch, 0)
+    _status(window, state="STOP", hold="SET", error_code=301)     # 아웃트리거는 고정 — 차량 오류로 309 가 없다
     window._on_robot_task_state(3)
     window._on_robot_at_home(False)          # 360 모름(0) — RCS 는 받침대 길인지 미리 모른다
     window._send_home()
@@ -110,7 +122,7 @@ def test_unpark_found_by_joints_on_an_unfixed_vehicle_is_stopped(window, monkeyp
     window._note_unpark_reply("home", True, "[move_home] 받침대 되돌리기 — 팔을 받침대에서 들어 홈으로")
     assert window.commands[1:] == ["remote_control_on", "stop"], "309 를 기다리는 태스크를 바로 멈춘다"
     assert not window._unpark_sent and not window._home_move_pending
-    assert "아웃트리거 해제 상태입니다" in window._last_popup[1]
+    assert "차량 오류 301" in window._last_popup[1]
 
 
 def test_stop_without_a_job_stops_the_unpark_task(window, monkeypatch) -> None:

@@ -250,6 +250,10 @@ class RobotBootAssist(QObject):
 #: 8 위반 · 9 고장 · 12 자동 모드 안전보호정지 · 13 3위치 스위치 정지.
 SAFETY_NORMAL_MODES = (1, 2)
 SAFETY_PROTECTIVE_MODES = (3, 5, 12, 13)
+#: 입력으로 건 세이프가드 정지 — 5 세이프가드 · 12 자동 모드 세이프가드(PLC 가 CI0 · CI1 B접점을 끊는다). 팔 전원은
+#: 켜진 채다. 대시보드 명령으로는 풀리지 않고, safety -r 을 보내면 켜져 있던 팔까지 꺼져 전원 ON · 브레이크 해제를
+#: 다시 해야 한다 — 보내지 않는다(2026-12-14).
+SAFETY_INPUT_STOP_MODES = (5, 12)
 SAFETY_RECOVERY = 4
 SAFETY_ESTOP_MODES = (6, 7)
 SAFETY_POWER_FAULT_MODES = (8, 9)
@@ -266,6 +270,9 @@ class RobotRecovery(QObject):
       · 처음과 끝에 closeSafetyDialog — 펜던트에 떠 있는 알람 창을 닫는다
     위 명령은 로컬 제어 모드에서 막힌다(대시보드 표 1-3) — 원격 모드(레지스터 71 = 2)부터 맞춘다. 수동 모드 ·
     비상정지 눌림 · 복구 모드(4) · 안전 설정 확인(로봇 모드 1)은 손으로 해야 해서 알리고 기다린다.
+    세이프가드 정지(5 · 12)는 PLC 몫이다 — 아웃트리거 해제(차량 이동) · 비상정지 동안 PLC 가 CI0 · CI1 을
+    끊고, 고정되면 되살린 뒤 재설정(CI4 · CI5)으로 푼다. RCS 가 풀 수 없으니 알람 창만 닫고 PLC 에 넘긴다
+    (held_by_plc — 실패가 아니다, 2026-12-14. 예전에는 unlockProtectiveStop 을 180 초 보내다 「리셋 실패」를 냈다).
     상태가 안 바뀌면 같은 명령을 RETRY_S 마다 다시 보내고, LIMIT_S 가 지나면 실패로 끝낸다.
     """
 
@@ -275,6 +282,8 @@ class RobotRecovery(QObject):
     activity = pyqtSignal(str)
     #: (RUNNING · 정상까지 됐는가, 까닭)
     finished = pyqtSignal(bool, str)
+    #: 세이프가드 정지(5 · 12)라 PLC 재설정에 넘기고 끝냈다 — finished 는 내지 않는다.
+    held_by_plc = pyqtSignal()
 
     def __init__(self, send: Callable[[str], object], parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -406,6 +415,12 @@ class RobotRecovery(QObject):
         safety, mode = self._safety, self._mode
         if self._estop or safety in SAFETY_ESTOP_MODES:
             self._say("로봇 리셋 — 비상정지가 눌려 있습니다. 비상정지 버튼을 풀면 이어서 합니다.")
+            return
+        if safety in SAFETY_INPUT_STOP_MODES:
+            # PLC 가 건 세이프가드 — 풀 명령이 없다(safety -r 도 안 된다). 재설정은 PLC 가 한다.
+            self._active = False
+            self._timer.stop()
+            self.held_by_plc.emit()
             return
         if self._control != CONTROL_REMOTE:
             self._send_once("remote_control_on", "원격 모드를 켭니다(알람 해제 명령은 원격 모드에서만 먹습니다).")

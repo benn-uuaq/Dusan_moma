@@ -2,6 +2,8 @@
 
 import copy
 
+import pytest
+
 from smr_operator_ui.app import OperatorWindow
 from smr_operator_ui.services.tpac_bridge.robot_map import RobotData
 
@@ -154,4 +156,50 @@ def test_alarm_reset_button_runs_the_power_fault_recovery(qtbot, monkeypatch) ->
         setter(value)
     window._reset_alarms()
     assert calls[:2] == ["close_safety_dialog", "safety_reset"]
+    window.close()
+
+
+def test_reset_during_the_plc_safeguard_stop_is_not_a_failure(qtbot, monkeypatch) -> None:
+    """자동 모드 세이프가드 정지(12) — PLC 가 걸고 PLC 가 재설정한다(2026-12-14). 리셋은 알람 창만 닫고 넘긴다
+    (보호정지 해제 · safety -r 을 보내지 않는다 — safety -r 은 켜져 있던 팔까지 끈다). 예전에는 unlockProtectiveStop 을
+    180 초 보내다 「로봇 리셋 실패」(E9206)를 냈다. ERUT 리셋의 팔 거두기는 로봇이 정상이 된 뒤에 보낸다."""
+    window, _sent = _window(qtbot, monkeypatch)
+    calls: list[str] = []
+    alarms: list[str] = []
+    said: list[str] = []
+    monkeypatch.setattr(window.ros_status, "call_command", lambda name: calls.append(name) or True)
+    monkeypatch.setattr(window, "_add_alarm", lambda code, text: alarms.append(code))
+    window.main_screen.activity_shown.connect(said.append)
+    r = window.robot_recovery
+    for setter, value in ((r.on_connected, True), (r.on_control_method, 2), (r.on_operation_mode, 0),
+                          (r.on_mode, 7)):
+        setter(value)
+    window.ros_status.safety_mode_changed.emit(12)
+    window.ros_status.safety_stop_changed.emit(True)
+    window.erut_session.home_state = lambda: "deployed"
+    window.erut_session.raise_error({"code": "E9201", "level": "warning", "detail": "시험 장애"})
+    window.erut_session.handle_request("reset", {"req_id": "r-sg"})
+    assert calls == ["close_safety_dialog"], "풀 명령도 팔 거두기도 아직 보내지 않는다"
+    assert not r.active and "E9206" not in alarms
+    assert any("PLC 세이프가드 정지 중이라 RCS 가 풀지 않습니다" in text for text in said), said
+    assert any("로봇 홈 대기" in text for text in said), said
+    window.ros_status.safety_mode_changed.emit(1)            # PLC 가 재설정했다 — 정상 확인 뒤 홈
+    window.ros_status.safety_stop_changed.emit(False)
+    assert calls.count("home") == 1
+    window.close()
+
+
+@pytest.mark.parametrize("safety", [5, 12])
+def test_input_safeguard_never_gets_a_safety_reset(qtbot, monkeypatch, safety) -> None:
+    """팔 전원이 꺼진 것처럼 보여도(POWER_OFF) 입력으로 건 세이프가드에는 safety -r 을 보내지 않는다."""
+    window, _sent = _window(qtbot, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(window.ros_status, "call_command", lambda name: calls.append(name) or True)
+    r = window.robot_recovery
+    for setter, value in ((r.on_connected, True), (r.on_control_method, 2), (r.on_operation_mode, 0),
+                          (r.on_mode, 3), (r.on_safety_mode, safety)):
+        setter(value)
+    window._reset_alarms()
+    assert "safety_reset" not in calls and "unlock_protective_stop" not in calls
+    assert not r.active
     window.close()

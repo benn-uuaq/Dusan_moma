@@ -1,0 +1,170 @@
+"""로봇 태스크 관문 — 아웃트리거 고정 → 로봇 정상 모드 확인 → 보낸다(2026-12-14 현장).
+
+PLC 는 자동 · 코봇 모드에서 아웃트리거가 고정돼야 로봇 세이프가드(CI0 · CI1)에 전원을 넣고 재설정(CI4 · CI5)한다 —
+그 전에는 로봇이 자동 모드 세이프가드 정지(안전 모드 12)라 태스크를 틀면 거절돼 에러가 났다.
+  · 파킹 · 홈: 코봇 수동(0)에서 아웃트리거가 올라가 있으면 알리고 보내지 않는다. 자동(2)이면 RCS 가 먼저 고정한다.
+  · 그다음 로봇이 정상(안전 모드 1 · 2)이 되기를 기다렸다 보낸다(PLC 재설정 · 로봇 리셋 중에는 보내지 않는다).
+  · 스캔 · 마킹 출발(play)도 정상이 된 뒤 — 쏘는 순간에도 다시 본다.
+  · 코봇 수동에서 파킹이 끝나면 아웃트리거를 해제하고 주행 수동으로 바꾸라고 알린다.
+"""
+
+import pytest
+
+from smr_operator_ui.app import OperatorWindow
+from smr_operator_ui.services import vehicle_client
+
+
+@pytest.fixture
+def window(qtbot):
+    w = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(w)
+    qtbot.waitUntil(lambda: not w._initial_scopes, timeout=5000)
+    w.jobs = []
+    w.vehicle.set_job = lambda job_id, dist, speed, standoff=0.0, radius=0.0: w.jobs.append(dist) or True
+    w.commands = []
+    w.ros_status.call_command = lambda name, *args, **kwargs: w.commands.append(name) or True
+    w.ros_status.send_value = lambda name, value: True
+    w.said = []
+    w.main_screen.activity_shown.connect(w.said.append)
+    yield w
+    w.close()
+
+
+def _vehicle(w, monkeypatch, mode: int, **values) -> None:
+    for motion in (w.amr, w.lift, w.outrigger):
+        motion.select("vehicle")
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: mode))
+    base = {"state": "STOP", "hold": "RELEASE", "error_code": 0, "lift_h": 0.0}
+    base.update(values)
+    w.vehicle._online = True
+    w.vehicle._last = base
+
+
+def _at_home(w) -> None:
+    w._on_robot_task_state(3)
+    w._on_robot_at_home(True)
+
+
+def _safety(w, mode: int) -> None:
+    w.ros_status.safety_mode_changed.emit(mode)
+    w.ros_status.safety_stop_changed.emit(mode not in (1, 2))
+
+
+# ---- 파킹 ------------------------------------------------------------------------------------------
+def test_cobot_manual_park_with_outriggers_up_is_refused(window, monkeypatch) -> None:
+    _vehicle(window, monkeypatch, 0, hold="RELEASE")
+    _at_home(window)
+    window._request_rest()
+    assert "rest" not in window.commands and window.jobs == []
+    title, text = window._last_popup
+    assert title == "로봇 거치 거절"
+    assert "파킹은(는) 아웃트리거가 고정됐을 때만 합니다" in text and "「전체 내리기 (고정)」" in text
+    assert not window._rest_sent
+
+
+def test_cobot_manual_park_waits_for_the_plc_reset_then_tells_to_release(window, monkeypatch) -> None:
+    _vehicle(window, monkeypatch, 0, hold="SET")
+    _at_home(window)
+    _safety(window, 12)                      # 아웃트리거는 내렸다 — PLC 재설정 전
+    window._request_rest()
+    assert "rest" not in window.commands, "재설정 전에 보내면 태스크가 거절된다"
+    assert any("파킹 대기" in text for text in window.said), window.said
+    _safety(window, 1)                       # PLC 재설정 — 정상
+    assert window.commands.count("rest") == 1 and window._rest_sent
+    window._on_arm_park(2)                   # 받침대 위
+    assert any("아웃트리거를 해제(올리기)" in text and "「주행 수동」(1)" in text for text in window.said)
+
+
+def test_auto_mode_park_fixes_the_vehicle_then_waits_for_normal(window, monkeypatch) -> None:
+    _vehicle(window, monkeypatch, 2, state="FINISH", hold="RELEASE")
+    _at_home(window)
+    _safety(window, 12)
+    window._request_rest()
+    assert window.jobs == [0.0] and "rest" not in window.commands, "먼저 거리 0 작업으로 고정한다"
+    window.vehicle._last = {"state": "HOLD", "hold": "SET", "error_code": 0, "lift_h": 0.0}
+    window.outrigger.backend._finish(True)    # 고정됐다 — 로봇은 아직 세이프가드(PLC 재설정 전)
+    assert "rest" not in window.commands
+    _safety(window, 1)
+    assert window.commands.count("rest") == 1
+
+
+def test_park_wait_gives_up_with_the_reason(window, monkeypatch, qtbot) -> None:
+    _vehicle(window, monkeypatch, 0, hold="SET")
+    _at_home(window)
+    window.ROBOT_NORMAL_WAIT_MS = 50
+    _safety(window, 12)
+    window._request_rest()
+    qtbot.waitUntil(lambda: getattr(window, "_last_popup", ("",))[0] == "로봇 거치 거절", timeout=3000)
+    assert "정상 모드가 되지 않아 보내지 않았습니다" in window._last_popup[1]
+    _safety(window, 1)
+    assert "rest" not in window.commands, "포기한 파킹은 나중에 저절로 나가지 않는다"
+
+
+def test_stop_drops_the_waiting_park(window, monkeypatch) -> None:
+    _vehicle(window, monkeypatch, 0, hold="SET")
+    _at_home(window)
+    _safety(window, 12)
+    window._request_rest()
+    window._stop_inspection()
+    _safety(window, 1)
+    assert "rest" not in window.commands
+
+
+# ---- 홈 · 출발 --------------------------------------------------------------------------------------
+def test_home_waits_for_the_robot_reset(window) -> None:
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    _safety(window, 12)
+    window._request_home()
+    assert "home" not in window.commands
+    _safety(window, 1)
+    assert window.commands.count("home") == 1
+
+
+def test_home_waits_while_the_robot_is_being_reset(window) -> None:
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    window.robot_recovery._active = True     # 알람 해제 · 전원 ON · 브레이크 해제 중
+    window._request_home()
+    assert "home" not in window.commands
+    window.robot_recovery._active = False
+    window._on_robot_recovery_finished(True, "")
+    assert window.commands.count("home") == 1
+
+
+def test_play_waits_for_normal_even_if_the_stop_comes_late(window, qtbot) -> None:
+    window._schedule_play("start_mark_task")
+    _safety(window, 12)                      # play 를 쏘기 전에 세이프가드가 걸렸다
+    qtbot.wait(window._play_timer.interval() + 200)
+    assert "start_mark_task" not in window.commands
+    _safety(window, 1)
+    qtbot.waitUntil(lambda: "start_mark_task" in window.commands, timeout=5000)
+
+
+def test_deferred_play_keeps_its_command(window, qtbot) -> None:
+    _safety(window, 12)
+    window._play_command = "start_scan_task"
+    window._schedule_play("start_mark_task")
+    _safety(window, 1)
+    qtbot.waitUntil(lambda: bool(window.commands), timeout=5000)
+    assert window.commands == ["start_mark_task"]
+
+
+def test_a_home_waiting_from_before_a_new_job_is_dropped(window, monkeypatch) -> None:
+    """ERUT 정지 뒤 홈이 세이프가드로 기다리는 사이 다음 작업이 시작됐다 — 정상이 돼도 홈을 보내지 않는다."""
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    _safety(window, 12)
+    window._send_home()
+    monkeypatch.setattr(window, "_job_running", lambda: True)
+    _safety(window, 1)
+    assert "home" not in window.commands
+    assert any("새 작업이 시작됐습니다" in text for text in window.said), window.said
+
+
+def test_no_fixing_job_is_slipped_in_while_the_vehicle_drives(window, monkeypatch) -> None:
+    _vehicle(window, monkeypatch, 2, state="RUNNING", hold="RELEASE")
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    window._send_home()
+    assert window.jobs == [], "주행 중인 차량에 거리 0 작업을 보내지 않는다"

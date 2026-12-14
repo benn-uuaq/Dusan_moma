@@ -52,12 +52,16 @@ def test_unpark_on_hold_goes_straight(window) -> None:
     assert window.jobs == [] and window.commands == ["home"]
 
 
-def test_home_off_the_park_path_needs_no_hold(window) -> None:
-    """받침대 길이 아니면 노드의 홈 이동(물러나 올라가 moveJ)은 309 를 기다리지 않는다 — 고정하지 않는다."""
+def test_home_off_the_park_path_fixes_the_vehicle_first_in_auto(window) -> None:
+    """받침대 길이 아니어도 — 로봇은 아웃트리거가 고정돼야 PLC 가 세이프가드를 재설정해 움직인다(2026-12-14).
+    예전에는 309 를 안 기다린다고 고정 없이 홈을 보냈고, 세이프가드 중이라 태스크가 거절됐다."""
     window._arm_on_park_path = lambda: False
     _status(window, state="FINISH", hold="RELEASE")
     window._send_home()
-    assert window.jobs == [] and window.commands == ["home"]
+    assert window.jobs == [0.0] and "home" not in window.commands
+    _status(window, state="HOLD", hold="SET")
+    window.outrigger.backend._finish(True)
+    assert window.commands == ["home"]
 
 
 def test_stop_drops_the_home_waiting_for_the_hold(window) -> None:
@@ -356,6 +360,7 @@ def test_cobot_and_auto_modes_allow_robot_motion(window, plc, mode) -> None:
     window._vehicle_mode = lambda: "vehicle"
     window._robot_busy = lambda: False
     window._arm_on_park_path = lambda: False
+    _status(window, state="HOLD", hold="SET")     # 로봇은 아웃트리거가 고정돼야 움직인다(2026-12-14)
     window._request_home()
     assert window.commands == ["home"]
 

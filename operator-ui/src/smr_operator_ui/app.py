@@ -796,6 +796,8 @@ class OperatorWindow(QMainWindow):
         # 로봇 안전정지 — 화면에만 보인다(외부로 내보내지 않는다, 2026-11-17).
         self.ros_status.safety_stop_changed.connect(self._on_robot_safety_stop)
         self.ros_status.estop_changed.connect(self._on_robot_estop)
+        # 로봇 태스크는 안전 모드가 정상(1 · 2)일 때만 보낸다 — 기다리던 것을 깨운다(2026-12-14).
+        self.ros_status.safety_mode_changed.connect(self._on_robot_safety_mode)
         # 세이프가드 정지(CI0 · CI1, B접점) · 재설정(CI4 · CI5) 입력 — 모니터링(2026-11-17 · 12-14).
         self.ros_status.config_digital_in_changed.connect(self._on_config_inputs)
         # robot_control_node가 이미 로봇에 Modbus로 붙어 있는데 TPAC 화면에서
@@ -1214,6 +1216,7 @@ class OperatorWindow(QMainWindow):
         self.main_screen.set_pause_override(None)
         self.sequencer.stop()
         self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
+        self._normal_waiters = []              # 로봇 정상 모드를 기다리던 태스크(홈 · 파킹)도 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
         self.simulator.stop_cycle()
@@ -2069,7 +2072,14 @@ class OperatorWindow(QMainWindow):
         「보냈다」 표시(_rest_sent)가 360 = 2 가 되거나 노드가 거절할 때만 풀려, 노드 응답이 없거나 태스크가
         펜던트 팝업 · 정지로 중간에 멈추면 표시가 남았다 — 그 뒤 구역마다 「팔을 받침대에 올린 뒤 주행합니다」만
         뜨고 파킹 명령은 다시 나가지 않았다(자동 진행 몇 구역 뒤 현장).
+
+        아웃트리거가 고정됐을 때만 보낸다(2026-12-14) — 로봇은 그때만 PLC 가 세이프가드를 재설정해 움직인다.
+        자동(2)이면 RCS 가 먼저 고정하고, 코봇 수동(0)이면 알리고 거절한다. 그다음 로봇이 정상 모드가 된 뒤 보낸다.
         """
+        if self._robot_task_vehicle_gate("파킹", self._send_rest, self._refuse_rest):
+            return
+        if self._when_robot_normal("파킹", self._send_rest, self._refuse_rest):
+            return
         self._rest_sent = True
         self._rest_task_seen = False
         self._rest_end_check = False
@@ -2081,6 +2091,11 @@ class OperatorWindow(QMainWindow):
         watch_id = self._rest_watch_id
         _call_later(self, self.REST_REPLY_TIMEOUT_MS, lambda: self._check_rest_replied(watch_id))
         self.ros_status.call_command("rest")
+
+    def _refuse_rest(self, why: str) -> None:
+        """파킹을 보내지 않는다 — 팝업 · 알림(2026-12-14)."""
+        self._popup_refusal("로봇 거치 거절", why)
+        self.cobot_manual_screen.activity_label.setText(why)
 
     def _forget_rest(self) -> None:
         """파킹을 기다리는 표시를 푼다 — 정지 · 실패 · 끝났을 때. 걸어 둔 감시도 버린다."""
@@ -2368,9 +2383,12 @@ class OperatorWindow(QMainWindow):
         튼 경우 등) 홈을 떠난 것처럼 세운다.
         """
         before = getattr(self, "_arm_park", 0)
+        resting = getattr(self, "_rest_sent", False)
         self._arm_park = int(state)
         if self._arm_park == self.ARM_PARKED:
             self._forget_rest()
+            if resting and before != self.ARM_PARKED:
+                self._announce_parked()
         elif self._arm_park == self.ARM_UNTAUGHT and getattr(self, "_rest_sent", False):
             self._rest_failed("받침대 자세(Park_*_joint)가 펜던트에 저장되어 있지 않아 파킹을 못 했습니다")
         if (before == self.ARM_PARKED and self._arm_park != self.ARM_PARKED
@@ -2379,6 +2397,13 @@ class OperatorWindow(QMainWindow):
         self.erut_session.refresh_status()
         self._run_pending_motions()
         self._sync_manual_interlock()
+
+    def _announce_parked(self) -> None:
+        """RCS 가 보낸 파킹이 끝났다 — 코봇 수동(0)이면 차량을 옮기기 전에 할 일을 알린다(2026-12-14)."""
+        if self.amr.active == "vehicle" and self.vehicle.plc_mode == 0:
+            self.main_screen.show_activity(
+                "파킹 완료 — 차량을 옮기려면 리프트가 0 mm 인지 보고 수동 제어 화면에서 아웃트리거를 해제(올리기)한 뒤 "
+                "차량 조작반에서 「주행 수동」(1)으로 바꾸세요.")
 
     def _note_unpark_reply(self, name: str, ok: bool, message: str) -> None:
         """노드가 홈 명령을 받침대 되돌리기 태스크로 돌렸다 — 끝나면 기다리는 표시를 푼다(_finish_unpark).
@@ -2596,26 +2621,35 @@ class OperatorWindow(QMainWindow):
         예전에는 QTimer.singleShot 으로 걸어 두어 되돌릴 수 없었다. 시작 직후
         abort 가 오면 그 뒤에 play 가 날아가 **멈춘 로봇이 다시 출발**했다.
         """
-        if getattr(self, "_robot_safety_stop", False):
-            # 안전재설정 전에는 로봇이 출발하지 못한다 — 풀리면 그때 보낸다(_on_robot_safety_stop).
-            self._play_after_safety = True
-            self.main_screen.show_activity(
-                f"로봇 세이프가드 정지 중 — {self._safeguard_text(getattr(self, '_safeguard_cause_now', ''))}. "
-                "재설정되면 로봇을 출발시킵니다.")
+        if command:
+            self._play_command = command       # 미뤄도 무엇을 틀지는 남긴다(예전에는 지난번 것을 틀 수 있었다)
+        if self._defer_play_until_normal():
             return
         # 출발 직전에 스캔 줄 속도(307)를 지금 값으로 다시 써 둔다 — 그사이 무엇이 덮었어도
         # 이번 구간은 ERUT 속도(ERUT 작업) · 속도 바 값(RCS 작업)으로 돈다(2026-11-11).
         self._sync_scan_ratio(alarm=True)
         # 무엇을 틀지 — start_scan_task · start_mark_task(노드가 불러와 틀고 실행까지 확인). 안 주면 지난번 것
         # (안전재설정 뒤 다시 걸 때).
-        if command:
-            self._play_command = command
         if not hasattr(self, "_play_timer"):
             self._play_timer = QTimer(self)
             self._play_timer.setSingleShot(True)
-            self._play_timer.timeout.connect(
-                lambda: self.ros_status.call_command(getattr(self, "_play_command", "start_scan_task")))
+            self._play_timer.timeout.connect(self._fire_play)
         self._play_timer.start(ROBOT_RESTART_DELAY_MS)
+
+    def _defer_play_until_normal(self) -> bool:
+        """로봇이 정상 모드(안전 모드 1 · 2)가 아니면 출발을 미룬다 — 정상이 되면 그때 보낸다(_kick_robot_normal_waiters).
+        세이프가드 재설정(PLC) · 로봇 리셋 중에 play 를 보내면 컨트롤러가 거절한다(2026-12-14)."""
+        why = self._robot_not_normal_reason()
+        if not why:
+            return False
+        self._play_after_safety = True
+        self.main_screen.show_activity(f"로봇 출발 대기 — {why}. 로봇이 정상 모드가 되면 출발시킵니다.")
+        return True
+
+    def _fire_play(self) -> None:
+        if self._defer_play_until_normal():      # 기다리는 사이 세이프가드가 걸렸다
+            return
+        self.ros_status.call_command(getattr(self, "_play_command", "start_scan_task"))
 
     def _cancel_play(self) -> None:
         timer = getattr(self, "_play_timer", None)
@@ -3031,6 +3065,9 @@ class OperatorWindow(QMainWindow):
         태스크를 불러와 play 한다. 다 끝나면 MarkRunner 가 스캔 태스크를
         다시 불러 둔다. 팔이 받침대 길에 있으면 먼저 되돌린 뒤 튼다(2026-11-26).
         """
+        # 마킹 태스크도 차량 고정(309)을 기다린다 — 자동 모드면 RCS 가 먼저 고정한다(2026-12-14).
+        if self._secure_vehicle_then("마킹 시작", self._start_mark_task):
+            return
         if self._arm_on_park_path():
             self._defer_until_robot_idle("마킹 시작", self._start_mark_task, kind="robot")
             return
@@ -3094,6 +3131,7 @@ class OperatorWindow(QMainWindow):
         self.sequencer.stop()
         self.mark_runner.cancel()
         self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
+        self._normal_waiters = []              # 로봇 정상 모드를 기다리던 태스크(홈 · 파킹)도 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
         self._origin_waiting = False
@@ -3180,6 +3218,101 @@ class OperatorWindow(QMainWindow):
         motion.arrived.connect(done)
         motion.problem.connect(failed)
 
+    # ---- 로봇 태스크 관문 — 아웃트리거 고정 → 로봇 정상 모드 → 보낸다(2026-12-14) -------------------------
+    #: 로봇 태스크(홈 · 파킹)를 보내기 전에 로봇이 정상(안전 모드 1 · 2)이 되기를 기다리는 한도 [ms] — 아웃트리거가
+    #: 고정된 뒤 PLC 가 세이프가드 재설정(CI4 · CI5)을 넣기까지 · 로봇 리셋(전원 ON · 브레이크 해제)이 끝나기까지.
+    ROBOT_NORMAL_WAIT_MS = 60_000
+    SAFETY_MODE_NAMES = {3: "보호정지", 4: "복구 모드(관절 한계 밖)", 5: "세이프가드 정지", 6: "시스템 비상정지",
+                         7: "로봇 비상정지", 8: "안전 위반", 9: "안전 고장", 12: "자동 모드 세이프가드 정지",
+                         13: "3위치 스위치 정지"}
+
+    def _on_robot_safety_mode(self, code: int) -> None:
+        self._robot_safety_mode = None if int(code) < 0 else int(code)
+        self._kick_robot_normal_waiters()
+
+    def _robot_not_normal_reason(self) -> str:
+        """로봇이 태스크를 받을 수 없는 까닭 — 비상정지 · 로봇 리셋 · 부팅 보조 중 · 안전 모드가 정상(1 · 2)이 아님.
+        받을 수 있으면 "". 안전 모드를 아직 모르면 안전정지 표시로 본다(로봇 없이 도는 시험 · 오프라인)."""
+        if getattr(self, "_robot_estop", False):
+            return "로봇 컨트롤러 비상정지가 눌려 있습니다"
+        recovery = getattr(self, "robot_recovery", None)
+        if recovery is not None and recovery.active:
+            return "로봇 리셋(알람 해제 · 전원 ON · 브레이크 해제) 중입니다"
+        boot = getattr(self, "robot_boot", None)
+        if boot is not None and boot.active:
+            return "로봇 부팅 보조(전원 ON · 브레이크 해제) 중입니다"
+        mode = getattr(self, "_robot_safety_mode", None)
+        stopped = getattr(self, "_robot_safety_stop", False) if mode is None else mode not in (1, 2)
+        if not stopped:
+            return ""
+        if mode is None or mode in (5, 12):
+            return f"로봇 세이프가드 정지 중입니다 — {self._safeguard_text(self._safeguard_cause())}"
+        return f"로봇 안전 모드가 {mode}({self.SAFETY_MODE_NAMES.get(mode, '정상 아님')})입니다 — 「알람 리셋」으로 푸세요"
+
+    def _when_robot_normal(self, label: str, then, refuse) -> bool:
+        """로봇이 정상이면 False(then 은 부르지 않는다 — 바로 보내면 된다). 아니면 정상이 되기를 기다렸다가 then() 을
+        다시 부르고, ROBOT_NORMAL_WAIT_MS 안에 안 되면 refuse(까닭). 기다리기 시작했으면 True."""
+        why = self._robot_not_normal_reason()
+        if not why:
+            return False
+        waiters = getattr(self, "_normal_waiters", None)
+        if waiters is None:
+            waiters = self._normal_waiters = []
+        if not any(item[1] == label for item in waiters):
+            self._normal_seq = getattr(self, "_normal_seq", 0) + 1
+            token = self._normal_seq
+            # 작업 밖에서 건 것(ERUT 정지 뒤 홈 등)은 그사이 새 작업이 시작되면 버린다 — 정상이 된 순간 새 작업의
+            # 스캔 태스크 대신 홈이 나가지 않게.
+            waiters.append((token, label, then, refuse, self._job_running()))
+            _call_later(self, self.ROBOT_NORMAL_WAIT_MS, lambda: self._robot_normal_wait_expired(token))
+        self.main_screen.show_activity(f"{label} 대기 — {why}. 로봇이 정상 모드가 되면 보냅니다.")
+        return True
+
+    def _kick_robot_normal_waiters(self) -> None:
+        """로봇이 정상이 됐으면 기다리던 태스크 · 출발을 보낸다."""
+        if self._robot_not_normal_reason():
+            return
+        waiters, self._normal_waiters = list(getattr(self, "_normal_waiters", None) or []), []
+        for _token, label, then, _refuse, in_job in waiters:
+            if not in_job and self._job_running():
+                self.main_screen.show_activity(f"{label} 대기를 버립니다 — 그사이 새 작업이 시작됐습니다.")
+                continue
+            self.main_screen.show_activity(f"로봇이 정상 모드입니다 — {label}을(를) 보냅니다.")
+            then()
+        if getattr(self, "_play_after_safety", False):
+            self._play_after_safety = False
+            self._schedule_play()
+
+    def _robot_normal_wait_expired(self, token: int) -> None:
+        waiters = getattr(self, "_normal_waiters", None) or []
+        for item in waiters:
+            if item[0] == token:
+                waiters.remove(item)
+                why = self._robot_not_normal_reason() or "까닭 모름"
+                item[3](f"{item[1]} — {self.ROBOT_NORMAL_WAIT_MS // 1000}초 안에 로봇이 정상 모드가 되지 않아 "
+                        f"보내지 않았습니다: {why}")
+                return
+
+    def _robot_task_vehicle_gate(self, label: str, retry, refuse) -> bool:
+        """로봇 태스크 전 차량 — 로봇은 아웃트리거가 고정돼야 움직인다(자동 · 코봇 모드에서 PLC 가 그때만 세이프가드에
+        전원을 넣고 재설정한다). 자동(2)이면 RCS 가 거리 0 작업으로 고정한 뒤 retry(), 코봇 수동(0)이면 알리고
+        거절한다. 처리했으면 True. 실제 차량일 때만 — 차량 상태를 모르면 로봇 상태(세이프가드)로 가린다."""
+        if self.amr.active != "vehicle":
+            return False
+        status = self.vehicle.last_status or {}
+        if self.amr.moving or self.lift.moving or status.get("state") == "RUNNING":
+            # 차량이 움직이는 중 — 고정 작업(거리 0)을 끼워 넣지 않는다. 로봇 상태(세이프가드)로 기다린다.
+            return False
+        if self._secure_vehicle_then(label, retry):
+            return True
+        hold = status.get("hold")
+        if not hold or hold == "SET" or self.vehicle.plc_mode != 0:
+            return False
+        refuse(f"{label}은(는) 아웃트리거가 고정됐을 때만 합니다(지금 아웃트리거 {hold}) — 로봇은 아웃트리거가 "
+               "고정돼야 PLC 가 세이프가드를 재설정해 움직입니다. 차량 PLC 「코봇 수동」(0)에서 수동 제어 화면 "
+               "「전체 내리기 (고정)」(또는 차량 조작반)으로 아웃트리거를 내린 뒤 다시 누르세요")
+        return True
+
     def _send_home(self) -> None:
         """홈 이동 자체는 노드가 한다: 태스크 정지 -> TCP -Z 로 물러남(홈보다
         뒤로는 안 감) -> 홈 높이로 상승 -> moveJ.
@@ -3196,8 +3329,14 @@ class OperatorWindow(QMainWindow):
                 return
             # 고정할 수 없으면(코봇 수동 · 더미 · 차량 오류 등) 태스크를 틀지 않는다(2026-12-14).
             why = self._unpark_vehicle_blocker()
+        elif not why and self._robot_task_vehicle_gate("로봇 홈", self._send_home, self._refuse_home):
+            return
         if why:
             self._refuse_home(why)
+            return
+        # 로봇이 정상(안전 모드 1 · 2)이 된 뒤에 보낸다 — PLC 재설정 · 로봇 리셋 중에 보내면 태스크가 거절된다.
+        label = "팔 받침대 되돌리기" if self._arm_on_park_path() else "로봇 홈"
+        if self._when_robot_normal(label, self._send_home, self._refuse_home):
             return
         # 팔이 받침대 길에 있으면 노드가 받침대 되돌리기 태스크를 돌린다(2026-11-26) — 끝나면 기다리는
         # 표시를 푼다(_finish_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
@@ -3839,6 +3978,7 @@ class OperatorWindow(QMainWindow):
         status.operation_mode_changed.connect(recovery.on_operation_mode)
         status.command_result.connect(recovery.on_command_result)
         recovery.finished.connect(self._on_robot_recovery_finished)
+        recovery.held_by_plc.connect(self._on_robot_reset_held_by_plc)
 
     def _reset_robot_errors(self) -> None:
         """RCS 리셋(ERUT reset · 화면 알람 리셋) — 로봇 알람 창을 닫고 알람을 풀어 RUNNING 까지 되살린다.
@@ -3861,11 +4001,21 @@ class OperatorWindow(QMainWindow):
             return
         if codes is not None:
             self._home_after_reset(codes)
+        self._kick_robot_normal_waiters()
+
+    def _on_robot_reset_held_by_plc(self) -> None:
+        """리셋했는데 로봇이 자동 모드 세이프가드 정지(12)다 — PLC 가 걸고 PLC 가 푼다. 알람이 아니다(2026-12-14)."""
+        self._fold_after_recovery = None
+        cause = self._safeguard_cause()
+        self.main_screen.show_activity(
+            f"로봇 리셋 — 로봇은 PLC 세이프가드 정지 중이라 RCS 가 풀지 않습니다(알람 창만 닫았습니다 · safety -r 은 "
+            f"켜져 있는 팔까지 끄므로 보내지 않습니다). {self._safeguard_text(cause)}.")
 
     def _start_robot_boot_assist(self) -> None:
         from smr_operator_ui.robot_boot import RobotBootAssist
 
         boot = self.robot_boot = RobotBootAssist(self.ros_status.call_command, parent=self)
+        boot.finished.connect(lambda _ok: self._kick_robot_normal_waiters())
         boot.activity.connect(self.main_screen.show_activity)
         self.ros_status.connected_changed.connect(boot.on_connected)
         self.ros_status.control_method_changed.connect(boot.on_control_method)
@@ -5020,6 +5170,7 @@ class OperatorWindow(QMainWindow):
         """
         self._robot_estop = bool(pressed)
         self._update_estop()
+        self._kick_robot_normal_waiters()
 
     def _estop_sources(self) -> list[str]:
         sources = []
@@ -5574,9 +5725,7 @@ class OperatorWindow(QMainWindow):
             return
         self._clear_unexplained_safeguard()
         self.main_screen.show_activity("로봇 세이프가드 정지가 풀렸습니다(재설정).")
-        if getattr(self, "_play_after_safety", False):
-            self._play_after_safety = False
-            self._schedule_play()
+        self._kick_robot_normal_waiters()
 
     def _watch_unexplained_safeguard(self, cause: str) -> None:
         """원인 모를 세이프가드 정지 — 잠시 뒤에도 그대로면 E9204 로 알린다. 다른 원인이 되면 지운다."""
