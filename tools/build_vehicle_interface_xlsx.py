@@ -310,7 +310,7 @@ SEQUENCES = [
     ("C 리프트", BOTH, "1", "SetMvLift — set_mv_lift(job_id, set_height = 목표 m, set_speed)",
      "아웃트리거 고정(hold SET)에서만 움직인다", "|lift_h − 목표| ≤ 2 mm", "180 초 · ERROR · 거절 → 실패"),
     ("C 리프트", BOTH, "2", "(로봇 출발 전)", "리프트가 움직이는 동안 PLC 가 로봇을 안전정지 → 끝나면 안전재설정",
-     "RCS 가 safety reset 수신(CI2 · CI3)을 보고 안전정지가 풀린 뒤에 로봇을 출발시킨다", "-"),
+     "RCS 가 safety reset 수신(CI4 · CI5)을 보고 안전정지가 풀린 뒤에 로봇을 출발시킨다", "-"),
     ("section", "D. 일시정지 · 재개 · 정지 · 리셋"),
     ("D 제어", BOTH, "일시정지", "RobotControl(PAUSED) — ERUT pause · RCS 일시정지", "그 자리에 선다(PAUSED)",
      "-", "-"),

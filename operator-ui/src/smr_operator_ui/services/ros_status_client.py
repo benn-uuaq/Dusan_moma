@@ -177,7 +177,8 @@ class RosStatusClient(QObject):
     safety_mode_changed = pyqtSignal(int)
     #: 로봇 컨트롤러 비상정지(펜던트 · 컨트롤러 버튼 · 외부 비상정지 입력, 2026-11-18). 바뀔 때만.
     estop_changed = pyqtSignal(bool)
-    #: 레지스터 1 비트(xxxxTTTTCCCCCCCC) — 비트 0~7 Config 입력(CI0 · CI1 안전정지, CI2 · CI3 안전재설정),
+    #: 레지스터 1 비트(xxxxTTTTCCCCCCCC) — 비트 0~7 Config 입력(CI0 · CI1 자동 모드 세이프가드 정지 B접점,
+    #: CI4 · CI5 세이프가드 재설정 — 2026-12-14),
     #: 비트 8~11 툴 입력(T0 5축 홀더 밀착 · T1 8축 홀더 밀착 · T2 밀착 리미트). 바뀔 때만.
     config_digital_in_changed = pyqtSignal(int)
     digital_out_changed = pyqtSignal(int)

@@ -159,8 +159,8 @@ class RobotControlNode(Node):
         # 디지털 입출력 비트묶음(레지스터 0 = 표준 DI, 2 = 표준 DO).
         # 한 레지스터가 16비트고 비트 0 부터 IO 번호에 대응한다.
         self.pub_digital_in = self.create_publisher(Int32, 'robot/status/digital_in', 10)
-        # 레지스터 1 = Config 입력 + 툴 입력(xxxxTTTTCCCCCCCC). 비트 0~3 CI0 · CI1 안전정지 · CI2 · CI3
-        # 안전재설정, 비트 8~10 툴 입력 T0 5축 홀더 밀착 · T1 8축 홀더 밀착 · T2 밀착 리미트(2026-11-17).
+        # 레지스터 1 = Config 입력 + 툴 입력(xxxxTTTTCCCCCCCC). CI0 · CI1 자동 모드 세이프가드 정지(B접점) ·
+        # CI4 · CI5 세이프가드 재설정(2026-12-14), 비트 8~10 툴 입력 T0 5축 홀더 밀착 · T1 8축 홀더 밀착 · T2 밀착 리미트.
         self.pub_config_digital_in = self.create_publisher(
             Int32, 'robot/status/config_digital_in', 10)
         self.pub_digital_out = self.create_publisher(Int32, 'robot/status/digital_out', 10)

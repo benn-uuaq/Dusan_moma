@@ -28,10 +28,22 @@ if ! python3 -c "import smr_operator_ui.app" > "$ERR_LOG" 2>&1; then
     exit 1
 fi
 echo "== RCS 실행 ($WS/operator-ui)"
+# 켜는 중 · 도는 중에 죽은 까닭도 파일로 남긴다(2026-12-14 장비 PC 「코드 1」 — 불러오기는 됐는데 창을 만들다 죽었다).
+# 오류 출력(stderr)은 화면에도 그대로 나온다. 지난번 것은 .1 로 하나만 남긴다.
+RUN_LOG="$HOME/.ros/log/rcs_run_error.log"
+[ -f "$RUN_LOG" ] && mv -f "$RUN_LOG" "$RUN_LOG.1"
 # 포트 502(TPAC 외부 제공 서버)는 authbind 로만 열 수 있다 — 없으면 그냥 켜고 알린다.
+rc=0
 if command -v authbind >/dev/null 2>&1 && [ -x /etc/authbind/byport/502 ]; then
-    authbind --deep python3 -m smr_operator_ui
+    authbind --deep python3 -m smr_operator_ui 2> >(tee "$RUN_LOG" >&2) || rc=$?
 else
     echo "[경고] authbind 가 준비되지 않아 TPAC 서버(포트 502)를 열 수 없습니다 — docs/rcs_update_guide.md 「처음 한 번」"
-    python3 -m smr_operator_ui
+    python3 -m smr_operator_ui 2> >(tee "$RUN_LOG" >&2) || rc=$?
 fi
+if [ "$rc" -ne 0 ]; then
+    sleep 0.3                                   # tee 가 마저 쓰도록
+    echo "[중단] RCS 가 코드 $rc 로 끝났습니다. 원인은 아래 줄입니다 (전체: $RUN_LOG):"
+    grep -E "Error|error:|Traceback" "$RUN_LOG" | tail -n 3
+    echo "dusan_ws: $(git -C "$WS" log --oneline -1 2>&1)" >> "$RUN_LOG"
+fi
+exit "$rc"

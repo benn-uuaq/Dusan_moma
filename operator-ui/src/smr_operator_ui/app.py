@@ -796,7 +796,7 @@ class OperatorWindow(QMainWindow):
         # 로봇 안전정지 — 화면에만 보인다(외부로 내보내지 않는다, 2026-11-17).
         self.ros_status.safety_stop_changed.connect(self._on_robot_safety_stop)
         self.ros_status.estop_changed.connect(self._on_robot_estop)
-        # 안전정지 · 안전재설정 입력(Config IO CI0~CI3) — 모니터링(2026-11-17).
+        # 세이프가드 정지(CI0 · CI1, B접점) · 재설정(CI4 · CI5) 입력 — 모니터링(2026-11-17 · 12-14).
         self.ros_status.config_digital_in_changed.connect(self._on_config_inputs)
         # robot_control_node가 이미 로봇에 Modbus로 붙어 있는데 TPAC 화면에서
         # 또 수동으로 연결을 누르게 하는 건 불합리하다 — 그 노드의 연결
@@ -2599,7 +2599,9 @@ class OperatorWindow(QMainWindow):
         if getattr(self, "_robot_safety_stop", False):
             # 안전재설정 전에는 로봇이 출발하지 못한다 — 풀리면 그때 보낸다(_on_robot_safety_stop).
             self._play_after_safety = True
-            self.main_screen.show_activity("로봇 안전정지 중 — 안전재설정되면 로봇을 출발시킵니다.")
+            self.main_screen.show_activity(
+                f"로봇 세이프가드 정지 중 — {self._safeguard_text(getattr(self, '_safeguard_cause_now', ''))}. "
+                "재설정되면 로봇을 출발시킵니다.")
             return
         # 출발 직전에 스캔 줄 속도(307)를 지금 값으로 다시 써 둔다 — 그사이 무엇이 덮었어도
         # 이번 구간은 ERUT 속도(ERUT 작업) · 속도 바 값(RCS 작업)으로 돈다(2026-11-11).
@@ -5053,6 +5055,7 @@ class OperatorWindow(QMainWindow):
             self._cancel_measured_lap()
             self._stop_job_locally()
             self._stop_robot_scan()
+            self._recheck_safeguard()
             return
         if sources:
             self.main_screen.show_activity(f"비상정지 — {names} 비상정지가 아직 눌려 있습니다.")
@@ -5060,6 +5063,7 @@ class OperatorWindow(QMainWindow):
         if "E1002" in self.erut_session.error_codes():
             self.erut_session.clear_error("E1002")
         self.main_screen.show_activity("비상정지가 모두 풀렸습니다 — 확인 뒤 다시 시작하세요.")
+        self._recheck_safeguard()            # 세이프가드 정지가 남았으면 원인을 다시 가린다
 
     #: 카메라 영상 끊김 — AGV 노드 camera_required(마커 노드를 RCS 가 함께 띄울 때, 2026-12-02).
     CAMERA_FAULT = 703
@@ -5424,12 +5428,21 @@ class OperatorWindow(QMainWindow):
                 "스캔 시작 허가를 보내지 못했습니다 — 로봇 연결을 확인하세요.")
         return sent
 
-    # ---- 로봇 안전정지 (PLC — 차량 이동 중, 2026-11-17) ---------------------------------
+    # ---- 로봇 세이프가드 정지 (PLC — 차량 이동 · 비상정지, 2026-11-17 · 12-14) --------------------
     #: 안전정지가 풀린 뒤에도 이만큼은 로봇 알람을 ERUT 로 보내지 않는다 [s] — 상태 · 알람 도착 순서 차이.
     SAFETY_STOP_GRACE_S = 3.0
+    #: 원인을 모르는 세이프가드 정지(아웃트리거 고정 · 비상정지 아님)를 E9204 로 알리기 전 기다리는 시간 [ms] —
+    #: 아웃트리거가 막 고정되면 PLC 가 신호를 켠 뒤 재설정(CI4 · CI5)을 넣기까지 잠깐 걸린다.
+    SAFEGUARD_UNEXPLAINED_MS = 5_000
+    #: Config 입력 비트 — CI0 · CI1 자동 모드 세이프가드 정지(B접점: 켜짐 = 정상 · 꺼짐 = 정지), CI4 · CI5 재설정.
+    SAFEGUARD_STOP_BITS = 0b000011
+    SAFEGUARD_RESET_BITS = 0b110000
 
     def _safety_label(self) -> str:
-        return "재설정 대기" if getattr(self, "_safety_waiting_reset", False) else "안전정지"
+        if getattr(self, "_safety_waiting_reset", False):
+            return "재설정 대기"
+        return {"estop": "안전정지·비상", "vehicle": "안전정지·차량"}.get(
+            getattr(self, "_safeguard_cause_now", ""), "안전정지")
 
     def _show_cobot_link(self, connected: bool) -> None:
         self._cobot_link = bool(connected)
@@ -5442,18 +5455,22 @@ class OperatorWindow(QMainWindow):
             badge.set_connected(bool(connected))
 
     def _on_robot_safety_stop(self, stopped: bool) -> None:
-        """로봇 상태(30001)로 본 안전정지 — 노드가 낸다. 입력(CI0~CI3)과 함께 판단한다."""
+        """로봇 상태(30001 safety_mode 3 · 5 · 12)로 본 안전정지 — 노드가 낸다. 로봇이 실제로 서 있는지의 기준이다."""
         self._safety_from_state = bool(stopped)
         self._update_safety_stop()
 
     def _on_config_inputs(self, bits: int) -> None:
         """레지스터 1(xxxxTTTTCCCCCCCC) — Config 입력 · 툴 입력. I/O 화면에 그대로 보인다.
 
-        CI0 · CI1 중 하나라도 켜지면 안전정지, 그 신호가 꺼진 뒤 CI2 · CI3 중 하나라도 켜지면
-        안전재설정(안전 IO 라 2채널씩). RCS 는 보고 표시만 한다. 툴 입력(비트 8~)은 밀착 센서다.
+        CI0 · CI1 = 자동 모드 세이프가드 정지 — **B접점**이다(2026-12-14): PLC 가 아웃트리거 고정(자동 · 코봇 모드)
+        이면 전원을 넣고(켜짐 = 정상), 차량이 움직이거나(아웃트리거 해제) 비상정지가 눌리면 끊는다(꺼짐 = 정지).
+        둘 중 하나라도 꺼지면 정지 신호다. 신호가 다시 켜진 뒤 CI4 · CI5(자동 모드 세이프가드 재설정) 중 하나가
+        들어오면 풀린다(예전 코드는 켜짐 = 정지 · 재설정 CI2 · CI3 으로 봤다). 툴 입력(비트 8~)은 밀착 센서다.
         """
         self.screens["io"].set_bits("robot_config", "IN", bits)
-        stop_in, reset_in = bool(bits & 0b0011), bool(bits & 0b1100)
+        stop_in = (bits & self.SAFEGUARD_STOP_BITS) != self.SAFEGUARD_STOP_BITS
+        reset_in = bool(bits & self.SAFEGUARD_RESET_BITS)
+        self._ci_stop_now = stop_in
         if stop_in:
             self._safety_from_io = True
             self._safety_waiting_reset = False
@@ -5462,20 +5479,75 @@ class OperatorWindow(QMainWindow):
                 self._safety_from_io = False
                 self._safety_waiting_reset = False
             else:
-                self._safety_waiting_reset = True        # 정지 신호는 꺼졌다 — 재설정을 기다린다
+                self._safety_waiting_reset = True        # 정지 신호는 켜졌다(정상) — 재설정을 기다린다
         self._update_safety_stop()
 
-    def _update_safety_stop(self) -> None:
-        """로봇 안전정지 — 차량이 움직이는 동안 PLC 가 걸고, 서면 안전재설정으로 푼다.
+    def _safety_stopped_now(self) -> bool:
+        """로봇이 세이프가드로 서 있는가 — 로봇 상태(safety_mode)가 기준이다. 상태를 아직 못 받았으면 입력으로 본다.
 
-        비상정지가 아니다. RCS 는 상단 Cobot 램프 · I/O 화면 · 알림으로 **보이기만** 하고 ERUT 에는
-        아무것도 보내지 않는다(그 사이 로봇 알람도 싣지 않는다). 안전정지 중에는 로봇을
-        출발(play)시키지 않고, 풀리면 미뤄 둔 출발을 한다. 로봇 상태(30001) · 입력(CI0~CI3)
-        어느 쪽이든 정지면 정지로 본다.
+        B접점이라 배선이 없는 시험대에서는 입력이 늘 「정지」다 — 입력만 믿으면 서지 않은 로봇의 출발을 막는다.
         """
-        stopped = (getattr(self, "_safety_from_state", False)
-                   or getattr(self, "_safety_from_io", False))
+        state = getattr(self, "_safety_from_state", None)
+        if state is not None:
+            if state and getattr(self, "_safety_from_io", False) and not getattr(self, "_ci_stop_now", True):
+                self._safety_waiting_reset = True        # 신호는 정상인데 로봇은 아직 정지 — 재설정 대기
+            elif not state:
+                self._safety_waiting_reset = False
+            return bool(state)
+        return bool(getattr(self, "_safety_from_io", False))
+
+    def _safeguard_cause(self) -> str:
+        """세이프가드 정지의 원인 — "estop"(비상정지) · "vehicle"(차량 이동 · 아웃트리거 해제) · "unknown"(차량 상태
+        모름) · "unexplained"(아웃트리거 고정 · 비상정지 아님인데 걸림)."""
+        if self._estop_sources():
+            return "estop"
+        if self.amr.active == "vehicle":
+            status = dict(self.vehicle.last_status or {})
+            if not self.vehicle.online or not status:
+                return "unknown"
+            fixed = status.get("hold") == "SET"
+        else:
+            fixed = self.outrigger.position >= 1
+        if not fixed or self.amr.moving or self.outrigger.moving:
+            return "vehicle"
+        return "unexplained"
+
+    def _safeguard_text(self, cause: str) -> str:
+        if cause == "estop":
+            return (f"비상정지({' · '.join(self._estop_sources())})로 걸렸습니다 — 비상정지를 풀고 초기화하세요"
+                    "(ERUT 에는 E1002 비상정지로 알립니다)")
+        if cause == "vehicle":
+            return ("차량 이동 인터락입니다 — 아웃트리거가 해제된 동안(차량 이동) PLC 가 로봇을 세웁니다. "
+                    "아웃트리거를 고정하면 PLC 가 재설정합니다")
+        if cause == "unknown":
+            return "차량 상태가 들어오지 않아 원인(비상정지 · 차량 이동)을 가릴 수 없습니다"
+        if getattr(self, "_ci_stop_now", None) is False and not getattr(self, "_safety_from_io", False):
+            # PLC 신호는 정상이고 재설정을 기다리는 것도 아니다 — 세이프가드가 아니라 보호정지(충돌 등)다.
+            return ("PLC 세이프가드 신호(CI0 · CI1)는 정상인데 로봇이 정지 상태입니다(보호정지 등) — "
+                    "펜던트 알림을 확인하세요")
+        return ("아웃트리거가 고정돼 있고 비상정지도 아닌데 걸려 있습니다 — PLC 의 세이프가드 신호(CI0 · CI1)와 "
+                "재설정(CI4 · CI5)을 확인하세요")
+
+    def _recheck_safeguard(self) -> None:
+        """차량 상태 · 비상정지가 바뀌었다 — 세이프가드 정지 중이면 원인을 다시 가린다."""
+        if getattr(self, "_robot_safety_stop", False):
+            self._update_safety_stop()
+
+    def _update_safety_stop(self) -> None:
+        """로봇 세이프가드 정지 — 차량이 움직이는 동안(아웃트리거 해제) · 비상정지 때 PLC 가 걸고, 아웃트리거가
+        고정되면 재설정으로 푼다.
+
+        원인을 가려 알린다(2026-12-14): 비상정지면 ERUT 에는 비상정지(E1002 — _update_estop)만 나간다. 차량 이동
+        인터락은 정상 동작이라 ERUT 에 따로 보내지 않는다(사용자 결정 — 그 사이 로봇 알람도 싣지 않는다). 아웃트리거가
+        고정돼 있고 비상정지도 아닌데 SAFEGUARD_UNEXPLAINED_MS 넘게 걸려 있으면 E9204(stop)로 알리고, 풀리면 지운다.
+        세이프가드 정지 중에는 로봇을 출발(play)시키지 않고, 풀리면 미뤄 둔 출발을 한다.
+        """
+        stopped = self._safety_stopped_now()
+        cause = self._safeguard_cause() if stopped else ""
         io = self.screens["io"]
+        before_cause = getattr(self, "_safeguard_cause_now", "")
+        before_wait = getattr(self, "_safeguard_wait_shown", False)
+        self._safeguard_cause_now = cause
         if stopped:
             io.set_value("SAFETY", self._safety_label(),
                          "대기" if getattr(self, "_safety_waiting_reset", False) else "정지")
@@ -5483,20 +5555,57 @@ class OperatorWindow(QMainWindow):
             io.set_value("SAFETY", "정상", "정상")
         if stopped == getattr(self, "_robot_safety_stop", False):
             self._show_cobot_link(getattr(self, "_cobot_link", True))     # 정지 ↔ 재설정 대기 글자
+            if stopped and cause != before_cause:
+                self.main_screen.show_activity(f"로봇 세이프가드 정지 — {self._safeguard_text(cause)}.")
+                self._watch_unexplained_safeguard(cause)
+            waiting = stopped and getattr(self, "_safety_waiting_reset", False)
+            if waiting and not before_wait:
+                self.main_screen.show_activity(
+                    "로봇 세이프가드 신호가 정상으로 돌아왔습니다 — 재설정(CI4 · CI5)을 기다립니다.")
+            self._safeguard_wait_shown = waiting
             return
         self._robot_safety_stop = stopped
         self._safety_stop_changed_at = time.monotonic()
+        self._safeguard_wait_shown = False
         self._show_cobot_link(getattr(self, "_cobot_link", True))
         if stopped:
-            moving = any(m.moving for m in (self.amr, self.lift, self.outrigger))
-            self.main_screen.show_activity(
-                "로봇 안전정지 — " + ("차량 이동 중 PLC 가 건 정지입니다. " if moving else "")
-                + "안전재설정되면 풀립니다.")
+            self.main_screen.show_activity(f"로봇 세이프가드 정지 — {self._safeguard_text(cause)}.")
+            self._watch_unexplained_safeguard(cause)
             return
-        self.main_screen.show_activity("로봇 안전정지가 풀렸습니다(안전재설정).")
+        self._clear_unexplained_safeguard()
+        self.main_screen.show_activity("로봇 세이프가드 정지가 풀렸습니다(재설정).")
         if getattr(self, "_play_after_safety", False):
             self._play_after_safety = False
             self._schedule_play()
+
+    def _watch_unexplained_safeguard(self, cause: str) -> None:
+        """원인 모를 세이프가드 정지 — 잠시 뒤에도 그대로면 E9204 로 알린다. 다른 원인이 되면 지운다."""
+        if cause != "unexplained":
+            self._clear_unexplained_safeguard()
+            return
+        self._safeguard_watch_id = getattr(self, "_safeguard_watch_id", 0) + 1
+        watch_id = self._safeguard_watch_id
+        _call_later(self, self.SAFEGUARD_UNEXPLAINED_MS, lambda: self._report_unexplained_safeguard(watch_id))
+
+    def _report_unexplained_safeguard(self, watch_id: int) -> None:
+        if watch_id != getattr(self, "_safeguard_watch_id", 0) or getattr(self, "_safeguard_reported", False):
+            return
+        if not getattr(self, "_robot_safety_stop", False) or self._safeguard_cause() != "unexplained":
+            return
+        self._safeguard_reported = True
+        detail = f"로봇 세이프가드 정지 — {self._safeguard_text('unexplained')}"
+        self._add_alarm("E9204", detail)
+        self.erut_session.raise_error({
+            "code": "E9204", "name": "ROBOT_SAFETY_STOP", "level": "stop",
+            "recovery": "manual", "detail": detail,
+        })
+
+    def _clear_unexplained_safeguard(self) -> None:
+        self._safeguard_watch_id = getattr(self, "_safeguard_watch_id", 0) + 1
+        if getattr(self, "_safeguard_reported", False):
+            self._safeguard_reported = False
+            if "E9204" in self.erut_session.error_codes():
+                self.erut_session.clear_error("E9204")
 
     def _in_safety_stop_window(self) -> bool:
         """안전정지 중이거나 막 풀렸거나, 차량 · 리프트가 움직이는 중인가 — 로봇 알람을 밖에 안 낸다."""
@@ -6142,6 +6251,8 @@ class OperatorWindow(QMainWindow):
         # 2026-11-17 에 더한 칸 — 비상정지 · 접근 감지 · 배터리 · 한 바퀴 측정 · 작업 시작 버튼.
         self.vehicle.status_changed.connect(self._on_vehicle_safety)
         self.vehicle.status_changed.connect(self._show_vehicle_extras)
+        # 세이프가드 정지의 원인(차량 이동 · 비상정지)은 차량 상태로 가린다 — 바뀌면 다시 본다(2026-12-14).
+        self.vehicle.status_changed.connect(lambda _status: self._recheck_safeguard())
         self.vehicle.plc_mode_changed.connect(self.bottom_bar.set_mode)
         self.vehicle.plc_mode_changed.connect(self._on_plc_mode_changed)
         self.vehicle.online_changed.connect(
