@@ -834,7 +834,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.15"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.16"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1386,7 +1386,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.15"
+    assert infos[-1]["interface_version"] == "0.16"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -1935,7 +1935,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.15"
+    assert content["interface_version"] == "0.16"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}

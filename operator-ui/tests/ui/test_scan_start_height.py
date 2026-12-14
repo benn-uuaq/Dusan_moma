@@ -84,11 +84,12 @@ def test_old_node_without_the_register_is_refused(window) -> None:
     assert problems and "colcon build" in problems[0]
 
 
-def test_main_screen_start_height_is_saved_with_the_scan_setup(window) -> None:
+def test_erut_start_height_is_saved_with_the_scan_setup(window) -> None:
+    """스캔 시작 높이는 ERUT 거치 높이만 넣는다(2026-12-14) — 저장되고 메인 화면 제목 줄에 보인다."""
     saved: list[tuple] = []
     setup = window.screens["scan_setup"]
     setup.save_requested.connect(lambda scope, values: saved.append((scope, dict(values))))
-    window.main_screen.scan_start_changed.emit(1450.0)
+    window._apply_erut_mount_height(1450.0)
     assert setup.start_height_mm() == 1450
     assert ("scan_setup", setup.values()) in saved
     assert window.main_screen.scan_start_mm() == 1450

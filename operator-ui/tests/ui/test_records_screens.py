@@ -307,9 +307,9 @@ def test_manual_status_panel(window) -> None:
     assert screen.status_blocks["error"].value_label.text() == "정상"
 
 
-def test_mode_slot_carries_connection_system_vehicle_and_scan_start(window) -> None:
-    """운전 모드에 연결 · 시스템 · 차량 설정(2026-11-24)과 스캔 시작 높이(2026-12-08)를 넣는다 — 로봇 기준
-    위치는 더 넣지 않는다(펜던트 값을 쓰고 높이는 시작 높이로 셈한다)."""
+def test_mode_slot_carries_connection_system_vehicle_but_not_the_scan_start(window) -> None:
+    """운전 모드에 연결 · 시스템 · 차량 설정(2026-11-24)과 스캔 작업 설정을 넣는다 — 로봇 기준 위치는 더 넣지
+    않는다. 스캔 시작 높이는 ERUT 거치 높이만 들어와 슬롯에 넣지도 되돌리지도 않는다(2026-12-14)."""
     from smr_operator_ui.screens.records_screens import describe_mode
 
     screen = _modes(window, "현장 A")
@@ -328,12 +328,13 @@ def test_mode_slot_carries_connection_system_vehicle_and_scan_start(window) -> N
     assert snap["connection"]["협동로봇 IP"] == "192.168.11.30" and snap["connection"]["PLC 포트"] == 8501
     assert snap["system"]["장비 이름"] == "SMR-A"
     assert snap["vehicle"]["차량 주행 속도"] == 300
-    assert snap["scan_setup"][setup.START_FIELD] == 1450
+    assert setup.START_FIELD not in snap["scan_setup"] and setup.BASE_FIELD in snap["scan_setup"]
     assert "reference_poses" not in snap
-    assert "스캔 시작 높이 1,450 mm" in screen.status_label.text()
+    assert "스캔 시작 높이는 ERUT 가 정해 넣지 않습니다" in screen.status_label.text()
     text = describe_mode(snap)
     assert "연결: 로봇 192.168.11.30" in text and "PLC 192.168.11.10:8501" in text
-    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text and "스캔 시작 높이: 1,450 mm" in text
+    assert "시스템: SMR-A" in text and "차량: 주행 300 mm/s" in text
+    assert "스캔 작업 설정: 로봇 베이스" in text and "스캔 시작 높이는 ERUT 거치 높이" in text
     assert "secret-pw" not in text, "비밀번호는 보이지 않는다"
 
     # 바꿔 놓고 불러오면 슬롯 값으로 돌아온다 — 메인 화면 제목 줄도.
@@ -344,7 +345,11 @@ def test_mode_slot_carries_connection_system_vehicle_and_scan_start(window) -> N
     screen._load_clicked()
     assert conn.robot_ip() == "192.168.11.30" and system.values()["장비 이름"] == "SMR-A"
     assert vehicle.speed_mm_s() == 300 and window._vehicle_amr.speed_mps == 0.3, "저장 버튼과 같이 적용"
-    assert setup.start_height_mm() == 1450 and window.main_screen.scan_start_mm() == 1450
+    assert setup.start_height_mm() == 600, "스캔 시작 높이는 슬롯이 되돌리지 않는다(ERUT 값 그대로)"
+    # 예전 슬롯에 시작 높이가 들어 있어도 되돌리지 않는다.
+    window._mode_slots["1"]["scan_setup"][setup.START_FIELD] = 1450
+    screen._load_clicked()
+    assert setup.start_height_mm() == 600
     assert sent == [], "기준 위치는 로봇에 보내지 않는다"
 
 
@@ -426,7 +431,8 @@ def test_main_screen_shows_the_current_mode(window) -> None:
 
 
 def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monkeypatch) -> None:
-    """껐다 켜면 마지막 운전 모드를 다시 불러온다 — 그 슬롯의 값(작업 속도 · 스캔 시작 높이)이 돌아온다."""
+    """껐다 켜면 마지막 운전 모드를 다시 불러온다 — 그 슬롯의 값(작업 속도)이 돌아온다. 스캔 시작 높이는 슬롯 값이
+    아니라 마지막으로 받은 ERUT 거치 높이(저장된 값) 그대로다(2026-12-14)."""
     import json
 
     settings = tmp_path / "settings.json"
@@ -463,6 +469,6 @@ def test_last_mode_is_loaded_again_when_the_program_starts(qtbot, tmp_path, monk
     second.ros_status.send_pose = lambda target, values: True
     qtbot.waitUntil(lambda: second.main_screen.mode_label.text() == "슬롯 1 · 모재 A", timeout=5000)
     assert second.screens["cobot"].field("작업 속도").value() == 73, "슬롯 값이 돌아온다"
-    assert second.screens["scan_setup"].start_height_mm() == 1234
-    assert second.main_screen.scan_start_mm() == 1234
+    assert second.screens["scan_setup"].start_height_mm() == 500
+    assert second.main_screen.scan_start_mm() == 500
     second.close()

@@ -1398,16 +1398,18 @@ class ScanSetupScreen(FormScreen):
 
     예전 「Cobot 조그 / 위치 저장」 화면 자리다. v7 로봇 태스크는 펜던트에서 티칭한 그리퍼 부착 위치의
     X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z)만 RCS 가 여기 값으로 계산해 준다(services/scan_height).
-    스캔 시작 높이는 운전 모드 슬롯에 함께 저장된다.
+    스캔 시작 높이는 ERUT 가 보낸 거치 높이(geometry.mount_height, if-0.16 — 칸이 없으면 0)만 보인다
+    (2026-12-14 사용자 결정). 작업자가 바꾸지 않고 운전 모드 슬롯에도 넣지 않는다.
     """
 
     START_FIELD = "스캔 시작 높이"
     BASE_FIELD = "로봇 베이스 높이"
     #: 5축 · 8축 홀더 같은 값 한 칸(2026-12-10) — 예전 「5축 · 8축 홀더 아래 끝」(최하단 탐촉자) 두 칸을 합쳤다.
     EOAT_FIELD = "EOAT 중심거리"
-    DEFAULTS = {START_FIELD: 1000, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM)}
+    #: 스캔 시작 높이는 ERUT 가 정한다 — 받은 적이 없으면 0(거치 높이 칸이 없을 때와 같다).
+    DEFAULTS = {START_FIELD: 0, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM)}
     DISPLAY_LABELS = {
-        START_FIELD: "스캔 시작 높이 (받침대 높이 — 바닥 → 검사체 아래 끝 = ERUT y 0)",
+        START_FIELD: "스캔 시작 높이 (ERUT 거치 높이 mount_height — 받은 값, 보기만)",
         BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
         EOAT_FIELD: "EOAT 중심거리 (플랜지 축 → EOAT 중심, 툴 −Y 쪽 거리 · 양수)",
     }
@@ -1420,17 +1422,24 @@ class ScanSetupScreen(FormScreen):
 
         self.summary_label = QLabel("-")
         self.summary_label.setWordWrap(True)
+        start_box = mm(self.DEFAULTS[self.START_FIELD], 20000)
+        # ERUT 값만 보인다(2026-12-14) — 눌러도 키패드가 뜨지 않는다.
+        start_box.setReadOnly(True)
+        start_box.setCursor(Qt.CursorShape.ArrowCursor)
+        start_box.lineEdit().setCursor(Qt.CursorShape.ArrowCursor)
         super().__init__(
             "scan_setup", "스캔 작업 설정",
             "스캔 시작 높이는 검사체(모재)를 올려 둔 받침대의 높이입니다 — 바닥에서 검사체 아래 끝(ERUT 구역 y 0)"
-            "까지. 구역의 y 는 EOAT 중심(ㄹ자 경로)이 지나는 높이이고, 플랜지 축은 그보다 EOAT 중심거리만큼 "
+            "까지. ERUT 가 calibrate · prepare · start 에 실어 보낸 거치 높이(mount_height)를 그대로 보이며, 칸이 "
+            "없으면 0 입니다 — 여기서 바꾸지 않습니다. "
+            "구역의 y 는 EOAT 중심(ㄹ자 경로)이 지나는 높이이고, 플랜지 축은 그보다 EOAT 중심거리만큼 "
             "위입니다(5축 · 8축 홀더 같은 값, 노그리퍼는 0). 로봇 태스크 v7 은 펜던트에서 티칭한 그리퍼 부착 위치의 "
             "X · Y · 회전을 그대로 쓰고, 높이(플랜지 Z = 받침대 높이 + 구역 y + EOAT 중심거리 − 로봇 베이스 높이 − "
             "리프트)만 RCS 가 계산해 줍니다. 로봇은 그 자리에서 센서가 닿을 때까지 다가갑니다. 팔 상승 한계와 "
             "리프트 한계는 차량 설정 값을 씁니다.",
             [
                 ("스캔 시작", None),
-                (self.START_FIELD, mm(self.DEFAULTS[self.START_FIELD], 20000)),
+                (self.START_FIELD, start_box),
                 ("계산", self.summary_label),
                 ("로봇 · EOAT 치수", None),
                 (self.BASE_FIELD, mm(self.DEFAULTS[self.BASE_FIELD], 5000)),
@@ -1446,7 +1455,7 @@ class ScanSetupScreen(FormScreen):
         return self._number(self.START_FIELD)
 
     def set_start_height(self, mm: float) -> None:
-        """메인 화면에서 넣은 시작 높이를 칸에 넣는다(저장은 app 이 한다)."""
+        """ERUT 가 보낸 거치 높이를 칸에 넣는다(저장은 app 이 한다)."""
         self.field(self.START_FIELD).setValue(int(round(float(mm))))
 
     def base_height_mm(self) -> float:

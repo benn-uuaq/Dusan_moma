@@ -469,7 +469,9 @@ class _TouchNumericMixin:
         self.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _open_keypad(self) -> None:
-        """현재 스핀박스의 범위와 정밀도에 맞춘 키패드를 연다."""
+        """현재 스핀박스의 범위와 정밀도에 맞춘 키패드를 연다. 읽기 전용(보기만 하는 칸)이면 열지 않는다."""
+        if self.isReadOnly():
+            return
         is_double = isinstance(self, QDoubleSpinBox)
         dialog = NumericKeypadDialog(
             value=float(self.value()),

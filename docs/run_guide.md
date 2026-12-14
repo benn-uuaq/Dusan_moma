@@ -154,7 +154,9 @@ python3 mqtt_test/erut_sim.py
 
 - **연결** — 브로커 주소 · 포트 · 계정 · 비밀번호(선택) · 장치 ID. 붙으면 `erut/status`(online)를 5초마다 낸다
   (「생존 신호」를 끄면 RCS 가 20초 뒤 브릿지가 없는 것으로 보고 멈추는지 볼 수 있다).
-- **모재** — 원통 · 곡판, 지름 · 높이 · (곡판) 가로 → `geometry`.
+- **모재** — 원통 · 곡판, 지름 · 높이 · (곡판) 가로 · 거치 높이 → `geometry`. 거치 높이(`mount_height`, if-0.16 —
+  바닥 → 지그 윗면 mm)는 넣었을 때만 싣는다. RCS 「스캔 시작 높이」는 이 값만 보인다(geometry 에 칸이 없으면 0,
+  RCS 화면 · 운전 모드에서는 바꾸지 않는다).
 - **격자** — 시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 `area` · `scan.overlap`(열 우선, 아래에서 위로).
   곡판도 원통처럼 QR 이 영점(x 0, 판 왼쪽 끝)이고 열을 나눠 만든다 — 차량이 구역 가운데로 옮겨 간다(ERUT Q-55 답).
 - **스캔 · 작업** — 좌 · 우 끝 이동높이(`pitch_left` · `pitch_right`), 속도 %(`speed_pct` · `speed_mm_s`),
@@ -170,6 +172,7 @@ python3 mqtt_test/erut_sim.py
 ② 캘리브레이션 req/calibrate → res 202 → evt/complete
 ③ 검사 준비   req/prepare  → res 202 → evt/ready
 ④ 구간 검사   req/start    → res 202 → 3점 측정 → evt/contact(attached) → (ERUT 물 켬)
+               (RCS 가 논센서 태스크면 res 202 에 contact_mode none — 비접촉, evt/contact 는 늘 detached)
                                      → 2초 뒤 적심(비비기) → ㄹ자 스캔 → evt/progress … → evt/complete
    → 다음 구역 ③ 부터
 ⑤ 마킹        req/mark     → res 202 → evt/mark_ready ↔ req/mark_next → evt/complete

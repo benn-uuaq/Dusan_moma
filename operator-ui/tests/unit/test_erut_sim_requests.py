@@ -1,4 +1,4 @@
-"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.15).
+"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.16).
 
 시뮬레이터는 RCS 코드에 기대지 않는 단독 도구라, 여기서 그 요청을 RCS 의 ErutSession 에 넣어 본다 —
 원통 · 곡판 모두 calibrate 202, prepare 202(evt/ready) 여야 한다.
@@ -218,6 +218,20 @@ def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
     assert app._wait is None and len(advanced) == 2, "home 이 되면 prepare 를 보낸다"
 
 
-def test_sim_is_if_0_15_and_compares_versions_field_by_field():
-    assert sim.INTERFACE_VERSION == "0.15"
+def test_sim_sends_mount_height_only_when_given_and_rcs_takes_it(session):
+    """if-0.16 거치 높이 — 비우면 칸을 빼고(지어내지 않는다), 넣으면 geometry.mount_height 로 싣는다."""
+    assert "mount_height" not in sim.Plan().geometry()
+    plan = sim.Plan(mount_height=410)
+    assert plan.geometry()["mount_height"] == 410 and plan.problems() == []
+    assert "거치 높이" in " ".join(sim.Plan(mount_height=-1).problems())
+    s, _client = session
+    taken: list[float] = []
+    s.mount_height_reported.connect(taken.append)
+    calibrate = sim.Requests().content("calibrate", plan, plan.sections()[0])
+    assert _send(session, "calibrate", calibrate)["status_code"] == 202
+    assert taken == [410.0]
+
+
+def test_sim_is_if_0_16_and_compares_versions_field_by_field():
+    assert sim.INTERFACE_VERSION == "0.16"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()

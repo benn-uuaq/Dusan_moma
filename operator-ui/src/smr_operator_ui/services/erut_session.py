@@ -55,7 +55,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.15"
+INTERFACE_VERSION = "0.16"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -254,6 +254,9 @@ class ErutSession(QObject):
     #: 받은 구역의 모재 geometry {shape, diameter, height[, width]} [mm] (prepare · start, 실려
     #: 왔을 때만 — 2026-11-12, if-0.13 묶음).
     target_reported = pyqtSignal(dict)
+    #: 받은 geometry.mount_height(거치 높이 — 바닥 → 지그 윗면) [mm] (calibrate · prepare · start 를 받아들일 때 geometry
+    #: 가 실려 왔으면 — 칸이 없으면 0, if-0.16 Q-61). RCS 는 「스캔 시작 높이」(받침대 높이)로 넣는다.
+    mount_height_reported = pyqtSignal(float)
     speed_requested = pyqtSignal(int)
     # ERUT 가 실어 보낸 홀더 장착 채널 수(holder.channel_count, if-0.11). 이동에는
     # 쓰지 않는다 — app.py 가 RCS 의 장착 EOAT 와 견줘 다르면 작업자에게 알린다.
@@ -328,6 +331,8 @@ class ErutSession(QObject):
         self._progress = 0
         self._moved_mm = 0
         self._contact: bool | None = None
+        #: 지금 구역(start 를 받은 구역)의 접촉 방식 — none 이면 evt/contact 는 늘 detached(허공 시험).
+        self._zone_contact_mode = "contact"
         self._status_sig: tuple | None = None
         # 이동 방향 알림(evt/motion). 마지막으로 낸 방향 · 그 구역의 seq · 로봇 스캔 구간.
         self._motion_dir: str | None = None
@@ -355,7 +360,11 @@ class ErutSession(QObject):
         # 그 구간(277)에서 움직일 남은 거리 [mm] — 재개할 때 evt/motion 에 다시 싣는다.
         self.motion_remain: Callable[[int], float | None] = lambda _segment: None
         # 구역(아래 끝 y, 세로)을 리프트 · 로봇 팔로 닿을 수 없으면 그 까닭, 닿으면 "".
-        self.zone_reach_blocker: Callable[[float, float], str] = lambda _y0, _height: ""
+        # ERUT 가 거치 높이(geometry.mount_height)를 실어 보냈으면 그 값으로 본다 — start_mm=… (if-0.16).
+        self.zone_reach_blocker: Callable[..., str] = lambda _y0, _height, **_kw: ""
+        # 구역을 탐촉자를 붙여 검사하나 — "contact"(접촉) · "none"(비접촉: RCS Cobot 설정 「논센서 태스크」).
+        # start 를 받아들일 때 한 번 읽어 그 구역 내내 쓴다(if-0.16 Q-60 — 한 구역 안에서 바꾸지 않는다).
+        self.contact_mode: Callable[[], str] = lambda: "contact"
         # 펴진 자세에서 home 까지 가장 오래 걸릴 때 [ms] (evt/info timings.home_within_ms).
         # 0 이면 싣지 않는다(ERUT 는 30초를 쓴다).
         self.home_within_ms: Callable[[], int] = lambda: 0
@@ -570,12 +579,20 @@ class ErutSession(QObject):
         구역을 검사하는 동안(start 를 받은 뒤)만 싣는다(_publish_contact). 언제 붙었다고
         치는지(3점 측정 뒤 시작점 대기 · 스캔)는 app.py 가 로봇 상태로 정한다.
         """
-        attached = bool(attached)
+        # 비접촉(논센서판 — 허공 시험) 구역은 탐촉자를 일부러 붙이지 않는다 — 로봇이 스캔하는 동안에도 늘
+        # detached 다. 브릿지는 attached 일 때만 물을 켠다(if-0.16 Q-60 ②, 2026-12-14 사용자 결정).
+        attached = bool(attached) and self.contact_mode_now() != "none"
         if attached == self._contact:
             return
         self._contact = attached
         self._publish_contact()
         self.refresh_home()          # 붙어 있는 동안은 home 이 아니다
+
+    def contact_mode_now(self) -> str:
+        """지금의 접촉 방식 — ERUT 구역을 검사하는 동안은 그 구역 start 때 정한 값, 그 밖에는 지금 설정."""
+        if self._start_req_id:
+            return self._zone_contact_mode
+        return "none" if str(self.contact_mode() or "").strip() == "none" else "contact"
 
     def _publish_contact(self) -> None:
         if self._contact is None:
@@ -968,6 +985,7 @@ class ErutSession(QObject):
         self._answer(req_id, "calibrate", 202)
         self.activity.emit(f"ERUT 캘리브레이션 — {describe_geometry(geometry)} — " + (
             "차량이 영점(x 0)의 QR 마커에 정렬합니다."))
+        self._take_mount_height(geometry)
         self.calibration_requested.emit(dict(geometry))
 
     def begin_local_calibration(self) -> None:
@@ -1114,6 +1132,7 @@ class ErutSession(QObject):
             self._plan = plan
             self._apply_speed(content)
             self._take_holder(content)
+            self._take_mount_height(geometry)
             self._prepared = False
         else:
             self._drop_prepared()
@@ -1122,7 +1141,15 @@ class ErutSession(QObject):
         self._started_at = time.time()
         self._progress = 0
         self._moved_mm = 0
-        self._answer(req_id, "start", 202)
+        # 접촉 방식은 이 구역 내내 같다 — 지금 설정(논센서 태스크면 none)을 붙잡아 둔다(if-0.16 Q-60).
+        self._zone_contact_mode = "none" if str(self.contact_mode() or "").strip() == "none" else "contact"
+        if self._zone_contact_mode == "none":
+            # 비접촉 구역만 싣는다 — 붙여 검사하는 구역은 칸을 뺀다(없으면 contact).
+            self._answer(req_id, "start", 202, contact_mode="none")
+            self.activity.emit("ERUT start — 논센서 태스크라 비접촉(contact_mode none)으로 알립니다. "
+                               "탐촉자 접촉(evt/contact)은 이 구역 내내 detached 입니다.")
+        else:
+            self._answer(req_id, "start", 202)
         self.activity.emit(f"ERUT 구간 검사 시작 ({self._job_id}) — 차량 이동부터")
         self.job_requested.emit(plan, False)
 
@@ -1137,6 +1164,17 @@ class ErutSession(QObject):
         # 모재 모양 · 크기를 RCS 에 남긴다 — RCS 「검사 시작」도 마지막으로 받은 모재로 돈다.
         if geometry:
             self.target_reported.emit(dict(geometry))
+        self._take_mount_height(geometry)
+
+    def _take_mount_height(self, geometry: dict | None) -> None:
+        """받아들인 요청의 거치 높이(geometry.mount_height)를 RCS 에 넘긴다(if-0.16 Q-61).
+
+        geometry 가 있는데 칸이 없으면 0 이다(규격 「없으면 0」, 2026-12-14 사용자 결정). geometry 가 통째로 없는
+        요청(준비해 둔 구역의 start 등)은 넘기지 않는다 — 마지막으로 받은 값(calibrate 는 늘 geometry 가 있다).
+        원점(QR)은 둘레 방향 기준이라 이 값만 바뀌어도 원점을 다시 잡지 않는다(E6104 없음).
+        """
+        if geometry:
+            self.mount_height_reported.emit(float(geometry.get("mount_height", 0.0)))
 
     def _parsed_plan(self, req_id: str, action: str,
                      content: dict) -> tuple[GridPlan, dict | None] | None:
@@ -1212,6 +1250,13 @@ class ErutSession(QObject):
         if height is None or height <= 0:
             return None, E.BAD_REQUEST, "geometry.height 는 0 보다 큰 수여야 합니다"
         geometry: dict[str, Any] = {"shape": shape, "diameter": diameter, "height": height}
+        if raw.get("mount_height") is not None:
+            # 거치 높이(if-0.16) — 선택, 0 이상. 바닥에서 모재를 받친 지그 윗면까지(지그가 여럿이면 가장 높은 값).
+            mount = _number(raw.get("mount_height"))
+            if mount is None or mount < 0:
+                return None, E.BAD_REQUEST, (f"geometry.mount_height 는 0 이상인 수여야 합니다 "
+                                             f"(받은 값 {raw.get('mount_height')!r})")
+            geometry["mount_height"] = mount
         if shape == SHAPE_PLATE:
             width = _number(raw.get("width"))
             if width is None or not 0 < width < math.pi * diameter:
@@ -1263,7 +1308,13 @@ class ErutSession(QObject):
                          max_width=int(limit))
             return False
         # 높이 위치 — 리프트 한계 높이 + 로봇 세로 작업 범위 안이어야 한다(2026-11-09).
-        reason = self.zone_reach_blocker(plan.origin_y, plan.cell_height)
+        if geometry is None:
+            # geometry 가 없는 요청 — 마지막으로 받은 거치 높이(스캔 시작 높이) 그대로.
+            reason = self.zone_reach_blocker(plan.origin_y, plan.cell_height)
+        else:
+            # 받아들이면 스캔 시작 높이가 거치 높이(칸이 없으면 0)가 된다 — 그 높이로 닿는지 본다(아직 바꾸지 않는다).
+            reason = self.zone_reach_blocker(plan.origin_y, plan.cell_height,
+                                             start_mm=float(geometry.get("mount_height", 0.0)))
         if reason:
             self.activity.emit(f"ERUT {action}: {reason} — 거절합니다.")
             self._refuse(req_id, action, E.AREA_HEIGHT, reason)

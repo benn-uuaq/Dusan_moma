@@ -536,11 +536,11 @@ def describe_mode(snap: dict[str, Any]) -> str:
                      f"({num(vehicle.get('리프트 속도'))} mm/s) · 정렬 {num(vehicle.get('정렬 최대 시간'))} s")
     scan = snap.get("scan_setup") or {}
     if scan:
-        # 스캔 시작 높이(바닥 기준, 2026-12-08) — 로봇 높이는 이 값으로 RCS 가 계산한다.
-        lines.append(f"스캔 시작 높이: {num(scan.get('스캔 시작 높이'))} mm (바닥) · 로봇 베이스 "
-                     f"{num(scan.get('로봇 베이스 높이'))} mm")
+        # 스캔 시작 높이는 슬롯에 넣지 않는다 — ERUT 거치 높이(mount_height)로 정한다(2026-12-14).
+        lines.append(f"스캔 작업 설정: 로봇 베이스 {num(scan.get('로봇 베이스 높이'))} mm · EOAT 중심거리 "
+                     f"{num(scan.get('EOAT 중심거리'))} mm (스캔 시작 높이는 ERUT 거치 높이)")
     else:
-        lines.append("스캔 시작 높이: 없음(예전 슬롯 — 불러와도 지금 값 유지)")
+        lines.append("스캔 작업 설정: 없음(예전 슬롯 — 불러와도 지금 값 유지)")
     return "\n".join(lines)
 
 

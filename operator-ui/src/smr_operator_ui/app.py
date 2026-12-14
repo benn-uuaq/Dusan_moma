@@ -704,8 +704,7 @@ class OperatorWindow(QMainWindow):
             lambda percent: self._apply_speed_ratio(percent, source="속도 바")
         )
         self.main_screen.work_area_changed.connect(self._apply_work_area_edit)
-        # 스캔 시작 높이(2026-12-08) — 메인 화면 작업 영역 대화상자와 「스캔 작업 설정」이 같은 값을 쓴다.
-        self.main_screen.scan_start_changed.connect(self._on_scan_start_edit)
+        # 스캔 시작 높이(2026-12-08) — ERUT 거치 높이만 들어온다(2026-12-14). 메인 화면 작업 영역 대화상자는 보이기만 한다.
         self.main_screen.start_height_preview = self._start_height_preview
         self.simulator.snapshot_changed.connect(self.main_screen.update_snapshot)
         self.simulator.activity.connect(self.main_screen.show_activity)
@@ -1001,6 +1000,8 @@ class OperatorWindow(QMainWindow):
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
         self.erut_session.motion_remain = self._segment_remain_mm
         self.erut_session.zone_reach_blocker = self._zone_reach_blocker
+        # Cobot 설정 「논센서 태스크」 = 비접촉(허공 시험) — start 답에 contact_mode none(if-0.16 Q-60).
+        self.erut_session.contact_mode = lambda: "none" if getattr(self, "_nosensor", False) else "contact"
         self.erut_session.mark_waiting_point = lambda: self.mark_runner.waiting_point
         self.erut_session.pause_settled = self._pause_settled
         self.erut_session.pause_holds_position = self._pause_holds_position
@@ -1062,6 +1063,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.reset_requested.connect(self._reset_vehicle_error)
         self.erut_session.reset_requested.connect(self._reset_robot_errors)
         self.erut_session.target_reported.connect(self._keep_erut_target)
+        self.erut_session.mount_height_reported.connect(self._apply_erut_mount_height)
         # ERUT 스캔 속도는 ㄹ자 스캔에만 건다(307) — 스캔 밖 이동은 느려지지 않는다.
         self.erut_session.speed_requested.connect(self._apply_scan_speed_ratio)
 
@@ -5804,10 +5806,13 @@ class OperatorWindow(QMainWindow):
         return (f"구역 위 끝 {top:,.0f} mm 가 최대 작업 가능 높이 {vehicle.top_limit_mm():,.0f} mm "
                 f"(리프트 한계 {vehicle.lift_max_mm():,.0f} + 로봇팔 상승 한계 {vehicle.reach_mm():,.0f})를 넘습니다")
 
-    def _zone_reach_blocker(self, bottom_mm: float, height_mm: float) -> str:
-        """ERUT 구역을 리프트 · 팔로 닿을 수 없으면 그 까닭(→ 400 E6003). 지금 리프트와 무관하다."""
+    def _zone_reach_blocker(self, bottom_mm: float, height_mm: float, start_mm: float | None = None) -> str:
+        """ERUT 구역을 리프트 · 팔로 닿을 수 없으면 그 까닭(→ 400 E6003). 지금 리프트와 무관하다.
+
+        `start_mm` 은 ERUT 가 실어 보낸 거치 높이(geometry.mount_height) — 받아들이면 스캔 시작 높이가 될 값으로 본다.
+        """
         if self._uses_start_z():
-            return reach_problem(self._zone_floor_mm(bottom_mm), height_mm, self._height_limits())
+            return reach_problem(self._zone_floor_mm(bottom_mm, start_mm), height_mm, self._height_limits())
         vehicle = self.screens["vehicle"]
         bottom = max(float(bottom_mm), 0.0)
         top = bottom + max(float(height_mm), 0.0)
@@ -5865,12 +5870,14 @@ class OperatorWindow(QMainWindow):
         return HeightLimits(base_mm=setup.base_height_mm(), lift_max_mm=vehicle.lift_max_mm(),
                             z_max_mm=vehicle.reach_mm(), holder_drop_mm=setup.holder_drop_mm(eoat))
 
-    def _zone_floor_mm(self, bottom_mm: float) -> float:
+    def _zone_floor_mm(self, bottom_mm: float, start_mm: float | None = None) -> float:
         """구역 첫 줄 EOAT 중심의 바닥 높이 = 스캔 시작 높이(받침대 높이 = ERUT y 0) + 구역 아래 끝 y.
 
-        플랜지 축은 그보다 EOAT 중심거리만큼 위다 — services/scan_height(2026-12-10).
+        플랜지 축은 그보다 EOAT 중심거리만큼 위다 — services/scan_height(2026-12-10). `start_mm` 을 주면 스캔 시작
+        높이 대신 그 값을 쓴다(아직 넣지 않은 ERUT 거치 높이로 미리 볼 때).
         """
-        return self.screens["scan_setup"].start_height_mm() + max(float(bottom_mm), 0.0)
+        start = self.screens["scan_setup"].start_height_mm() if start_mm is None else float(start_mm)
+        return start + max(float(bottom_mm), 0.0)
 
     def _cell_span_mm(self) -> float:
         sequencer = getattr(self, "sequencer", None)
@@ -5890,13 +5897,24 @@ class OperatorWindow(QMainWindow):
                     "colcon build 를 다시 해야 합니다")
         return ""
 
-    def _on_scan_start_edit(self, mm: float) -> None:
-        """메인 화면에서 스캔 시작 높이를 바꿨다 — 「스캔 작업 설정」에 넣고 저장한다(운전 모드 슬롯에도 들어간다)."""
+    def _apply_erut_mount_height(self, mm: float) -> None:
+        """ERUT geometry.mount_height(거치 높이 — 바닥 → 지그 윗면)를 「스캔 시작 높이」로 넣는다(if-0.16 Q-61).
+
+        스캔 시작 높이는 받침대 높이(바닥 → 검사체 아래 끝 = ERUT y 0)라 같은 값이다. 구역 첫 줄 높이 = 이 값 +
+        구역 y. calibrate · prepare · start 를 받아들일 때 geometry 가 실려 오면 넣고 저장한다(같으면 그대로) —
+        mount_height 칸이 없으면 0 이다(규격). geometry 가 통째로 없는 요청은 마지막으로 받은 값을 쓴다.
+        이 값만 스캔 시작 높이를 바꾼다 — 화면 · 운전 모드 슬롯에서는 바꾸지 않는다(2026-12-14 사용자 결정).
+        """
         setup = self.screens["scan_setup"]
-        setup.set_start_height(mm)
+        wanted = int(round(float(mm)))
+        if abs(setup.start_height_mm() - wanted) < 0.5:
+            return
+        before = setup.start_height_mm()
+        setup.set_start_height(wanted)
         setup.save_requested.emit(setup.settings_scope, setup.values())
         self.main_screen.show_activity(
-            f"스캔 시작 높이를 {float(mm):,.0f} mm (바닥 기준)로 바꿨습니다 — 다음 구역부터 로봇 높이를 이 값으로 셈합니다.")
+            f"ERUT 거치 높이(mount_height) {wanted:,} mm 를 스캔 시작 높이로 넣었습니다(예전 {before:,.0f} mm) — "
+            "이 구역부터 로봇 높이를 이 값으로 셈합니다.")
 
     def _refresh_scan_setup(self) -> None:
         """메인 화면 제목 줄과 「스캔 작업 설정」의 계산 칸을 지금 값으로 맞춘다."""
@@ -6841,8 +6859,9 @@ class OperatorWindow(QMainWindow):
     #: 예전에는 장비 고유값이라 뺐다). 연결이 먼저라야 차량 · 로봇 값이 맞는 장비로 간다.
     #: 스캔 작업 설정(스캔 시작 높이 · 로봇 베이스 · 홀더 치수, 2026-12-08)도 넣는다 — 모재마다 시작 높이가 다르다.
     MODE_FORM_SCOPES = ("system", "connection", "vehicle", "cobot", "scan_setup")
-    #: 폼에 있어도 슬롯에서 빼는 항목 — 태스크 판은 robot_task 에 따로 있다.
-    MODE_SKIP_FIELDS = ("태스크 판",)
+    #: 폼에 있어도 슬롯에서 빼는 항목 — 태스크 판은 robot_task 에 따로 있다. 스캔 시작 높이는 ERUT 거치 높이만
+    #: 들어온다(2026-12-14) — 넣지도 되돌리지도 않는다(예전 슬롯에 있어도 불러올 때 뺀다).
+    MODE_SKIP_FIELDS = ("태스크 판", ScanSetupScreen.START_FIELD)
 
     def _mode_snapshot(self) -> dict:
         """지금 작업 조건을 한데 묶는다(작업 영역·검사 대상·Cobot·태스크)."""
@@ -6858,7 +6877,7 @@ class OperatorWindow(QMainWindow):
                 "robot_task": {"nosensor": self._nosensor, "task_version": self._task_version}}
         for scope in self.MODE_FORM_SCOPES:
             values = self._settings_screens[scope].values()
-            for key in self.MODE_SKIP_FIELDS:      # 태스크 판은 robot_task 에 있다
+            for key in self.MODE_SKIP_FIELDS:      # 태스크 판은 robot_task 에 있다 · 시작 높이는 ERUT 가 정한다
                 values.pop(key, None)
             snap[scope] = values
         # 로봇 기준 위치는 더 넣지 않는다(2026-12-08) — 펜던트 값을 쓰고, 높이는 스캔 시작 높이로 정한다.
@@ -6874,8 +6893,7 @@ class OperatorWindow(QMainWindow):
         modes = self.screens["modes"]
         modes.set_slots(self._mode_slots)
         self._set_current_mode(slot, name)
-        start = float(snap.get("scan_setup", {}).get(ScanSetupScreen.START_FIELD, 0) or 0)
-        modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(스캔 시작 높이 {start:,.0f} mm 포함).",
+        modes.show_status(f"슬롯 {slot}에 '{name}'을(를) 저장했습니다(스캔 시작 높이는 ERUT 가 정해 넣지 않습니다).",
                           "StatusGood")
         self.data_recorder.log_event("정보", f"운전 모드 저장: 슬롯 {slot} '{name}'")
 
@@ -6905,10 +6923,12 @@ class OperatorWindow(QMainWindow):
         # 0) 시스템 · 연결 · 차량 · Cobot 폼 — 저장 버튼을 누른 것과 같다(MODE_FORM_SCOPES 순서). 연결이 바뀌면
         #    ERUT · 로봇 · AGV 노드가 저장할 때처럼 다시 붙고, Cobot 속도는 로봇으로 간다.
         for scope in self.MODE_FORM_SCOPES:
-            values = snap.get(scope)
+            values = dict(snap.get(scope) or {})
+            for key in self.MODE_SKIP_FIELDS:      # 예전 슬롯의 스캔 시작 높이도 되돌리지 않는다
+                values.pop(key, None)
             if values:
                 screen = self._settings_screens[scope]
-                screen.apply_values(dict(values))
+                screen.apply_values(values)
                 screen.save_requested.emit(scope, screen.values())
         # 1) 작업 영역·검사 대상 — 저장하고, 화면·로봇에 적용(로봇 전송은 기존 규칙대로)
         for scope in ("work_area", "inspection_target"):
@@ -6932,7 +6952,7 @@ class OperatorWindow(QMainWindow):
         if snap.get("reference_poses"):
             note += " · 예전 슬롯의 로봇 기준 위치는 쓰지 않습니다(펜던트 값 + 스캔 시작 높이)"
         if "scan_setup" not in snap:
-            note += " · 스캔 시작 높이가 없는 예전 슬롯이라 지금 값을 그대로 둡니다"
+            note += " · 스캔 작업 설정(로봇 베이스 · EOAT 치수)이 없는 예전 슬롯이라 지금 값을 그대로 둡니다"
         if self.screens["connection"].ros_domain_setting() != domain_before:
             note += " · ROS 도메인 ID 가 바뀌어 새 도메인으로 다시 붙습니다"
         modes.show_status(f"슬롯 {slot} '{name}'을(를) 불러왔습니다{note}.",

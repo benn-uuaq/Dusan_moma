@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.15, 2026-11-24 다시 만듦 · 12-10 0.15).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.16, 2026-11-24 다시 만듦 · 12-14 0.16).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -10,7 +10,9 @@
               요청(doosan/robot/req/…)은 장치와 상관없이 가므로 다르면 RCS 는 답하는데 여기서는 못 받는다
               (2026-12-01 — query 응답을 못 받아 자동 진행이 멈췄다). 그래서 erut/+/# 를 받아 보다가 다른 장치
               ID 로 **실시간** 메시지(retained 아님)가 오면 알리고 그 장치 ID 로 맞춘다.
-  모재        원통(cylinder) · 곡판(curved_plate) — 지름 · 높이 · (곡판) 가로 → geometry
+  모재        원통(cylinder) · 곡판(curved_plate) — 지름 · 높이 · (곡판) 가로 · 거치 높이 → geometry
+              거치 높이(mount_height, if-0.16)는 바닥 → 지그 윗면 mm. 비우면 싣지 않는다(브릿지처럼 지어내지 않음 —
+              RCS 는 칸이 없으면 0 으로 보고 「스캔 시작 높이」를 0 으로 둔다).
   격자        시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 area{start, end} · scan.overlap
               순서는 열 우선, 아래에서 위로(A-01 → A-02 → B-01 …). 곡판도 원통처럼 QR 이 영점(x 0)이고
               차량이 구역 가운데로 옮겨 가므로 열을 나눠 만든다(2026-11-30 ERUT Q-55 답).
@@ -20,6 +22,7 @@
   if-0.15     job_id 는 검사마다 다르다 — 구역 job_id 뒤에 검사를 시작한 시각(UTC)을 붙인다
               (예: jb00000001-t261210053005Z, ERUT Q-59 의 모양). prepare 가 새 시각을 붙이고 이어지는 start 는
               그 값을, prepare 없이 보낸 start 는 새 시각을 쓴다. pause · resume · abort 는 그 구역의 지금 job_id.
+  if-0.16     start 답(res 202)의 contact_mode none(비접촉 · 허공 시험 구역)을 로그와 결과에 보인다.
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset ·
               home · mark, 구역 앞 · 뒤, 자동 진행(query → calibrate → 구역마다 prepare → start)
@@ -69,7 +72,7 @@ SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 #: if-0.15 부터 탐촉자(홀더) 중심이 검사면을 지나는 속도(호 길이 기준)다 — 팔 끝 속도가 아니다.
 SCAN_SPEED_MAX_DEFAULT = 100.0
 #: 이 시뮬레이터가 따르는 규격 판 — 장비 evt/info interface_version 과 견주어 로그에 보인다.
-INTERFACE_VERSION = "0.15"
+INTERFACE_VERSION = "0.16"
 
 
 def job_stamp(seconds: float | None = None) -> str:
@@ -130,6 +133,7 @@ class Plan:
     diameter: float = 2500.0
     height: float = 6000.0
     width: float = 1500.0            # 곡판 가로(펼친 길이) — 원통은 쓰지 않는다
+    mount_height: float | None = None  # 거치 높이(바닥 → 지그 윗면, if-0.16) — None 이면 싣지 않는다
     start_x: float = 0.0
     start_y: float = 0.0
     cell_w: float = 600.0
@@ -153,11 +157,13 @@ class Plan:
         return self.width if self.plate else math.pi * self.diameter
 
     def geometry(self) -> dict:
-        """geometry 묶음(if-0.13). 곡판만 width 를 싣는다."""
+        """geometry 묶음(if-0.13). 곡판만 width 를 싣는다. 거치 높이는 넣었을 때만(if-0.16)."""
         geometry: dict[str, Any] = {"shape": self.shape, "diameter": _int_or_float(self.diameter),
                                     "height": _int_or_float(self.height)}
         if self.plate:
             geometry["width"] = _int_or_float(self.width)
+        if self.mount_height is not None:
+            geometry["mount_height"] = _int_or_float(self.mount_height)
         return geometry
 
     def sections(self) -> list[Section]:
@@ -192,6 +198,8 @@ class Plan:
         notes = []
         if self.diameter <= 0 or self.height <= 0:
             notes.append("지름 · 높이는 0 보다 커야 합니다")
+        if self.mount_height is not None and self.mount_height < 0:
+            notes.append("거치 높이는 0 이상이어야 합니다")
         if self.plate and not 0 < self.width < math.pi * self.diameter:
             notes.append(f"곡판 가로는 0 초과 π × 지름({math.pi * self.diameter:,.0f}) 미만이어야 합니다")
         if self.cell_w <= 0 or self.cell_h <= 0:
@@ -445,7 +453,7 @@ class ErutSimApp:
             "host": s(value=BROKER_DEFAULT), "port": s(value=str(PORT_DEFAULT)), "user": s(value=""),
             "password": s(value=""), "device": s(value=DEVICE_DEFAULT),
             "shape": s(value=SHAPE_CYLINDER), "diameter": s(value="2500"), "height": s(value="6000"),
-            "width": s(value="1500"),
+            "width": s(value="1500"), "mount_height": s(value=""),
             "start_x": s(value="0"), "start_y": s(value="0"), "cell_w": s(value="600"),
             "cell_h": s(value="800"), "columns": s(value="2"), "rows": s(value="2"), "overlap": s(value="20"),
             "pitch_left": s(value="30"), "pitch_right": s(value="30"), "speed_pct": s(value="100"),
@@ -511,7 +519,7 @@ class ErutSimApp:
         ttk.Radiobutton(material, text="곡판", value=SHAPE_PLATE, variable=self.v["shape"]).grid(
             row=0, column=1, sticky=tk.W)
         self._fields(material, 1, (("지름 diameter", "diameter"), ("높이 height", "height"),
-                                   ("곡판 가로 width", "width")))
+                                   ("곡판 가로 width", "width"), ("거치 높이 mount_height", "mount_height")))
         grid = ttk.LabelFrame(params, text="격자 (구역 = job)", padding=6)
         grid.pack(fill=tk.X, pady=(6, 0))
         self._fields(grid, 0, (("시작 x", "start_x"), ("시작 y", "start_y"), ("구역 가로", "cell_w"),
@@ -627,9 +635,14 @@ class ErutSimApp:
             except ValueError:
                 return default
         p = Plan()
+        mount_text = self.v["mount_height"].get().strip()
+        try:
+            mount = float(mount_text) if mount_text else None      # 비우면 싣지 않는다
+        except ValueError:
+            mount = None
         return Plan(
             shape=self.v["shape"].get(), diameter=num("diameter", p.diameter), height=num("height", p.height),
-            width=num("width", p.width), start_x=num("start_x", 0), start_y=num("start_y", 0),
+            width=num("width", p.width), mount_height=mount, start_x=num("start_x", 0), start_y=num("start_y", 0),
             cell_w=num("cell_w", p.cell_w), cell_h=num("cell_h", p.cell_h),
             columns=int(num("columns", 1)), rows=int(num("rows", 1)), overlap=int(num("overlap", 0)),
             pitch_left=num("pitch_left", p.pitch_left), pitch_right=num("pitch_right", p.pitch_right),
@@ -962,6 +975,9 @@ class ErutSimApp:
         text = f"{tail} {status if status is not None else ''}"
         if error:
             text += f" {error.get('code', '')} {error.get('name', '')} — {error.get('detail', '')}"
+        if tail == "res" and action == "start" and content.get("contact_mode") == "none":
+            # if-0.16 — 비접촉(허공 시험) 구역: 브릿지는 밀착 없이 기록하고 물은 attached 일 때만 켠다.
+            text += " · 비접촉(contact_mode none)"
         failed = isinstance(status, int) and status >= 300
         self._log("error" if failed or tail == "evt/error" else "",
                   f"← {tail}  {json.dumps(payload, ensure_ascii=False)}")
