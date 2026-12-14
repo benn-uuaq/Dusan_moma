@@ -338,7 +338,7 @@ level_state=-1, SOC 무효 시 battery_pct=255, 거리 미측정 시 standoff_me
 
 Python은 pytest, 후속 C++는 ament_cmake_gtest로 검증한다. 동일한 JSON 입력·기대값·단위·허용 오차를 사용하고 버전별 독립 계산 검증과 상호 비교를 모두 수행한다.
 
-후속 확정 항목은 PLC RESET 소비·DM105 요청 규약, 일반 STOP 보존 정책, INITIALIZE의 외부 상태 및 초기화 범위, 센서 기하/ALIGN 완료 계약 등이다. 함수 경계에 이 정책을 모아 두어 수식과 통신 프레임 코드를 함께 수정하지 않도록 한다.
+후속 확정 항목은 PLC RESET 소비 규약, 일반 STOP 보존 정책, INITIALIZE의 외부 상태 및 초기화 범위, 센서 기하/ALIGN 완료 계약 등이다. 함수 경계에 이 정책을 모아 두어 수식과 통신 프레임 코드를 함께 수정하지 않도록 한다.
 
 ## 11. Python 우선 구현과 C++ 후속 버전
 

@@ -41,7 +41,7 @@ def test_unpark_secures_the_vehicle_before_the_robot_waits_for_309(window) -> No
     assert "home" not in window.commands, "고정 전에는 되돌리기를 보내지 않는다"
     assert "받침대 되돌리기 전 고정" in window.main_screen.activity_label.text()
     _status(window, state="HOLD", hold="SET")
-    window.outrigger.arrived.emit()
+    window.outrigger.backend._finish(True)          # 어댑터가 고정 도착을 낸다(움직임 끝 → arrived)
     assert window.commands.count("home") == 1
 
 
@@ -250,14 +250,46 @@ def test_manual_drive_needs_the_arm_parked(window, plc) -> None:
     assert sent[0] == {"cmd_mv_fwd": True} and sent[-1] == {}
 
 
-@pytest.mark.parametrize("mode", [0, 1, 2])
-def test_outriggers_and_lift_are_open_in_every_mode(window, plc, mode) -> None:
-    plc(mode)
+def test_outriggers_and_lift_are_open_in_cobot_manual_and_auto(window, plc) -> None:
+    """AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 코봇 수동(0)에서만(자동 2 는 RCS 가 자동 명령으로 바꾼다).
+    수동 리프트는 아웃트리거가 고정(DM025)된 뒤에만."""
     popups = _popups(window)
+    plc(0)
+    _status(window, state="STOP", hold="RELEASE")
+    assert window._manual_blocker("outrigger_set") == ""
+    assert window._manual_blocker("outrigger_release") == ""
+    assert "아웃트리거가 고정(DM025)됐을 때만" in window._manual_blocker("lift")
+    _status(window, state="STOP", hold="SET")
+    assert window._manual_blocker("lift") == ""
+    plc(2)
+    _status(window, state="HOLD", hold="SET")
     assert window._manual_blocker("outrigger_set") == ""
     assert window._manual_blocker("outrigger_release") == ""
     assert window._manual_blocker("lift") == ""
     assert popups == []
+
+
+def test_drive_manual_refuses_outriggers_and_lift(window, plc) -> None:
+    plc(1)
+    _status(window, state="STOP", hold="SET")
+    for kind in ("outrigger_set", "outrigger_release", "lift"):
+        assert "「코봇 수동」(0)에서만" in window._manual_blocker(kind), kind
+    assert "아웃트리거가 고정돼 있어 주행하지 않습니다" in window._manual_blocker("drive") or \
+        "받침대 위(파킹)" in window._manual_blocker("drive")
+
+
+def test_cobot_manual_release_needs_the_lift_at_zero(window, plc) -> None:
+    """코봇 수동의 아웃트리거 고정(Set)은 늘 되고, 해제(Reset)는 리프트가 0 mm 에 서 있을 때만(허용 오차 없음)."""
+    plc(0)
+    _status(window, state="STOP", hold="SET", lift_h=0.3)
+    assert window._manual_blocker("outrigger_set") == ""
+    assert "리프트가 300 mm 에 있습니다" in window._manual_blocker("outrigger_release")
+    _status(window, state="STOP", hold="SET", lift_h=0.0005)
+    assert "리프트가 0.5 mm 에 있습니다" in window._manual_blocker("outrigger_release")
+    _status(window, state="STOP", hold="SET", lift_h=0.0, lift_state="RUNNING")
+    assert "리프트가 움직이는 중" in window._manual_blocker("outrigger_release")
+    _status(window, state="STOP", hold="SET", lift_h=0.0, lift_state="FINISH")
+    assert window._manual_blocker("outrigger_release") == ""
 
 
 def test_auto_mode_outrigger_buttons_use_automatic_commands(window, plc) -> None:
@@ -283,14 +315,23 @@ def test_auto_mode_outrigger_release_waits_for_the_lift_down(window, plc) -> Non
     assert "800 mm" in window._manual_blocker("outrigger_release")
 
 
-@pytest.mark.parametrize("mode", [0, 1])
-def test_manual_modes_send_outriggers_as_manual_commands(window, plc, mode) -> None:
-    plc(mode)
+def test_cobot_manual_sends_outriggers_as_manual_commands(window, plc) -> None:
+    plc(0)
     manual_calls: list[dict] = []
     window.vehicle.manual = lambda **fields: manual_calls.append(fields) or True
     window.screens["manual"].set_available(True)
     window.screens["manual"].outrigger_set_button.click()
     assert manual_calls == [{"cmd_outrg_set": 2}] and window.jobs == []
+
+
+def test_drive_manual_does_not_send_outriggers(window, plc) -> None:
+    plc(1)
+    popups = _popups(window)
+    manual_calls: list[dict] = []
+    window.vehicle.manual = lambda **fields: manual_calls.append(fields) or True
+    window.screens["manual"].set_available(True)
+    window.screens["manual"].outrigger_set_button.click()
+    assert manual_calls == [] and popups and "「코봇 수동」(0)에서만" in popups[-1][1]
 
 
 def test_drive_manual_mode_refuses_robot_motion_with_a_popup(window, plc) -> None:

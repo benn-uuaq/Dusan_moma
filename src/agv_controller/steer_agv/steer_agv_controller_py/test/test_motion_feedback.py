@@ -254,6 +254,10 @@ def test_manual_lift_uses_outrigger_feedback_until_completion(mode):
     secured = replace(s, fast=replace(s.fast, mode=mode, state=4, outrig=True))
     request = SimpleNamespace(cmd_mv_lift=1, lift_height=0.15, cmd_init=0, cmd_outrg_set=0,
                               cmd_mv_fwd=False, cmd_mv_rear=False, cmd_trn_left=False, cmd_trn_right=False)
+    if mode == 1:
+        with pytest.raises(ValueError, match="COBOT Manual"):
+            jobs.set_manual(request, secured, 0.)
+        return
     jobs.set_manual(request, secured, 0.)
     words = jobs.outputs(secured, None, 0., 0.01)
     assert words[108] == 150 and 112 not in words

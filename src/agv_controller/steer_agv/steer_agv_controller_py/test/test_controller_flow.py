@@ -82,6 +82,8 @@ class MockPlc(socketserver.StreamRequestHandler):
                 for i, value in enumerate(values):
                     registers[address+i] = value
                     self.server.writes.append((address+i, value))
+                    if address+i == 105:
+                        registers[105] = 0  # 초기화 시작 신호는 PLC가 소비한다.
                     if (address+i == 108 and self.server.mode == 2) or (address+i == 124 and value == 1):
                         self.server.lift_busy = True
                     if address+i == 124 and value == 1 and self.server.lift_feedback_mm is None:
@@ -342,8 +344,8 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         server.obstacle = 0
         until(lambda: not statuses[-1].obstacle_stop)
         assert server.registers[103] == 0
-        server.mode = 1
-        until(lambda: controller.sample().fast.mode == 1)
+        server.mode = 0
+        until(lambda: controller.sample().fast.mode == 0)
         server.manual_outrig = True
         until(lambda: controller.sample().fast.outrig and controller.sample().fast.state == 0)
         assert call(SetMvLift, "lift_control", job_id="manual_lift", set_height=0.2).success
@@ -351,6 +353,12 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         server.lift_busy = False
         until(lambda: controller.jobs.lift is None)
         assert server.registers[124] == 0
+        server.auto_ready = False
+        until(lambda: not controller.sample().fast.auto_ready)
+        assert not call(SetMvLift, "lift_control", job_id="blocked", set_height=0.2).success
+        assert not call(ManualCommand, "manual_command", cmd_trn_left=True).success
+        assert call(ManualCommand, "manual_command", cmd_init=1).success
+        until(lambda: server.writes.count((105, 1)) == 1)
         # 실기 로그처럼 피드백을 -1 mm로 유지해 같은 높이의 두 요청을 구분한다.
         server.lift_feedback_mm = -1
         until(lambda: controller.sample().fast.lift_height_m == -0.001)
@@ -372,8 +380,25 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: statuses[-1].lift_h == 0.097 and statuses[-1].lift_state == "FINISH")
         assert call(ManualCommand, "manual_command", cmd_mv_lift=1, lift_height=0.1).success
         assert controller.jobs.lift is None
+        for height_mm in (97, 1, -1):
+            server.lift_feedback_mm = height_mm
+            until(lambda: controller.sample().fast.lift_height_m == height_mm / 1000)
+            result = call(ManualCommand, "manual_command", cmd_outrg_set=1)
+            assert not result.success and "DM026~027" in result.message
+        assert (127, 1) not in server.writes
+        server.lift_feedback_mm = 0
+        until(lambda: controller.sample().fast.lift_height_m == 0)
+        assert call(ManualCommand, "manual_command", cmd_outrg_set=1).success
+        until(lambda: server.registers[127] == 1)
         server.manual_outrig = False
         until(lambda: not controller.sample().fast.outrig)
+        server.mode = 1
+        until(lambda: controller.previous.fast.mode == 1)
+        assert not call(ManualCommand, "manual_command", cmd_outrg_set=2).success
+        assert not call(ManualCommand, "manual_command", cmd_mv_lift=1, lift_height=0.1).success
+        for count in (2, 3):
+            assert call(ManualCommand, "manual_command", cmd_init=1).success
+            until(lambda: server.writes.count((105, 1)) == count)
         assert call(ManualCommand, "manual_command", cmd_trn_left=True).success
         until(lambda: server.registers[122] == 1)
         assert call(ManualCommand, "manual_command", cmd_trn_left=False).success
@@ -382,6 +407,9 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: server.registers[120] == 1)
         until(lambda: server.registers[120] == 0)
         assert not call(SetMvLift, "lift_control", job_id="unsecured", set_height=0.2).success
+        assert (105, 0) not in server.writes
+        server.auto_ready = True
+        until(lambda: controller.sample().fast.auto_ready)
         server.reject_reset = True
         assert not call(RobotControl, "robot_control", reset=1).success
         until(lambda: controller.sample().connected and controller.sample().generation > 1)

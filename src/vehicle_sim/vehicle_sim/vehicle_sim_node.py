@@ -38,8 +38,10 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               높이 0 ~ lift_max, 자동 모드 속도 0 < v ≤ max_lift_speed. 리프트가 움직이는 동안 status.job_id 는 리프트 job_id 다.
               status.lift_state(STOP · RUNNING · PAUSE · FINISH, 2026-11-24): 받으면 RUNNING → 닿으면 FINISH(다음
               명령까지) · PAUSE 면 PAUSE · STOP · 오류면 STOP. lift_stop_error [m] 를 주면 그만큼 모자라게 서고 FINISH 를 낸다.
-  7. 수동     manual_command: 수동 모드 · STOP/HOLD 에서만. 조그는 주행 수동(1) · 아웃트리거 해제에서만,
-              cmd_init 은 거절(DM105 규약 미정). 조그는 deadman_s 동안 다시 오지 않으면 선다.
+  7. 수동     manual_command: 수동 모드 · STOP/HOLD 에서만(외부 정지 DM031 0 이어도 받는다 — AGV 판 2026-12-14).
+              조그는 주행 수동(1) · 아웃트리거 해제에서만. 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제(1)는
+              리프트가 0 mm 에 서 있을 때만. cmd_init 은 따로 보낼 때만 받는다(PLC 초기화는 흉내 내지 않는다).
+              조그는 deadman_s 동안 다시 오지 않으면 선다.
   8. 오류     fault_code(PLC 오류) · PLC 끊김(701)은 걸어 둔다(latched) — 원인이 없어진 뒤 reset = 1 로 푼다.
               원인이 남아 있으면 reset 은 "reset cause still active" 로 거절. PLC 는 끊기면 plc_retry_s 마다
               스스로 다시 붙어 본다(plc_connect_s 걸림).
@@ -230,13 +232,16 @@ class VehicleSim(Node):
         """등록했지만 아직 도착 · 끝 · 취소되지 않은 작업이 있다."""
         return self.job is not None and not self.job_done
 
-    def _blocked(self) -> str:
-        """움직이는 명령을 받을 수 없는 까닭(AGV 노드 permit · check_motion 과 같은 글) — 없으면 빈 글자."""
+    def _blocked(self, manual: bool = False) -> str:
+        """움직이는 명령을 받을 수 없는 까닭(AGV 노드 permit · check_motion 과 같은 글) — 없으면 빈 글자.
+
+        수동 명령(manual_command)은 외부 정지(DM031 0)를 보지 않는다(AGV 판 2026-12-14 require_auto_ready=False).
+        """
         if self.error_code:
             return f"vehicle fault {self.error_code}"
         if self.estop_now or bool(self.param("obstacle_stop")):
             return "motion blocked by E-STOP, obstacle or initialization"
-        if not self.auto_ready:
+        if not manual and not self.auto_ready:
             return "external STOP active (DM031=0)"
         return ""
 
@@ -402,7 +407,7 @@ class VehicleSim(Node):
 
     def _lift_refusal(self, height: float, speed: float, manual: bool) -> str:
         """리프트를 못 움직이는 까닭(없으면 빈 글자) — AGV 노드 set_lift 와 같다."""
-        blocked = self._blocked()
+        blocked = self._blocked(manual=manual)
         if blocked:
             return blocked
         if self.mode == AUTO and self.state != "HOLD":
@@ -449,16 +454,18 @@ class VehicleSim(Node):
         return res
 
     def on_manual(self, req, res):
-        res.success, res.message = False, self._blocked()
+        """AGV 노드 set_manual(2026-12-14 판)과 같은 순서로 거절한다."""
+        res.success, res.message = False, self._blocked(manual=True)
         if res.message:
             return res
-        if self.mode not in (COBOT_MANUAL, DRIVE_MANUAL) or self.state not in ("STOP", "HOLD"):
+        if (self.mode not in (COBOT_MANUAL, DRIVE_MANUAL)
+                or (not req.cmd_mv_lift and self.state not in ("STOP", "HOLD"))):
             res.message = "manual mode required"
             return res
-        if req.cmd_init:
-            res.message = "DM105 initialize trigger protocol is undefined"
+        if self.mode == DRIVE_MANUAL and (req.cmd_outrg_set or req.cmd_mv_lift):
+            res.message = "outrigger and manual lift require COBOT Manual mode"
             return res
-        if req.cmd_outrg_set not in (0, 1, 2) or req.cmd_mv_lift not in (0, 1):
+        if req.cmd_init not in (0, 1) or req.cmd_outrg_set not in (0, 1, 2) or req.cmd_mv_lift not in (0, 1):
             res.message = "invalid manual selector"
             return res
         if (req.cmd_mv_fwd and req.cmd_mv_rear) or (req.cmd_trn_left and req.cmd_trn_right):
@@ -469,8 +476,18 @@ class VehicleSim(Node):
                        or req.cmd_mv_lift or self.lift_moving):
             res.message = "drive requires DRIVE Manual mode and released outriggers"
             return res
-        if req.cmd_outrg_set and (req.cmd_mv_lift or self.lift_moving or abs(self.speed) > 1e-6):
-            res.message = "outrigger requires stationary vehicle and lift"
+        if req.cmd_init and (travel or req.cmd_outrg_set or req.cmd_mv_lift or self.lift_moving):
+            res.message = "manual initialization requires a separate request and idle lift"
+            return res
+        if req.cmd_outrg_set == 1 and (self.lift_moving or self.lift_h > 0.0):
+            # 리프트가 0 mm 에 서 있어야 푼다(AGV lift_parked — 허용 오차 없음).
+            res.message = "outrigger release requires lift height 0 mm (DM026~027) and idle lift (DM033=0)"
+            return res
+        if req.cmd_outrg_set and (req.cmd_mv_lift or abs(self.speed) > 1e-6):
+            res.message = "outrigger requires stationary wheels and no simultaneous lift request"
+            return res
+        if req.cmd_outrg_set and self.lift_moving and not (req.cmd_outrg_set == 2 and self.hold == "SET"):
+            res.message = "outrigger blocked: lift target is still active"
             return res
         if req.cmd_mv_lift:
             refusal = self._lift_refusal(float(req.lift_height), 0.0, manual=True)

@@ -204,6 +204,18 @@ def _added_fields(msg) -> dict[str, Any]:
 #: 「manual mode required」만 보고는 PLC 가 자동 모드라 수동 버튼이 안 먹는 줄 알기 어렵다.
 #: PLC 모드(DM001): 0 COBOT 수동(아웃트리거 · 리프트) · 1 주행 수동 · 2 자동.
 VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
+    # AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제는 리프트 0 mm 에서만.
+    ("outrigger and manual lift require COBOT Manual mode",
+     "아웃트리거 · 수동 리프트는 PLC 모드 「COBOT 수동」(0)에서만 됩니다 — 주행 수동(1)에서는 받지 않습니다"),
+    ("outrigger release requires lift height 0 mm",
+     "아웃트리거 해제는 리프트가 0 mm 에 내려와 멈춰 있을 때만 됩니다(DM026~027 = 0 · DM033 = 0) — 리프트를 "
+     "0 mm 로 내린 뒤 푸세요"),
+    ("outrigger requires stationary wheels and no simultaneous lift request",
+     "아웃트리거는 바퀴가 서 있고 리프트 명령을 함께 보내지 않을 때만 움직입니다"),
+    ("outrigger blocked: lift target is still active", "리프트가 목표로 가는 중이라 아웃트리거를 움직이지 않습니다"),
+    ("manual initialization requires a separate request and idle lift",
+     "원점/초기화는 다른 수동 명령 없이 따로, 리프트가 멈춰 있을 때만 보냅니다"),
+    ("manual initialization write pending", "앞서 보낸 원점/초기화를 PLC 에 쓰는 중입니다 — 잠시 뒤 다시"),
     ("manual mode required",
      "차량 PLC 가 수동 모드가 아닙니다(DM001 이 0 · 1 이 아님 — 자동이면 2). 차량 조작반에서 "
      "「주행 수동」(1 — 주행) 또는 「COBOT 수동」(0 — 아웃트리거 · 리프트)으로 바꾼 뒤 누르세요"),
@@ -212,8 +224,8 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
     ("outrigger requires stationary vehicle and lift", "아웃트리거는 차량 · 리프트가 서 있을 때만 움직입니다"),
     ("opposing manual commands", "반대 방향 명령(전진+후진 · 좌+우)을 함께 보냈습니다"),
     ("invalid manual selector", "수동 명령 값이 올바르지 않습니다"),
-    ("DM105 initialize trigger protocol is undefined",
-     "원점/초기화는 아직 AGV 쪽 규약이 정해지지 않아 받지 않습니다"),
+    ("DM105 initialize trigger protocol is undefined",          # 2026-12-14 전 AGV 판
+     "원점/초기화는 이 AGV 노드 판이 받지 않습니다 — AGV 노드를 새 판(2026-12-14)으로 올리세요"),
     ("manual switches are active", "수동 조그가 눌린 동안에는 받지 않습니다"),
     ("PLC writes disabled",
      "AGV 노드가 PLC 읽기 전용으로 떠 있습니다 — 연결 설정 「PLC 명령 쓰기」를 켜고 저장하세요"),

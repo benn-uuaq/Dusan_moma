@@ -219,13 +219,13 @@ class AgvControllerNode(Node):
         if self.jobs.align and self.jobs.align.active:
             raise ValueError("ALIGN is active")
 
-    def permit(self, sample, now):
+    def permit(self, sample, now, *, require_auto_ready=True):
         """PLC 쓰기와 차량 동작이 현재 허용되는지 공통 검사한다."""
         if not self.config["plc_writes_enabled"]:
             raise ValueError("PLC writes disabled")
         if self.pending_reset:
             raise ValueError("PLC RESET pending")
-        self.safety.check_motion(sample, now)
+        self.safety.check_motion(sample, now, require_auto_ready=require_auto_ready)
 
     def set_job(self, r, s, now):
         """검증된 자동 주행 작업을 등록한다."""
@@ -263,7 +263,7 @@ class AgvControllerNode(Node):
 
     def manual(self, r, s, now):
         """수동 조작 명령을 제한 시간과 함께 등록한다."""
-        self.permit(s, now)
+        self.permit(s, now, require_auto_ready=False)
         self.require_idle_align()
         self.jobs.set_manual(r, s, now)
         self.jobs.align = None
@@ -517,6 +517,7 @@ class AgvControllerNode(Node):
             if self.config["plc_enabled"] and (fault != 701 or now-self.boot >= self.config["startup_grace"] or old and old.connected):
                 self.safety.latched = fault
         words = stopped_words()
+        manual_command = False
         driving = self.jobs.command == 1
         moved = sample_dt = None
         # 정상 조건이 모두 확인되기 전까지 출력 기본값은 항상 정지 명령이다.
@@ -557,7 +558,8 @@ class AgvControllerNode(Node):
                 except ValueError:
                     self.safety.latched = 102
             blocked = fault or self.safety.latched or s.fast.estop or s.slow.obstacle_stop or s.fast.state == 16
-            if not blocked and s.fast.auto_ready:
+            manual_command = not blocked and self.jobs.has_manual_command(s.fast.mode)
+            if not blocked and (s.fast.auto_ready or manual_command):
                 try:
                     if align and align.active:
                         words.update(align.outputs(s, self.fresh_marker(), now, self.config))
@@ -572,7 +574,9 @@ class AgvControllerNode(Node):
             else:
                 # PLC 자체 감속 중에는 PC 속도 프로파일이 PLC 정지를 덮어쓰지 않게 한다.
                 # stop()은 JOB/진행 거리/odom 기준을 보존하며 실제 이동량은 위에서 계속 적분한다.
-                self.jobs.stop()
+                if (blocked or self.jobs.command != 0 or self.jobs.lift or self.jobs.manual
+                        or align and align.active):
+                    self.jobs.stop()
                 if not blocked:
                     words[110] = self.jobs.target_standoff_word
                     words[111] = self.jobs.target_radius_word
@@ -589,7 +593,8 @@ class AgvControllerNode(Node):
             lift_request = self.jobs.lift.write_id if self.jobs.lift is not None else None
             align = self.jobs.align
             guide = align.guide_request if align and align.state == "RUNNING" else None
-            self._plc.submit(s, words, lift_request=lift_request, guide_request=guide)
+            self._plc.submit(s, words, lift_request=lift_request, guide_request=guide,
+                             manual_command=manual_command, init_request=self.jobs.init_request)
         if self._plc and (driving or self.profile_job is not None):
             self.record_drive_profile(s, words, now, driving, moved, sample_dt, fault or self.safety.latched)
 

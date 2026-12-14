@@ -34,6 +34,11 @@ def _parked(w) -> None:
     w._on_arm_park(PARKED)
 
 
+def _fixed(w) -> None:
+    """더미 차량 아웃트리거를 고정해 둔다 — 되돌리기 태스크는 차량 고정 확인(309)을 기다린다(2026-12-14)."""
+    w.outrigger.reset(1.0)
+
+
 def _back_home(w) -> None:
     """노드가 되돌리기 태스크를 돌려 홈에 닿았다(276 = 1, 360 = 4, 태스크 멈춤)."""
     w._on_robot_task_state(1)
@@ -59,6 +64,7 @@ def test_column_move_runs_at_once_on_the_rest(window) -> None:
 
 def test_lift_on_the_rest_first_brings_the_arm_home_then_moves(window) -> None:
     _parked(window)
+    _fixed(window)
     window.sequencer.lift_target_requested.emit(2480.0)
 
     assert window.lift.target != 2480.0, "받침대 위에서는 리프트를 움직이지 않는다"
@@ -74,6 +80,7 @@ def test_lift_on_the_rest_first_brings_the_arm_home_then_moves(window) -> None:
 
 def test_scan_start_on_the_rest_unparks_first(window) -> None:
     _parked(window)
+    _fixed(window)
     window._work_area_ready_for_scan = lambda: True
     window._start_robot_scan()
     assert window.commands == ["home"], "받침대 위에서 스캔 태스크를 틀지 않는다 — 먼저 되돌린다"
@@ -123,6 +130,7 @@ def test_erut_home_request_on_the_rest_stays_parked(window) -> None:
 
 def test_operator_home_on_the_rest_unparks(window) -> None:
     _parked(window)
+    _fixed(window)
     window._request_home()
     assert window.commands == ["home"] and window._unpark_sent
     assert "받침대에서" in window.main_screen.activity_label.text()
@@ -165,6 +173,7 @@ def test_node_reply_marks_an_unpark_found_by_joints(window) -> None:
     """레지스터가 0(전원을 껐다 켬)이어도 노드는 관절값으로 받침대를 알아본다 — 응답으로 안다."""
     window._on_robot_task_state(3)
     window._on_robot_at_home(False)
+    _fixed(window)
     window._send_home()
     assert not window._unpark_sent
     window._note_unpark_reply("home", True, "[move_home] 받침대 되돌리기 — 팔을 받침대에서 들어 홈으로")

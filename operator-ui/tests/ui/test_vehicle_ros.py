@@ -200,9 +200,23 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
         assert control(state="STOP", job_cancel=1).success and sim.job is None and sim.state == "STOP"
         res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response())
         assert not res.success and res.message == "manual mode required"
+        # AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제는 리프트 0 mm 에서만.
         sim.set_parameters([Parameter("mode", value=1)])
-        assert sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response()).success
+        res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response())
+        assert not res.success and res.message == "outrigger and manual lift require COBOT Manual mode"
         assert not job("J5").success, "수동 모드에서는 자동 작업을 받지 않는다"
+        sim.set_parameters([Parameter("mode", value=0)])
+        assert sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response()).success
+        sim.lift_h = 0.2
+        res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response())
+        assert not res.success and res.message.startswith("outrigger release requires lift height 0 mm")
+        sim.lift_h = 0.0
+        sim.set_parameters([Parameter("auto_ready", value=False)])
+        assert sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response()).success, \
+            "수동 명령은 외부 정지(DM031 0)와 상관없다"
+        res = sim.on_manual(ManualCommand.Request(cmd_init=1, cmd_outrg_set=2), ManualCommand.Response())
+        assert not res.success and res.message == "manual initialization requires a separate request and idle lift"
+        assert sim.on_manual(ManualCommand.Request(cmd_init=1), ManualCommand.Response()).success
     finally:
         sim.destroy_node()
         rclpy.shutdown(context=context)

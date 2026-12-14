@@ -263,7 +263,7 @@ def test_robot_waiting_for_the_vehicle_is_announced(window) -> None:
     said: list[str] = []
     window.main_screen.activity_shown.connect(said.append)
     window._handle_vehicle_wait([14, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-    assert any("차량 고정 확인을 기다립니다" in text for text in said), said
+    assert any("차량 고정 확인(309)을 기다립니다" in text for text in said), said
 
     said.clear()
     window._handle_vehicle_wait([14, 0, 0, 0, 0, 0, 0, 0, 0, 0])

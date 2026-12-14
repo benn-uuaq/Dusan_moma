@@ -2390,11 +2390,35 @@ class OperatorWindow(QMainWindow):
         if ok and self.UNPARK_MARK in str(message):
             self._unpark_sent = True
             self._scan_task_loaded = False
+            if not self._vehicle_secured():
+                # 360 을 몰라(전원을 껐다 켬) RCS 가 미리 못 막았다 — 노드가 관절값으로 받침대 자세를 알아보고
+                # 되돌리기를 틀었다. 태스크는 309 를 기다리며 움직이기 전이다 — 바로 멈춘다(2026-12-14).
+                self._abandon_unpark()
+                if self._secure_vehicle_then("팔 받침대 되돌리기", self._send_home):
+                    return
+                self._refuse_home(self._unpark_vehicle_blocker())
+                return
             if self._motion_wait_timer.isActive():
                 self._motion_wait_timer.start(self._robot_wait_ms())
         else:
             # 보통 홈(받침대 길이 아니었다)이거나 거절 — 되돌리기를 기다리는 표시를 남기지 않는다(2026-12-02).
             self._unpark_sent = False
+
+    def _abandon_unpark(self) -> None:
+        """되돌리기를 접는다 — 로봇 태스크를 멈추고, 홈 도착 · 되돌리기를 기다리던 표시를 푼다(늦게 E2002 가
+        나지 않게)."""
+        self._stop_robot_scan()
+        self._unpark_sent = False
+        self._unpark_task_seen = False
+        self._cancel_home_wait()
+
+    def _cancel_home_wait(self) -> None:
+        """보낸 홈 이동을 더 기다리지 않는다(정지 · 거절) — 시간이 지나 E2002 를 내지 않는다."""
+        self._home_move_pending = False
+        timer = getattr(self, "_home_watch_timer", None)
+        if timer is not None:
+            timer.stop()
+        self.erut_session.refresh_status()
 
     def _watch_unpark_task(self) -> None:
         """되돌리기 태스크가 홈에 닿기 전에 멈췄으면(차량 미고정 · 자세 사이 · 정지) 기다리는 표시를 푼다(2026-12-02).
@@ -2422,9 +2446,18 @@ class OperatorWindow(QMainWindow):
         self._unpark_task_seen = False
         self._unpark_sent = False
         self._auto_home_sent = False
-        self.main_screen.show_activity(
-            "받침대 되돌리기 태스크가 홈에 닿기 전에 멈췄습니다 — 펜던트 알림창(차량 고정 309 · 자세 사이)을 "
-            "확인하세요.")
+        why = self._vehicle_unsecured_reason()
+        text = ("받침대 되돌리기 태스크가 홈에 닿기 전에 멈췄습니다 — "
+                + (f"차량 고정 확인(309)이 없었습니다({why})" if why
+                   else "펜던트 알림창(자세 사이 · 위치 미저장)이나 정지를 확인하세요"))
+        self.main_screen.show_activity(text + ".")
+        if getattr(self, "_home_move_pending", False):
+            # 홈 도착을 기다리던 중이면 지금 끝낸다 — 그대로 두면 한도가 지나 「N초 안에 로봇을 홈으로 거두지
+            # 못했습니다」라는 엉뚱한 E2002 가 났다(2026-12-14).
+            self._cancel_home_wait()
+            self._raise_home_failed(text)
+            if getattr(self.erut_session, "_home_req_id", ""):
+                self.erut_session.finish_home(False, text)
 
     def _finish_unpark(self) -> None:
         """되돌리기 태스크가 홈에서 끝났다 — 기다리는 표시를 푼다.
@@ -2934,6 +2967,14 @@ class OperatorWindow(QMainWindow):
             return False
         return bool(getattr(self, "_robot_link_up", False))
 
+    def _refuse_home(self, why: str) -> None:
+        """로봇 홈을 보내지 않는다 — 팝업 · 알림, ERUT 홈 요청이 기다리고 있으면 바로 실패로 끝낸다(2026-12-14 —
+        예전에는 HOME_TIMEOUT 120 초를 기다려 까닭 없이 실패를 냈다)."""
+        self._popup_refusal("로봇 홈 거절", why)
+        self.cobot_manual_screen.activity_label.setText(why)
+        if getattr(self.erut_session, "_home_req_id", ""):
+            self.erut_session.finish_home(False, why)
+
     def _send_home_for_erut(self) -> None:
         """ERUT 홈 요청(이동 안전 자세로 거두기) — 보내고, 로봇이 실제로 홈에 닿으면 완료를 낸다.
 
@@ -3007,7 +3048,18 @@ class OperatorWindow(QMainWindow):
         정지된다. `sequencer.stop()`이 `robot_stop_requested`를 내보내
         `_stop_robot_scan()`까지 이어지므로 로봇도 같이 선다.
         """
+        # 작업이 없으면 시퀀서 정지는 로봇까지 내려가지 않는다(계획이 없으면 아무것도 안 함) — 홈 · 받침대
+        # 태스크만 돌고 있어도 로봇을 세운다(2026-12-14 현장: 정지를 눌러도 되돌리기 태스크가 그대로 돌았다).
+        robot_only = (not self._job_running()
+                      and (self._robot_task_running() or getattr(self, "_unpark_sent", False)
+                           or getattr(self, "_rest_sent", False) or getattr(self, "_home_move_pending", False)))
         self._stop_job_locally()
+        if robot_only:
+            self._stop_robot_scan()
+            self._unpark_sent = False
+            self._unpark_task_seen = False
+            self._cancel_home_wait()
+            self.main_screen.show_activity("정지 — 로봇 태스크를 멈췄습니다.")
 
     def _job_running(self) -> bool:
         """순회나 마킹이 돌고 있는가(일시정지 포함)."""
@@ -3065,8 +3117,13 @@ class OperatorWindow(QMainWindow):
         응답한다(규격 20260914 탭4 E-1).
         """
         if self._robot_busy():
-            self.main_screen.show_activity(f"홈 이동 거절 — {HOME_BUSY_TEXT}")
-            self.cobot_manual_screen.activity_label.setText(HOME_BUSY_TEXT)
+            text = HOME_BUSY_TEXT
+            if getattr(self, "_unpark_sent", False) and not self._vehicle_secured():
+                # 되돌리기 태스크가 309 를 기다리며 서 있다 — 「동작 중」만으로는 까닭을 모른다(2026-12-14).
+                text = (f"받침대 되돌리기 태스크가 차량 고정 확인(309)을 기다리는 중입니다 — "
+                        f"{self._vehicle_unsecured_reason()}. 「정지」로 멈춘 뒤 차량을 고정하고 다시 누르세요.")
+            self.main_screen.show_activity(f"홈 이동 거절 — {text}")
+            self.cobot_manual_screen.activity_label.setText(text)
             return
         self._send_home()
 
@@ -3131,12 +3188,14 @@ class OperatorWindow(QMainWindow):
         """
         # 주행 수동(1)에서는 로봇을 움직이지 않는다(2026-12-09).
         why = self._robot_mode_blocker()
+        if not why and self._arm_on_park_path():
+            # 받침대 되돌리기는 차량 고정(309)을 기다린다 — 자동 모드면 RCS 가 먼저 고정한다(2026-12-09).
+            if self._secure_vehicle_then("팔 받침대 되돌리기", self._send_home):
+                return
+            # 고정할 수 없으면(코봇 수동 · 더미 · 차량 오류 등) 태스크를 틀지 않는다(2026-12-14).
+            why = self._unpark_vehicle_blocker()
         if why:
-            self._popup_refusal("로봇 홈 거절", why)
-            self.cobot_manual_screen.activity_label.setText(why)
-            return
-        # 받침대 되돌리기는 차량 고정(309)을 기다린다 — 차량이 풀려 있으면 RCS 가 먼저 고정한다(2026-12-09).
-        if self._arm_on_park_path() and self._secure_vehicle_then("팔 받침대 되돌리기", self._send_home):
+            self._refuse_home(why)
             return
         # 팔이 받침대 길에 있으면 노드가 받침대 되돌리기 태스크를 돌린다(2026-11-26) — 끝나면 기다리는
         # 표시를 푼다(_finish_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
@@ -4607,8 +4666,10 @@ class OperatorWindow(QMainWindow):
             return
         self._robot_waiting_vehicle = waiting
         if waiting:
+            why = self._vehicle_unsecured_reason()
             self.main_screen.show_activity(
-                "로봇이 차량 고정 확인을 기다립니다 — 아웃트리거 고정·차량 정지를 확인하세요.")
+                f"로봇이 차량 고정 확인(309)을 기다립니다 — {why}." if why else
+                "로봇이 차량 고정 확인(309)을 기다립니다 — 아웃트리거 고정·차량 정지를 확인하세요.")
 
     #: 스캔 상태(290)에서 오류를 뜻하는 값.
     _STATE_ERROR = 9
@@ -6120,31 +6181,68 @@ class OperatorWindow(QMainWindow):
     VEHICLE_READY_REPEAT = 10
 
     def _vehicle_secured(self) -> bool:
-        """차량 쪽이 굳어 있는가 — 로봇이 팔을 뻗어도 되는 상태인가.
+        """차량 쪽이 굳어 있는가 — 로봇이 팔을 뻗어도 되는 상태인가(레지스터 309 = 1).
 
         아웃트리거 고정 + 차량 정지 + 리프트 정지, 셋을 다 본다. 실제
-        차량이면 차량이 주는 상태로, 더미면 어댑터 상태로 판단한다.
+        차량이면 차량이 주는 상태로, 더미면 어댑터 상태로 판단한다. 아니면 그 까닭은
+        _vehicle_unsecured_reason 이 준다(같은 조건 하나로 309 와 거절 안내를 낸다, 2026-12-14).
         """
-        if any(m.moving for m in (self.amr, self.lift, self.outrigger)):
-            return False
-        if self.outrigger.position < 1:
-            return False                    # 아웃트리거가 고정돼 있지 않다
+        return not self._vehicle_unsecured_reason()
+
+    def _vehicle_unsecured_reason(self) -> str:
+        """차량이 고정이 아닌 까닭(309 = 0 인 까닭) — 고정이면 "". 처음 걸리는 것 하나만 준다."""
+        if self.amr.moving:
+            return "차량이 주행 중입니다"
+        if self.lift.moving:
+            return "리프트가 움직이는 중입니다"
+        if self.outrigger.moving:
+            return "아웃트리거가 움직이는 중입니다"
         if self.amr.active != "vehicle":
-            return True                     # 더미는 여기까지로 본다
+            # 더미는 어댑터 값만 본다.
+            return "" if self.outrigger.position >= 1 else "아웃트리거 해제 상태입니다(더미 차량)"
         status = self.vehicle.last_status
         if not self.vehicle.online or not status:
-            return False                    # 상태가 안 오면 확인할 수 없다
+            return "차량 상태가 들어오지 않습니다(AGV 노드 · PLC 연결 확인)"   # 확인할 수 없다
         # 자동 모드는 HOLD 여야 한다(2026-12-09) — STOP 에 아웃트리거만 내려가 있으면 리프트 · 출발이 모두 거절돼
         # 로봇이 팔을 뻗은 뒤 차량 단계에서 멈춘다. 수동 모드는 조작반에서 내린 아웃트리거(STOP)도 받는다.
-        if self.vehicle.plc_mode == 1:
-            return False                    # 주행 수동 — 로봇을 움직이지 않는다(2026-12-09)
-        states = ("HOLD",) if self.vehicle.plc_mode == 2 else ("STOP", "HOLD")
+        mode = self.vehicle.plc_mode
+        if mode == 1:
+            return "차량 PLC 모드가 「주행 수동」(1)입니다"       # 로봇을 움직이지 않는다(2026-12-09)
+        if status.get("hold") != "SET":
+            return f"아웃트리거 해제 상태입니다(아웃트리거 {status.get('hold') or '?'})"
+        code = int(status.get("error_code", 0) or 0)
+        if code:
+            return f"차량 오류 {code} 가 걸려 있습니다"
+        states = ("HOLD",) if mode == 2 else ("STOP", "HOLD")
+        if status.get("state") not in states:
+            want = "HOLD" if mode == 2 else "정지(STOP) · HOLD"
+            return f"차량이 {want} 상태가 아닙니다(지금 {status.get('state') or '?'})"
         # 2026-11-17 에 더한 칸 — 모르면(칸 없음) 조건에서 뺀다.
-        return (status.get("hold") == "SET"
-                and not int(status.get("error_code", 0) or 0)
-                and status.get("state") in states
-                and not status.get("estop", False)
-                and status.get("level_ok", True))
+        if status.get("estop", False):
+            return "차량 비상정지가 눌려 있습니다"
+        if not status.get("level_ok", True):
+            return "차량 수평이 맞지 않습니다"
+        return ""
+
+    def _unpark_vehicle_blocker(self) -> str:
+        """받침대 되돌리기를 틀면 안 되는 까닭 — 로봇이 309 를 영영 못 받아 태스크만 돌고 서 있게 된다(2026-12-14).
+
+        되돌리기 태스크는 움직이기 전에 차량 고정 확인(309)을 기다린다. 자동 모드는 RCS 가 먼저 고정하지만
+        (_secure_vehicle_then), 코봇 수동(0)은 조작반에서 아웃트리거를 내려야 한다 — 예전에는 그대로 틀어
+        「로봇 동작 중」만 떴다(현장 12-14).
+        """
+        why = self._vehicle_unsecured_reason()
+        if not why:
+            return ""
+        if self.amr.active == "vehicle" and self.vehicle.plc_mode == 0 and "아웃트리거" in why:
+            hint = ("수동 제어 화면 「전체 내리기 (고정)」(또는 차량 조작반)으로 아웃트리거를 내린 뒤 다시 「로봇 홈」을 "
+                    "누르세요")
+        elif self.amr.active != "vehicle" and "아웃트리거" in why:
+            hint = "수동 제어 화면에서 아웃트리거를 고정한 뒤 다시 「로봇 홈」을 누르세요"
+        else:
+            hint = "차량을 고정한 뒤 다시 「로봇 홈」을 누르세요"
+        return (f"{why} — 받침대 위 팔을 홈으로 되돌리려면 차량이 고정돼 있어야 합니다(로봇이 차량 고정 확인 "
+                f"309 를 기다립니다). 로봇 태스크는 틀지 않았습니다. {hint}")
 
     def _push_vehicle_ready(self) -> None:
         self._vehicle_ready_ticks += 1
@@ -6615,12 +6713,18 @@ class OperatorWindow(QMainWindow):
     def _manual_blocker(self, kind: str) -> str:
         """수동 화면에서 누른 동작을 거절할 까닭 — 괜찮으면 "" (2026-12-09).
 
-        모드(DM001)로 거절하는 것은 **차량 주행**뿐이다 — 주행은 「주행 수동」(1)에서만, 그리고 로봇 팔이 받침대
-        위(파킹)일 때만 된다. 아웃트리거 · 리프트는 모드 0 · 1 · 2 모두 연다(자동 모드는 RCS 가 자동 명령으로 바꿔
-        보낸다). 팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
+        주행은 「주행 수동」(1)에서만, 로봇 팔이 받침대 위(파킹)이고 아웃트리거가 해제돼 있을 때만 된다.
+        아웃트리거 · 수동 리프트는 「코봇 수동」(0)과 「자동」(2 — RCS 가 자동 명령으로 바꿔 보낸다)에서만 된다 —
+        AGV 판 2026-12-14 는 주행 수동(1)에서 둘 다 거절한다. 코봇 수동의 아웃트리거 고정(Set)은 늘 되고, 해제(Reset)는
+        리프트가 0 mm 에 서 있을 때만 된다(AGV: DM026~027 = 0 · DM033 = 0). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만.
+        팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
         """
         job = "작업이 진행 중입니다" if self._job_running() else ""
         mode = self.vehicle.plc_mode
+        vehicle = self.amr.active == "vehicle"
+        status = dict(self.vehicle.last_status or {}) if vehicle else {}
+        cobot_only = ("아웃트리거 · 수동 리프트는 차량 PLC 모드 「코봇 수동」(0)에서만 됩니다 — 지금 「주행 수동」(1)"
+                      "입니다. 차량 조작반에서 코봇 수동으로 바꾸세요")
         if kind == "drive":
             if mode in (0, 2):
                 return (f"수동 주행은 차량 PLC 모드 「주행 수동」(1)에서만 됩니다 — 지금 「{PLC_MODE_NAMES[mode]}」"
@@ -6630,20 +6734,46 @@ class OperatorWindow(QMainWindow):
             if why:
                 return (f"주행은 로봇 팔이 받침대 위(파킹)일 때만 됩니다 — {why}. 「코봇 수동」(0)이나 「자동」(2)에서 "
                         "「로봇 거치」로 파킹한 뒤 주행 수동으로 바꾸세요")
+            if status.get("hold") == "SET":
+                return ("아웃트리거가 고정돼 있어 주행하지 않습니다 — 「코봇 수동」(0)에서 리프트를 0 mm 로 내리고 "
+                        "아웃트리거를 해제한 뒤 주행 수동으로 바꾸세요")
             return ""
         if kind == "lift":
-            return self._robot_motion_block_reason("lift") or job
+            why = self._robot_motion_block_reason("lift") or job
+            if not why and vehicle and mode == 1:
+                why = cobot_only
+            if not why and vehicle and mode == 0 and status.get("hold") != "SET":
+                why = "수동 리프트는 아웃트리거가 고정(DM025)됐을 때만 됩니다 — 먼저 아웃트리거를 고정하세요"
+            return why
         if kind == "outrigger_release":
             why = self._robot_motion_block_reason("drive") or job
+            if not why and vehicle and mode == 1:
+                why = cobot_only
+            if not why and vehicle and mode == 0:
+                why = self._manual_release_lift_blocker(status)
             if not why and mode == 2 and self.lift.position > self.REST_LIFT_TOLERANCE_MM:
                 # 자동 모드의 해제는 작업 끝(FINISH)이다 — RCS 순서처럼 리프트를 내린 뒤에만 보낸다.
                 why = (f"리프트가 {self.lift.position:,.0f} mm 올라가 있습니다 — 0 mm 로 내린 뒤 아웃트리거를 "
                        "푸세요")
             return why
         if kind == "outrigger_set":
+            if vehicle and mode == 1:
+                return cobot_only
             return job if mode == 2 else ""
         if kind == "pose":
             return job
+        return ""
+
+    def _manual_release_lift_blocker(self, status: dict) -> str:
+        """코봇 수동 아웃트리거 해제 — 리프트가 0 mm 에 서 있어야 한다(AGV lift_parked: DM026~027 = 0 · DM033 = 0,
+        2026-12-14). 허용 오차가 없다 — 1 mm 라도 올라가 있으면 AGV 가 거절한다."""
+        height_mm = float(status.get("lift_h", 0.0) or 0.0) * 1000.0
+        if self.lift.moving or status.get("lift_state") == "RUNNING":
+            return "리프트가 움직이는 중입니다 — 아웃트리거 해제는 리프트가 0 mm 에 멈춘 뒤에만 됩니다"
+        if height_mm > 0.0:
+            shown = f"{height_mm:,.0f}" if height_mm >= 1.0 else f"{height_mm:.1f}"
+            return (f"리프트가 {shown} mm 에 있습니다 — 아웃트리거 해제는 리프트가 0 mm 에 내려와 있을 때만 됩니다. "
+                    "리프트를 0 mm 로 내린 뒤 푸세요")
         return ""
 
     def _manual_command(self, fields: dict) -> None:

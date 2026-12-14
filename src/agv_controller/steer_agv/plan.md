@@ -43,7 +43,7 @@
 | 문서 좌표 | +Y 전방, +X 우측. ROS에는 x_ros=y_document, y_ros=-x_document로 변환 |
 | HOLD 보고 | PLC가 OUTRIG_STATE를 확인해 HOLD를 보고하며 컨트롤러는 읽은 상태를 그대로 전달 |
 | 리프트 | `/vehicle/lift_control`, SetMvLift, DM108 목표 높이·DM112 속도. set_speed는 Auto에서만 적용, 수동 속도는 PLC 담당 |
-| 수동 주행 | 200 ms마다 명령 갱신, 갱신이 끊기면 정지 |
+| 수동 주행 | DRIVE Manual 전용. DM031과 독립적으로 200 ms마다 명령 갱신, 갱신이 끊기면 정지 |
 | 비상정지 | DM030 실제 상태 읽기, `/vehicle/robot_estop`은 AGV 발행 → RCS 구독. PLC E-STOP 쓰기는 하지 않음 |
 | 장애물 | DM050/051 bit0=정지, bit1=감속. 경고 처리 정책은 E-STOP과 동일 |
 | 초기화 | PLC STATE가 INITIALIZE(16)로 변경될 때 컨트롤러 초기화 처리 |
@@ -104,7 +104,7 @@
 | QR 미연동 LAP | QR subscribe는 명시적으로 후속 범위다. | 현재 LAP은 미지원 사유로 접수 거절하는 안. QR 없이 출발하거나 거리만 채워 성공 처리하지 않음. QR 기능 연결 후 전체 LAP 활성화 |
 | 센서 기하 | 센서 위치는 있으나 광축·장착 회전·유효 범위·곡면 측정 보정 규칙이 없다. | 동일 좌표계인지 확인하고 광축/표면 기하를 정의. 단순 두 거리 차이로 QR 정렬 완료를 주장하지 않음 |
 | 수평 판단 | 현재 level_state=-1로 지정됐다. | IMU 구독·수평 측정을 초기 구현 필수 조건에서 제외. -1을 수평 성공으로 바꾸지 않음 |
-| 외부 STOP·시작 요청 | DM031=0은 PLC 자체 감속·PC 중립 출력, 1은 새 명령 준비다. | `/vehicle/start_request`에 DM031 Bool 값을 발행. JOB·진행 거리 보존, 정지 피드백 확인 후 명시적 RUNNING으로만 재개 |
+| 외부 STOP·시작 요청 | 자동 운전 중 DM031=0은 PLC 자체 감속·PC 중립 출력, 1은 새 명령 준비다. | `/vehicle/start_request`에 DM031 Bool 값을 발행. JOB·진행 거리 보존, 정지 피드백 확인 후 명시적 RUNNING으로만 재개 |
 | 수동 허용 모드 | COBOT Manual/DRIVE Manual 코드가 있으나 장치별 허용표는 없다. | 주행·리프트·아웃트리거·초기화별 허용 MODE 확정 |
 
 ### 3.3 데이터 표현
@@ -204,7 +204,7 @@ watchdog 설정은 `plc_life_timeout_s`(기본 3.0), `startup_grace_s`, `plc_res
    주행 중 DM106도 마지막 PLC OK를 받은 속도 워드와 달라질 때만 쓴다. 비교 단위는 1 mm/s이며 재접속 시에는 캐시를 새로 시작한다.
 5. LIFE는 1초마다 값이 바뀌므로 변경 시 쓰기 정책과 양립한다. PLC LIFE는 마지막 변화 이후 경과시간이 plc_life_timeout_s(기본 3초) 이상이면 701 및 정지 처리한다. 시작 유예와 응답 timeout은 별도 파라미터로 적용하고 경과시간에는 단조 시계를 사용한다.
 6. DM104 RESET은 일반 상태값과 다른 요청 이벤트로 처리한다. 유효한 reset=1 요청마다 전송하고 PLC OK 확인 뒤 로컬 요청만 0으로 지운다. 그 0은 전송하지 않으며 다음 reset=1도 누락하지 않는다. timeout으로 적용 여부가 불명확한 요청의 재시도는 PLC 소비 규칙에 맞춘다.
-7. 연속 WRS가 DM104를 끼워 넣어 RESET=0을 전송하거나 이전 1을 재실행하지 않게 블록을 분리한다. LIFE와 CPU 온도는 WRS DM100.U 2로 함께 쓰고 DM102 및 예약 영역은 건너뛴다. DM105 INITIALIZE의 단발/레벨 규칙은 별도 확정한다.
+7. 연속 WRS가 DM104를 끼워 넣어 RESET=0을 전송하거나 이전 1을 재실행하지 않게 블록을 분리한다. LIFE와 CPU 온도는 WRS DM100.U 2로 함께 쓰고 DM102 및 예약 영역은 건너뛴다. 두 수동 모드에서 cmd_init=1 요청마다 DM105 INITIALIZE에 1을 한 번 쓴다. PLC가 직접 클리어한다.
 8. 실제 MODE를 읽고 목표값을 먼저 적용한 뒤 COMMAND를 보내는 순서를 계획한다. 동일 COMMAND 값이 반복돼도 PLC가 새 작업을 알아채는지, STOP/ACK 등 중간 단계가 필요한지 검증한다.
 9. 수동 서비스가 같은 true를 반복하더라도 수신 시각은 갱신한다. PLC 쓰기 생략과 RCS 수신 만료는 별개다. 만료 시 관련 비트를 false로 전환하고 그 변경을 전송한다.
 10. 시작·재접속 때 쓰기 캐시를 신뢰하지 않고 실제 상태와 안전한 초기값을 재동기화한다. 이전 RUN·RESET·수동 명령은 자동 재실행하지 않는다. 정지 지령이 캐시에 의해 생략되지 않도록 초기 동기화 규칙을 정한다.
@@ -388,7 +388,7 @@ colcon test-result --verbose
 - [x] 수식은 agv_math.hpp/agv_math.cpp로 분리하고 제어·odom 모듈에서 호출하는 구조 채택.
 - [ ] 센서 광축·휠 피드백 각도 매핑, 경로 회전 방향 설정, BODY 각도차 양자화 검증.
 - [ ] 가감속 기본 수치·감속 속도 제한·watchdog 세부 파라미터 값 설정.
-- [ ] PLC RESET 내부 소비·반복 COMMAND·DM105 요청 규칙, ACK 불명확 시 재시도 정책 확인.
+- [ ] PLC RESET 내부 소비·반복 COMMAND 규칙, ACK 불명확 시 재시도 정책 확인.
 - [ ] 장치별 수동 모드 허용표 확정.
 - [ ] 일반 STOP 작업 보존, INITIALIZE 외부 상태, 취소/중복 job_id 계약 확정.
 - [ ] QR 없는 ALIGN 완료/원점 플래그 계약, MeasureLap 반경 선택·파라미터 유지 정책 확정.

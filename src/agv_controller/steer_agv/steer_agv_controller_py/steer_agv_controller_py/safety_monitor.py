@@ -23,12 +23,12 @@ class SafetyMonitor:
             return 901
         return sample.fast.measurement_fault
 
-    def check_motion(self, sample, now):
+    def check_motion(self, sample, now, *, require_auto_ready=True):
         """자동/수동 동작을 시작해도 되는지 검사하고 아니면 거부한다."""
         code = self.current_fault(sample, now) or self.latched
         if code:
             raise ValueError(f"vehicle fault {code}")
         if sample.fast.estop or sample.slow.obstacle_stop or sample.fast.state == 16:
             raise ValueError("motion blocked by E-STOP, obstacle or initialization")
-        if not sample.fast.auto_ready:
+        if require_auto_ready and not sample.fast.auto_ready:
             raise ValueError("external STOP active (DM031=0)")

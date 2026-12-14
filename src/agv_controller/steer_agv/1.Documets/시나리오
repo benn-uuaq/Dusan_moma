@@ -140,6 +140,7 @@ robot_control	요청	state	string	-	""	RUNNING = 출발 · 재개, STOP = 정지
 	응답	success · message	bool · string	-	-	false 면 실패(RCS 알람)
 
 /vehicle/manual_command — vehicle_interfaces/srv/ManualCommand (RCS 호출 → AGV 서버)						
+수동 명령은 DM031과 독립적이다. COBOT Manual은 아웃트리거·리프트·초기화, DRIVE Manual은 주행·회전·초기화를 허용한다.
 manual_command	요청	cmd_mv_fwd · cmd_mv_rear	bool	-	false	true 동안 전진 · 후진(누르는 동안 200 ms 마다 다시 옴, 끊기면 선다)
 	요청	cmd_trn_left · cmd_trn_right	bool	-	false	true 동안 좌 · 우회전
 	요청	cmd_outrg_set	uint8	-	0	아웃트리거 전체 — 1 해제 · 2 고정 · 0 없음

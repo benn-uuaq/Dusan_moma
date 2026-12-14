@@ -1,5 +1,6 @@
 """자동 주행, 수동 조작, 리프트 작업의 상태와 PLC 출력을 관리한다."""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 from math import isfinite
 
@@ -30,6 +31,7 @@ class LiftJob:
     mode: int
     words: dict
     write_id: int | None  # 목표가 허용 오차 밖일 때만 PLC에 새 기동을 요청한다.
+    from_manual_command: bool = False
 
 
 class JobManager:
@@ -48,8 +50,11 @@ class JobManager:
         self.progress = 0.0
         self.started = False
         self.completed = False
+        self.init_request = None
+        self.manual_mode = None
         self.manual = {}
         self.manual_until = 0.0
+        self.release_departures = None
         self.lift = None
         self.lift_state = "STOP"
         self.lift_wait_for_idle = False
@@ -73,7 +78,7 @@ class JobManager:
             self.align.fail("ALIGN interrupted by STOP or PLC interlock")
         self.pausing = False
         self.command = command
-        self.manual.clear()
+        self.clear_manual()
         self.abort_lift(paused=command == 4)
         self.motion.speed = self.motion.accel = 0.0
         self.motion.settled = None
@@ -138,7 +143,7 @@ class JobManager:
         self.best_progress = self.progress * (1 if self.job.set_dist >= 0 else -1)
         self.progress_at = now
 
-    def set_lift(self, job_id, height, speed, sample):
+    def set_lift(self, job_id, height, speed, sample, *, from_manual_command=False):
         """리프트는 DM025 고정 피드백을 요구하고 자동 모드에서는 HOLD도 확인한다."""
         f = sample.fast
         if f.mode == 2 and f.state != 2:
@@ -147,7 +152,7 @@ class JobManager:
             raise ValueError("lift requires secured outriggers (DM025)")
         if not job_id or self.command in (1, 32) or f.mode not in (0, 1, 2):
             raise ValueError("lift requires stopped and secured vehicle")
-        if any(self.manual.values()):
+        if any(self.manual.values()) or (self.init_request is not None and not self.init_request.done()):
             raise ValueError("manual switches are active")
         if not isfinite(height) or not 0 <= height <= self.config["max_lift_height"]:
             raise ValueError("lift height out of range")
@@ -169,7 +174,7 @@ class JobManager:
             self.lift_wait_for_idle = f.lift_busy
             if write_id is not None:
                 self.lift_state = "STOP"
-        self.lift = LiftJob(job_id, f.mode, words, write_id)
+        self.lift = LiftJob(job_id, f.mode, words, write_id, from_manual_command)
 
     def abort_lift(self, paused=False):
         """리프트 중단 시 높이를 유지하고 일시정지와 일반 정지를 구분한다."""
@@ -188,21 +193,41 @@ class JobManager:
         if self.hold_height is not None:
             words[108] = self.hold_height
 
+    def clear_manual(self):
+        self.manual.clear()
+        self.manual_mode = None
+        if self.init_request is not None:
+            self.init_request.cancel()
+            self.init_request = None
+
+    def has_manual_command(self, mode):
+        if mode not in (0, 1):
+            return False
+        if self.lift is not None:
+            return self.lift.from_manual_command and self.lift.mode == mode
+        return self.manual_mode == mode
+
     def set_manual(self, r, sample, now):
         """수동 선택 스위치를 검증하고 제한 시간 동안만 유효하게 저장한다."""
         f = sample.fast
         if f.mode not in (0, 1) or (not r.cmd_mv_lift and f.state not in (0, 2)):
             raise ValueError("manual mode required")
-        if r.cmd_init:
-            raise ValueError("DM105 initialize trigger protocol is undefined")
-        if r.cmd_outrg_set not in (0, 1, 2) or r.cmd_mv_lift not in (0, 1):
+        if f.mode == 1 and (r.cmd_outrg_set or r.cmd_mv_lift):
+            raise ValueError("outrigger and manual lift require COBOT Manual mode")
+        if r.cmd_init not in (0, 1) or r.cmd_outrg_set not in (0, 1, 2) or r.cmd_mv_lift not in (0, 1):
             raise ValueError("invalid manual selector")
         drive = {addr: int(manual_switch(getattr(r, field))) for field, addr in MANUAL_DRIVE_DMS.items()}
         if (drive[120] and drive[121]) or (drive[122] and drive[123]):
             raise ValueError("opposing manual commands")
         if any(drive.values()) and (f.mode != 1 or f.outrig or r.cmd_outrg_set or r.cmd_mv_lift or self.lift):
             raise ValueError("drive requires DRIVE Manual mode and released outriggers")
+        if r.cmd_init and (any(drive.values()) or r.cmd_outrg_set or r.cmd_mv_lift or self.lift):
+            raise ValueError("manual initialization requires a separate request and idle lift")
+        if self.init_request is not None and not self.init_request.done():
+            raise ValueError("manual initialization write pending")
         if r.cmd_outrg_set:
+            if r.cmd_outrg_set == 1 and not f.lift_parked:
+                raise ValueError("outrigger release requires lift height 0 mm (DM026~027) and idle lift (DM033=0)")
             if r.cmd_mv_lift or max(abs(w.speed_mps) for w in f.wheels) > self.config["stop_speed_tolerance"]:
                 raise ValueError("outrigger requires stationary wheels and no simultaneous lift request")
             # 수동 디버깅: DM025가 이미 고정이면 리프트 완료 대기 중에도 고정을 다시 보낼 수 있다.
@@ -210,7 +235,10 @@ class JobManager:
             if self.lift and not repeat_clamp:
                 raise ValueError("outrigger blocked: lift target is still active")
         if r.cmd_mv_lift:
-            self.set_lift("manual", r.lift_height, 0, sample)
+            self.set_lift("manual", r.lift_height, 0, sample, from_manual_command=True)
+        self.init_request = Future() if r.cmd_init else None
+        self.release_departures = sample.lift_departures if r.cmd_outrg_set == 1 else None
+        self.manual_mode = f.mode
         self.manual = {**drive, 126: int(r.cmd_outrg_set == 2), 127: int(r.cmd_outrg_set == 1)}
         self.manual_until = now + self.config["manual_timeout"]
 
@@ -241,14 +269,16 @@ class JobManager:
             # 완료·취소·대기 중에도 마지막 목표를 유지한다. YAML 기본값을 다시 쓰지 않는다.
             words[110] = self.target_standoff_word
             words[111] = self.target_radius_word
-        if self.manual and now < self.manual_until and sample.fast.mode in (0, 1) and sample.fast.state in (0, 2):
+        if self.manual and now < self.manual_until and sample.fast.mode == self.manual_mode and sample.fast.state in (0, 2):
+            if self.manual[127] and not sample.permits_outrigger_release(self.release_departures):
+                self.manual[127] = 0
             words.update(self.manual)
             if sample.slow.obstacle_slow or sample.fast.outrig or sample.fast.mode != 1:
                 # 감속 장애물은 수동 주행 스위치만 해제하고 기타 안전 출력은 유지한다.
                 for address in range(120, 124):
                     words[address] = 0
         else:
-            self.manual.clear()
+            self.clear_manual()
         if self.lift:
             mode = self.lift.mode
             if not sample.fast.outrig or sample.fast.mode != mode:

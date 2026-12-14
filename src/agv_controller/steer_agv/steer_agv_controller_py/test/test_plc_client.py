@@ -147,6 +147,53 @@ def test_dm031_stop_discards_queued_run_and_ready_does_not_restart(monkeypatch):
     assert not any(value == 1 for address, value in writes if address == 103)
 
 
+def test_drive_manual_survives_ready_edges_and_stops_on_estop(monkeypatch):
+    client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True)
+    feedback = [0] * 40
+    feedback[1] = 1
+    fast = PlcCodec.decode_fast_data(tuple(feedback))
+    slow = PlcCodec.decode_slow_data(tuple([0] * 50))
+    sample = PlcSnapshot(connected=True, fast=fast, slow=slow)
+    client._publish(sample)
+    client.submit(client.take_latest_snapshot(), {**stopped_words(), 120: 1}, manual_command=True)
+    cache = stopped_words()
+    writes = []
+    monkeypatch.setattr(client, "_write", lambda conn, addr, value: writes.append((addr, value)))
+    for ready in (False, True, False):
+        client._publish(replace(sample, fast=replace(fast, auto_ready=ready)))
+        client._flush_one(None, cache, float("inf"))
+        assert cache[120] == 1
+    client._publish(replace(sample, fast=replace(fast, estop=True)))
+    client._flush_one(None, cache, float("inf"))
+    assert writes == [(120, 1), (120, 0)]
+
+
+@pytest.mark.parametrize("change", [{"lift_height_m": 0.001}, {"lift_busy": True}])
+def test_release_is_revoked_until_new_request_after_lift_motion(monkeypatch, change):
+    client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True)
+    fast = PlcCodec.decode_fast_data((0,) * 40)
+    slow = PlcCodec.decode_slow_data((0,) * 50)
+    client._publish(PlcSnapshot(connected=True, fast=fast, slow=slow))
+    parked = client.take_latest_snapshot()
+    release = {**stopped_words(), 127: 1}
+    cache = stopped_words()
+    writes = []
+    monkeypatch.setattr(client, "_write", lambda conn, addr, word: writes.append((addr, word)))
+    client.submit(parked, release, manual_command=True)
+    client._flush_one(None, cache, float("inf"))
+
+    client._publish(replace(parked, fast=replace(fast, **change)))
+    client._flush_one(None, cache, float("inf"))
+    client._publish(parked)
+    client.submit(parked, release, manual_command=True)  # 과거 원점 피드백으로 만든 출력
+    client._flush_one(None, cache, float("inf"))
+    assert writes == [(127, 1), (127, 0)]
+
+    client.submit(client.take_latest_snapshot(), release, manual_command=True)
+    client._flush_one(None, cache, float("inf"))
+    assert writes[-1] == (127, 1)
+
+
 def test_lift_writes_follow_requests_and_discard_superseded_targets(monkeypatch):
     client = PlcClient("mock", 8501, 0.2, 1., writes_enabled=True)
     feedback = [0] * 40
