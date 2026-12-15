@@ -147,7 +147,11 @@ fi
     echo "만든 날: $(date '+%F %T') · 만든 PC: Ubuntu $VERSION_ID $(dpkg --print-architecture)"
     echo "deb: $(find "$STAGE/debs" -name '*.deb' | wc -l) 개 · 휠: $(find "$STAGE/wheels" -name '*.whl' | wc -l) 개"
     echo "크기: $(du -sh "$STAGE" | cut -f1)"
-    lists="$(git -C "$HERE" log -1 --format='%h %cs' -- . 2>/dev/null || true)"
+    # 설치 목록 3개(이 꾸러미 내용을 정하는 파일)를 마지막으로 바꾼 커밋 — 다른 스크립트만 바뀐 커밋은 세지 않는다.
+    lists="$(git -C "$HERE" log -1 --format='%h %cs' -- apt-packages.txt apt-desktop-candidates.txt requirements-site.txt 2>/dev/null || true)"
+    if [ -n "$(git -C "$HERE" status --short -- apt-packages.txt apt-desktop-candidates.txt requirements-site.txt 2>/dev/null)" ]; then
+        lists="${lists:+$lists 이후 }고친 목록(커밋 전)"
+    fi
     echo "설치 목록 커밋: ${lists:-커밋 전}"
 } > "$STAGE/dusan_offline.txt"
 

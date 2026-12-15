@@ -6,12 +6,13 @@
 #
 # 먼저: 새 PC 에 Ubuntu 22.04 데스크톱(64비트)을 설치하고, RCS 를 쓸 사용자로 로그인한다(그 사용자의 비밀번호를
 # 한 번 묻는다). USB 맨 위에 폴더 두 개가 있어야 한다:
-#   dusan_ws_update/    dusan_ws.bundle · 이 스크립트 · linux_launchers/ · site_backup/(현장 값 — 업데이트할 때 쌓인다)
+#   dusan_ws_update/    dusan_ws.bundle · 이 스크립트 · site_values.sh · restore_site_values.sh · linux_launchers/ ·
+#                       site_backup/(현장 값 — 업데이트하거나 「현장 값 백업(USB)」 아이콘을 누를 때 쌓인다)
 #   dusan_ws_offline/   ROS 2 · 시스템 deb · 파이썬 휠 · MQTT Explorer (노트북에서 build_offline_packages.sh 로 만든다)
 #
 # 하는 일: ① apt 패키지(ROS 2 Humble 등)를 USB 에서 설치 ② dusan_ws 받기(번들) ③ 현장 값 되살리기(로봇 위치 ·
 # RCS 설정 · 유선 랜 IP) ④ 파이썬 환경(.venv) ⑤ ROS 빌드 ⑥ authbind 502 · mosquitto · 장치 권한 ⑦ 바탕화면 아이콘
-# ⑧ 확인. 다시 돌려도 된다 — 이미 된 것은 건너뛰고, 있는 dusan_ws · RCS 설정은 덮어쓰지 않는다.
+# ⑧ 확인. 백업이 여러 개면 번호를 묻는다(Enter = 가장 최근, 또는 DUSAN_BACKUP=<백업 폴더 이름>). 다시 돌려도 된다 — 이미 된 것은 건너뛰고, 있는 dusan_ws · RCS 설정은 덮어쓰지 않는다.
 # 기록은 ~/dusan_install_<시각>.log 에 남는다.
 set -euo pipefail
 
@@ -22,7 +23,8 @@ ORIGIN="git@github.com:benn-uuaq/Dusan_moma.git"
 BUNDLE="$HERE/dusan_ws.bundle"
 SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/smr-operator-ui/settings.json"
 #: 현장 값 파일(update_dusan_ws.sh 의 KEEP_LOCAL 과 같다) — 새로 받은 dusan_ws 에 USB 백업을 되살린다.
-KEEP_LOCAL=("robot_task/config/reference_poses.json")
+SV_KEEP_LOCAL=("robot_task/config/reference_poses.json")
+SV_SETTINGS="$SETTINGS"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 LOG="$HOME/dusan_install_$STAMP.log"
 
@@ -56,12 +58,10 @@ echo "   설치 위치: $WS"
 echo "   번들: $BUNDLE"
 sed 's/^/   꾸러미: /' "$OFFLINE/dusan_offline.txt"
 BACKUP=""
-if [ -d "$HERE/site_backup" ]; then
-    BACKUP="$(find "$HERE/site_backup" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort | tail -n 1)"
-fi
-if [ -n "$BACKUP" ]; then
-    echo "   현장 값 백업: $BACKUP"
-    [ -f "$BACKUP/info.txt" ] && sed 's/^/      /' "$BACKUP/info.txt"
+COUNT=0
+[ -d "$HERE/site_backup" ] && COUNT="$(find "$HERE/site_backup" -mindepth 1 -maxdepth 1 -type d -name '20*' | wc -l)"
+if [ "$COUNT" -gt 0 ]; then
+    echo "   현장 값 백업: ${COUNT}개(4단계에서 고릅니다 — 기본은 가장 최근)"
 else
     echo "   현장 값 백업: 없음(로봇 위치 · RCS 설정은 새로 넣어야 합니다)"
 fi
@@ -125,84 +125,33 @@ git -C "$WS" log --oneline -1 | sed 's/^/   /'
 
 # ---- 4. 현장 값 되살리기 ----------------------------------------------------------------------------
 step "4. 현장 값 되살리기(USB site_backup)"
+# 되살리는 함수는 site_values.sh 에 있다(백업 · update_dusan_ws.sh · restore_site_values.sh 와 같이 쓴다).
+LIB=""
+for candidate in "$HERE/site_values.sh" "$WS/tools/site_install/site_values.sh"; do
+    [ -f "$candidate" ] && LIB="$candidate" && break
+done
 PASSWORD_BLANK=0
-if [ -z "$BACKUP" ]; then
-    echo "   백업이 없습니다 — 건너뜁니다."
+if [ -z "$LIB" ]; then
+    warn "site_values.sh 를 찾지 못해 현장 값을 되살리지 못했습니다 — USB 의 dusan_ws_update 에 site_values.sh 를 넣고 다시 돌리세요."
+elif [ ! -d "$HERE/site_backup" ] || [ -z "$(find "$HERE/site_backup" -mindepth 1 -maxdepth 1 -type d -name '20*' | head -n 1)" ]; then
+    echo "   백업이 없습니다 — 건너뜁니다(로봇 위치 · RCS 설정은 새로 넣어야 합니다)."
 else
-    for path in "${KEEP_LOCAL[@]}"; do
-        src="$BACKUP/workspace/$path"
-        [ -f "$src" ] || continue
-        if [ "$FRESH" -eq 1 ]; then
-            cp "$src" "$WS/$path" && echo "   $path ← 백업(현장 로봇 위치)"
-        else
-            echo "   $path — dusan_ws 가 원래 있어 그대로 둡니다(백업: $src)"
-        fi
-    done
-    if [ -f "$BACKUP/settings.json" ]; then
-        if [ -f "$SETTINGS" ]; then
-            echo "   RCS 설정이 이미 있어 그대로 둡니다: $SETTINGS (백업: $BACKUP/settings.json)"
-        else
-            mkdir -p "$(dirname "$SETTINGS")"
-            install -m 600 "$BACKUP/settings.json" "$SETTINGS"
-            echo "   RCS 설정 ← 백업: $SETTINGS"
-            if python3 - "$SETTINGS" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-sys.exit(0 if (data.get("connection") or {}).get("ERUT 비밀번호") else 1)
-PY
-            then :; else PASSWORD_BLANK=1; fi
-        fi
-    fi
-fi
-
-restore_network() {
-    local tsv="$BACKUP/network.tsv"
-    [ -f "$BACKUP/network.txt" ] && { echo "   예전 PC 의 네트워크:"; sed 's/^/      /' "$BACKUP/network.txt"; }
-    [ -f "$tsv" ] || return 0
-    local statics=() devs=() line name olddev method addr gw dns choice dev conn args
-    mapfile -t statics < <(awk -F'\t' '$3 == "manual"' "$tsv")
-    [ "${#statics[@]}" -gt 0 ] || { echo "   예전 PC 의 유선 랜은 자동(DHCP)이었습니다 — 설정할 것 없음."; return 0; }
-    if ! command -v nmcli >/dev/null 2>&1; then
-        warn "nmcli 가 없어 유선 랜 IP 를 넣지 못했습니다 — 위 「예전 PC 의 네트워크」대로 직접 넣으세요."
-        return 0
-    fi
-    mapfile -t devs < <(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2 == "ethernet" {print $1}')
-    if [ "${#devs[@]}" -eq 0 ]; then
-        warn "이 PC 에서 유선 랜 장치를 찾지 못했습니다 — 유선 랜 IP 는 직접 넣으세요."
-        return 0
-    fi
-    if [ ! -t 0 ]; then
-        echo "   (묻지 못하는 실행이라 유선 랜 IP 는 건너뜁니다 — 직접 넣으세요.)"
-        return 0
-    fi
-    for line in "${statics[@]}"; do
-        IFS=$'\t' read -r name olddev method addr gw dns <<< "$line"
-        echo
-        echo "   예전 PC 유선 랜 「$name」(${olddev:-?}): IP $addr · 게이트웨이 ${gw:-없음} · DNS ${dns:-없음}"
-        local i=1
-        for dev in "${devs[@]}"; do
-            echo "      $i) $dev — $(nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION device show "$dev" 2>/dev/null | cut -d: -f2 | paste -sd' ')"
-            i=$((i + 1))
+    # shellcheck disable=SC1090
+    . "$LIB"
+    sv_pick_backup "$HERE" "${DUSAN_BACKUP:-}" || stop "고른 백업이 없습니다: ${DUSAN_BACKUP:-}"
+    BACKUP="$SV_PICKED"
+    echo "   현장 값 백업: $BACKUP"
+    [ -f "$BACKUP/info.txt" ] && sed 's/^/      /' "$BACKUP/info.txt"
+    if [ "$FRESH" -eq 1 ]; then
+        sv_restore_files "$BACKUP" "$WS" fresh
+    else
+        for path in "${SV_KEEP_LOCAL[@]}"; do
+            [ -f "$BACKUP/workspace/$path" ] && echo "   $path — dusan_ws 가 원래 있어 그대로 둡니다(백업: $BACKUP/workspace/$path)"
         done
-        read -r -p "   이 IP 를 넣을 유선 랜 번호(그냥 Enter = 건너뛰기): " choice || choice=""
-        [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#devs[@]}" ] || { echo "   건너뜀"; continue; }
-        dev="${devs[$((choice - 1))]}"
-        conn="dusan-$dev"
-        args=(ipv4.method manual ipv4.addresses "$addr")
-        [ -n "$gw" ] && args+=(ipv4.gateway "$gw")
-        [ -n "$dns" ] && args+=(ipv4.dns "$dns")
-        if nmcli -t -f NAME connection show | grep -qx "$conn"; then
-            sudo nmcli connection modify "$conn" connection.interface-name "$dev" "${args[@]}"
-        else
-            sudo nmcli connection add type ethernet ifname "$dev" con-name "$conn" connection.autoconnect yes "${args[@]}" >/dev/null
-        fi
-        echo "   $dev 에 $addr 넣음(연결 이름 $conn)"
-        sudo nmcli connection up "$conn" >/dev/null 2>&1 \
-            || echo "   (지금은 못 켰습니다 — 랜선을 꽂으면 켜집니다)"
-    done
-}
-if [ -n "$BACKUP" ]; then
-    restore_network || warn "유선 랜 IP 를 넣다가 실패했습니다 — 직접 넣으세요."
+    fi
+    sv_restore_settings "$BACKUP" keep
+    [ "${SV_PASSWORD_BLANK:-0}" -eq 1 ] && PASSWORD_BLANK=1
+    sv_restore_network "$BACKUP" || warn "유선 랜 IP 를 넣다가 실패했습니다 — 직접 넣으세요."
 fi
 
 # ---- 5. 파이썬 환경 ---------------------------------------------------------------------------------

@@ -19,7 +19,7 @@ if [ -z "$DESKTOP" ] || [ "$DESKTOP" = "$HOME" ] || [ ! -d "$DESKTOP" ]; then
 fi
 
 mkdir -p "$DEST" "$APPS"
-cp "$SRC"/common.sh "$SRC"/run_*.sh "$SRC"/update_from_usb.sh "$DEST"/
+cp "$SRC"/common.sh "$SRC"/run_*.sh "$SRC"/update_from_usb.sh "$SRC"/backup_to_usb*.sh "$SRC"/restore_from_usb.sh "$DEST"/
 chmod +x "$DEST"/*.sh
 echo "$WS" > "$DEST/ws_path"
 
@@ -53,20 +53,25 @@ DESKTOP_ENTRY
 echo "== 아이콘 만들기 (dusan_ws: $WS)"
 make_entry dusan-rcs.desktop "RCS" true run_rcs.sh \
     preferences-system "RCS 실행 — cd operator-ui && authbind --deep python3 -m smr_operator_ui"
-make_entry dusan-agv-sim.desktop "AGV 시뮬레이터" true run_agv_sim.sh \
-    applications-system "ros2 launch vehicle_sim vehicle_sim.launch.py"
 make_entry dusan-agv-test-plc.desktop "AGV 테스트 PLC" true run_agv_test_plc.sh \
     applications-engineering "AGV 담당 실행 명령으로 AGV 제어 노드 + 조작 패널(PC ↔ PLC 주고받기) — RCS 는 연결권을 넘기고 그 노드와 주고받는다"
-make_entry dusan-erut-sim.desktop "ERUT 시뮬레이터" true run_erut_sim.sh \
-    network-server "python3 mqtt_test/erut_sim.py — ERUT 쪽 MQTT 브릿지 대역(명령 보내기)"
-make_entry dusan-tpac-encoder-sim.desktop "TPAC 엔코더 시뮬레이터" true run_tpac_encoder_sim.sh \
-    network-transmit-receive "python3 mqtt_test/tpac_encoder_sim.py --host 127.0.0.1 --port 502 --connect"
-make_entry dusan-mqtt-explorer.desktop "MQTT Explorer" false run_mqtt_explorer.sh \
-    network-workgroup "~/mqtt-explorer.AppImage --no-sandbox"
-make_entry dusan-vehicle-monitor.desktop "차량 통신 모니터" true run_vehicle_monitor.sh \
-    utilities-system-monitor "python3 tools/vehicle_monitor.py — 차량 노드 상태 · 명령 결과 · 309 를 구독만 해서 본다(시험용)"
 make_entry dusan-update-usb.desktop "dusan_ws 업데이트(USB)" true update_from_usb.sh \
     system-software-update "USB 의 dusan_ws_update 로 최신으로 맞춘다"
+make_entry dusan-backup-usb.desktop "현장 값 백업(USB)" true backup_to_usb.sh \
+    media-floppy "꽂힌 USB 의 dusan_ws_update/site_backup 에 로봇 위치 · RCS 설정(ERUT 비밀번호 빼고) · 유선 랜 IP · dusan_ws 판을 쌓는다"
+make_entry dusan-backup-usb-full.desktop "현장 값 백업 + 운영 기록(USB)" true backup_to_usb_full.sh \
+    drive-removable-media "위 백업에 운영 기록(데이터 저장 위치)과 최근 7일 로그를 더해 담는다 — 크다"
+make_entry dusan-restore-usb.desktop "USB 복구" true restore_from_usb.sh \
+    document-revert "USB 백업과 이 PC 의 dusan_ws 판으로 사라진 코드 파일 · 설정 · 로봇 위치 · 운영 기록 · 빌드를 되살린다(있는 것은 덮어쓰지 않는다)"
+# 현장 PC 에서 뺀 아이콘(2026-12-15) — 예전에 깔린 것을 이름을 하나씩 적어 지운다(와일드카드 · 빈 변수 없음).
+# 실행 스크립트(run_agv_sim.sh 등)는 노트북 · 개발용으로 저장소에 남아 있다.
+for old in dusan-agv-sim.desktop dusan-erut-sim.desktop dusan-tpac-encoder-sim.desktop \
+           dusan-mqtt-explorer.desktop dusan-vehicle-monitor.desktop; do
+    rm -f "$APPS/$old"
+    if [ -n "$DESKTOP" ] && [ -d "$DESKTOP" ]; then
+        rm -f "$DESKTOP/$old"
+    fi
+done
 update-desktop-database "$APPS" >/dev/null 2>&1 || true
 if [ -n "$DESKTOP" ]; then
     echo "   → 바탕화면: $DESKTOP"
