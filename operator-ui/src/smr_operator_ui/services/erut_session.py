@@ -19,6 +19,8 @@
     resume    → res 202 (완료는 처음 요청의 req_id 로)
     mark      → res 202 → [evt/mark_ready → req/mark_next] × 점 → evt/complete
     home      → res 202 → evt/complete (action=home)        ※ 3S 확장 (명령은 표준에 없다)
+    initialize → res 202 → 처음 자리로 거두기(로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림)
+                → evt/complete (action=initialize)          (if-0.17 — 이미 거둬 있으면 200)
     그 밖     → res 501 + error E6501 NOT_IMPLEMENTED
 
 상시 발행: evt/status(5초 + 바뀌면 바로) · evt/contact(2초 + 바뀌면 바로) ·
@@ -55,7 +57,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.16"
+INTERFACE_VERSION = "0.17"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -67,6 +69,7 @@ CAPABILITIES = (
     "core_control", "core_events", "calibration", "prepare",
     "probe_contact", "mark_positioning", "position_feedback", "home",
     "motion_direction",
+    "initialize",          # if-0.17 — 처음 자리로 거두기(작업 끝 정리)
 )
 
 #: 받는 모재 모양(evt/info shapes · geometry.shape, if-0.13). 없는 모양은 501 E6501 이다.
@@ -85,6 +88,10 @@ SURFACES = ("outer",)
 #: 속도 비율 100 % 일 때 로봇 **툴 플랜지**가 스캔 호를 도는 속도 [mm/s]. 로봇 태스크의 스캔 속도
 #: 변수(v_scan_set)가 100 mm/s 이고 태스크가 그 위로는 자른다(dus6_init). 307(비율 %)은 이 값에 곱한다.
 SCAN_SPEED_MAX = 100
+#: 로봇 태스크 v7 스캔 줄의 상한(2026-12-15) — 탐촉자(프로브) 중심 150 mm/s, 툴 플랜지 240 mm/s(안전 설정 TCP
+#: 250 mm/s 아래). 363(탐촉자 중심 속도, 0.1 mm/s)을 받는 태스크가 이 값에서 자른다.
+PROBE_SPEED_LIMIT = 150.0
+FLANGE_SPEED_LIMIT = 240.0
 #: 툴 플랜지 → 홀더 중심 거리의 기본값 [mm] — 펜던트 eoat5_offset · eoat8_offset 의 z(245). 로봇이
 #: 349 로 알려 주면 그 값을 쓴다(app `_holder_reach_mm`).
 DEFAULT_HOLDER_REACH_MM = 245.0
@@ -144,7 +151,7 @@ _ACTIVITY_MAP = {
 }
 _SEQ_IDLE = (SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
 #: 일하는 중 · 일시정지해 둔 때 — reset 은 200 으로 아무것도 하지 않는다(if-0.10 탭0 173행).
-_WORKING_ACTIVITIES = frozenset({"calibrating", "preparing", "running", "marking", "paused"})
+_WORKING_ACTIVITIES = frozenset({"calibrating", "preparing", "running", "marking", "paused", "initializing"})
 #: prepare · start 의 모재 지름이 원점을 잡을 때 받은 지름과 이만큼 넘게 다르면 지금
 #: 시스템 모드(PLC 자동 · 수동)와 상관없이 받는 요청 — 상태 묻기뿐이다(2026-12-03).
 MODE_FREE_ACTIONS = ("query",)
@@ -249,7 +256,7 @@ class ErutSession(QObject):
     pause_requested = pyqtSignal()
     resume_requested = pyqtSignal()
     abort_requested = pyqtSignal()
-    #: 초기화(reset)를 받아들였다(일하는 중이라 그대로 둔 때는 안 낸다, 2026-11-12).
+    #: 장애 해제(reset)를 받아들였다(일하는 중이라 그대로 둔 때는 안 낸다, 2026-11-12).
     reset_requested = pyqtSignal()
     #: 받은 구역의 모재 geometry {shape, diameter, height[, width]} [mm] (prepare · start, 실려
     #: 왔을 때만 — 2026-11-12, if-0.13 묶음).
@@ -258,6 +265,10 @@ class ErutSession(QObject):
     #: 가 실려 왔으면 — 칸이 없으면 0, if-0.16 Q-61). RCS 는 「스캔 시작 높이」(받침대 높이)로 넣는다.
     mount_height_reported = pyqtSignal(float)
     speed_requested = pyqtSignal(int)
+    #: 전체 속도 비율 % (scan.speed_pct — 메인 화면 속도 막대, 스캔 밖 이동, 2026-12-15).
+    global_speed_requested = pyqtSignal(int)
+    #: 탐촉자 중심 스캔 속도 [mm/s] (scan.speed_mm_s — 로봇 363 에 0.1 mm/s 로, 2026-12-15).
+    probe_speed_requested = pyqtSignal(float)
     # ERUT 가 실어 보낸 홀더 장착 채널 수(holder.channel_count, if-0.11). 이동에는
     # 쓰지 않는다 — app.py 가 RCS 의 장착 EOAT 와 견줘 다르면 작업자에게 알린다.
     holder_reported = pyqtSignal(int)
@@ -279,6 +290,13 @@ class ErutSession(QObject):
     mark_resume_requested = pyqtSignal()
     # 로봇을 홈으로 보내 달라는 요청. 로봇이 쉬고 있을 때만 나간다.
     home_requested = pyqtSignal()
+    # 처음 자리로 거두기(ERUT initialize, if-0.17) — 시작 · 일시정지 · 재개. abort 는 abort_requested 로 함께 멈춘다.
+    initialize_requested = pyqtSignal()
+    initialize_pause_requested = pyqtSignal()
+    initialize_resume_requested = pyqtSignal()
+    # 구역 마감(스캔은 끝났고 로봇이 홈으로 접는 중 · 마지막 높이면 리프트 0) 중 일시정지 · 재개(Q-62, 2026-12-16).
+    finish_pause_requested = pyqtSignal()
+    finish_resume_requested = pyqtSignal()
     # 모재 기준 좌표계를 잡아 달라는 요청 — geometry {shape, diameter, height[, width]} [mm].
     # 원통은 차량이 한 바퀴 돌고, 곡판은 QR 에 정렬만 한다(2026-11-18).
     calibration_requested = pyqtSignal(dict)
@@ -321,6 +339,7 @@ class ErutSession(QObject):
         self._mark_req_id = ""
         self._mark_ids: list[str] = []
         self._home_req_id = ""
+        self._init_req_id = ""
         # 로봇이 원점에 도착해 시작 신호를 기다리는 중인가 (activity = ready).
         self._at_origin = False
         # 시퀀서가 아닌 일(캘리브레이션)을 일시정지해 둔 것.
@@ -347,6 +366,8 @@ class ErutSession(QObject):
         self.position_state: Callable[[], dict] = dict
         # 로봇이 동작 중인가 (RCS 작업·로봇 태스크 실행)
         self.robot_busy: Callable[[], bool] = lambda: False
+        #: 이미 처음 자리(팔 받침대 위 · 리프트 0 · 아웃트리거 올림)인가 — initialize 가 200 으로 끝난다(if-0.17).
+        self.at_initial_position: Callable[[], bool] = lambda: False
         # 로봇이 한 번에 훑을 수 있는 최대 구간 가로(호 길이)·세로 [mm]. 0 이면
         # 모름(한계를 따지지 않는다).
         self.max_area_width: Callable[[], float] = lambda: 0.0
@@ -354,7 +375,8 @@ class ErutSession(QObject):
         # 그 한계를 정한 모재 지름 [mm] (evt/info area_limit.diameter). 0 이면 모름.
         self.area_diameter: Callable[[], float] = lambda: 0.0
         # 100 % 일 때 홀더 중심이 검사면을 지나는 속도 [mm/s] (if-0.15 — 모재 지름 · 홀더에 따라 다르다).
-        self.scan_speed_max: Callable[[], float] = lambda: float(SCAN_SPEED_MAX)
+        #: (지름 mm | None, exact) → 100 % 홀더 중심 스캔 속도 [mm/s]. 지름을 주면 그 지름으로(요청에 실린 값).
+        self.scan_speed_max: Callable[..., float] = lambda *_a, **_k: float(SCAN_SPEED_MAX)
         # 좌·우 끝 이동높이(if-0.12)를 지금 로봇 태스크가 못 쓰면 그 까닭, 쓰면 "".
         self.side_pitch_blocker: Callable[[], str] = lambda: ""
         # 그 구간(277)에서 움직일 남은 거리 [mm] — 재개할 때 evt/motion 에 다시 싣는다.
@@ -467,7 +489,7 @@ class ErutSession(QObject):
             "timings": {
                 "progress_interval_ms": PROGRESS_PERIOD_MS,
                 "stop_latency_ms": STOP_LATENCY_MS,
-                "scan_speed_max_mm_s": self._speed_max(),
+                "scan_speed_max_mm_s": self._speed_top(),
             },
         }
         home_ms = int(self.home_within_ms() or 0)
@@ -486,15 +508,32 @@ class ErutSession(QObject):
             content["area_limit"] = limit
         return content
 
-    def _speed_max(self) -> float:
-        """100 % 스캔 속도 [mm/s] — 홀더 중심 기준(if-0.15). 정수면 정수로 싣는다."""
+    def _speed_max(self, diameter_mm: float | None = None, exact: bool = False) -> float:
+        """100 % 스캔 속도 [mm/s] — 홀더 중심 기준(if-0.15). 정수면 정수로 싣는다.
+
+        diameter_mm 를 주면 그 지름으로(요청에 실린 모재), exact 면 알리는 값처럼 내리지 않은 계산값이다.
+        """
         try:
-            value = float(self.scan_speed_max() or 0.0)
+            try:
+                value = float(self.scan_speed_max(diameter_mm, exact) if (diameter_mm or exact)
+                              else self.scan_speed_max() or 0.0)
+            except TypeError:
+                value = float(self.scan_speed_max() or 0.0)      # 지름을 받지 않는 훅(시험 · 옛 연결)
         except (TypeError, ValueError):
             value = 0.0
         if value <= 0:
             value = float(SCAN_SPEED_MAX)
         return int(value) if value == int(value) else value
+
+    def _speed_top(self, diameter_mm: float | None = None) -> float:
+        """낼 수 있는 탐촉자 중심 최고 스캔 속도 [mm/s] — evt/info scan_speed_max_mm_s · speed_mm_s 상한(2026-12-15).
+
+        로봇 태스크가 탐촉자 150 mm/s, 플랜지 240 mm/s 에서 자른다. 플랜지 240 mm/s 일 때 탐촉자는
+        240 × R ÷ (R + 홀더 거리) — 플랜지 100 % 의 탐촉자 속도(`_speed_max(exact)`)의 2.4 배다. 0.1 mm/s 아래는 버린다.
+        """
+        flange100 = float(self._speed_max(diameter_mm, exact=True))
+        top = min(PROBE_SPEED_LIMIT, math.floor(flange100 * FLANGE_SPEED_LIMIT / SCAN_SPEED_MAX * 10.0) / 10.0)
+        return int(top) if top == int(top) else top
 
     def _area_limit(self) -> dict:
         """한 구간으로 검사할 수 있는 최대 가로·세로 (if-0.7 탭2 13행, 선택).
@@ -657,6 +696,10 @@ class ErutSession(QObject):
             # 「일시정지」를 보고 장비에 다가간다.
             if self._paused_work == "calibrate":
                 return "calibrating"
+            if self._paused_work == "initialize":
+                return "initializing"
+            if self._paused_work == "finish":
+                return "running"
             return _ACTIVITY_MAP.get(self.sequencer.resume_state, "running")
         if self._calibrate_req_id or self._local_calibration:
             return "calibrating"
@@ -671,6 +714,9 @@ class ErutSession(QObject):
             # mark 를 받고 complete 를 낼 때까지 — 점으로 가는 중·점에서 기다리는
             # 중 모두(if-0.8). running 은 구역 검사라 ERUT 가 물을 켤 수 있다.
             return "marking"
+        if self._init_req_id:
+            # if-0.17 — running 이 아니다(받는 쪽이 물을 켤 수 있다).
+            return "initializing"
         if self._home_req_id:
             return "running"
         return _ACTIVITY_MAP.get(self.sequencer.state, "idle")
@@ -698,6 +744,8 @@ class ErutSession(QObject):
         태스크가 중지돼(pause 거절·펜던트 stop 등) 그 자리로 정확히 못 돌아가면
         False — ERUT 는 abort → query → home → start 로 구간을 처음부터 다시 한다.
         """
+        if self._paused_work in ("initialize", "finish"):
+            return self.pause_settled()          # 거두는 일 · 구역 마감 — 서기만 하면 그대로 잇는다
         if not (self._paused_work == "calibrate"
                 or self.sequencer.state is SequencerState.PAUSED):
             return False
@@ -793,7 +841,7 @@ class ErutSession(QObject):
         return req_id in {r for r in (
             getattr(self, "_calibrate_req_id", ""), getattr(self, "_prepare_req_id", ""),
             getattr(self, "_start_req_id", ""), getattr(self, "_mark_req_id", ""),
-            getattr(self, "_home_req_id", "")) if r}
+            getattr(self, "_home_req_id", ""), getattr(self, "_init_req_id", "")) if r}
 
     def _reply(self, key: str, req_id: str, action: str, status: int,
                error: dict | None = None, **extra) -> None:
@@ -1194,7 +1242,7 @@ class ErutSession(QObject):
             self._refuse(req_id, action, E.BAD_REQUEST,
                          f"합의하지 않은 surface: {surface} (지원: {', '.join(SURFACES)})")
             return None
-        _percent, reason, fields = self._read_speed(content.get("scan") or {})
+        _percent, reason, fields = self._read_speed(content.get("scan") or {}, self._request_diameter(content))
         if reason:
             self._refuse(req_id, action, E.BAD_REQUEST, reason, **fields)
             return None
@@ -1471,6 +1519,17 @@ class ErutSession(QObject):
         elif self._home_req_id:
             self.robot_stop_requested.emit()
             self.finish_home(False, "INTERRUPTED")
+        elif self._init_req_id and not self._paused_work:
+            # if-0.17 — 그 자리에 서고 초기화는 걸린 채 남는다(resume 으로 잇는다).
+            self._paused_work = "initialize"
+            self.initialize_pause_requested.emit()
+            self.activity.emit("ERUT 일시정지 — 처음 자리로 거두던 것을 그 자리에 세웠습니다.")
+        elif (self._start_req_id and self.sequencer.state in _SEQ_IDLE and not self._paused_work):
+            # 구역 스캔은 끝났고 로봇이 홈으로 접는 중(마지막 높이면 리프트 0 까지) — 완료 전이라 running 이다.
+            # 예전에는 여기서 아무것도 세우지 않아 200 뒤 그대로 끝까지 가 완료를 냈다(12-15 현장 · Q-62).
+            self._paused_work = "finish"
+            self.finish_pause_requested.emit()
+            self.activity.emit("ERUT 일시정지 — 구역 마감(로봇 홈 · 리프트 0)을 그 자리에 세웠습니다.")
         elif self.sequencer.state not in _SEQ_IDLE:
             self.pause_requested.emit()
         self._send_motion("none")          # 선다 — 재개하면 그 방향을 다시 낸다
@@ -1478,6 +1537,16 @@ class ErutSession(QObject):
 
     def _do_resume(self, req_id: str, content: dict) -> None:
         """멈춘 자리에서 이어 간다. 완료는 처음 요청의 req_id 로 낸다."""
+        if self._paused_work in ("initialize", "finish"):
+            if not self.pause_settled():
+                self._refuse(req_id, "resume", E.BUSY, "아직 서는 중입니다")
+                return
+            work, self._paused_work = self._paused_work, ""
+            self._answer(req_id, "resume", 202)
+            (self.initialize_resume_requested if work == "initialize" else self.finish_resume_requested).emit()
+            what = "처음 자리로 거두기를" if work == "initialize" else "구역 마감(로봇 홈 · 리프트 0)을"
+            self.activity.emit(f"ERUT 재개 — {what} 잇습니다.")
+            return
         if self._paused_work == "mark":
             if not self.pause_settled():
                 self._refuse(req_id, "resume", E.BUSY, "아직 서는 중입니다")
@@ -1547,6 +1616,7 @@ class ErutSession(QObject):
         self._send_motion("none")          # 하던 구역이 끝났다(중단 · 장애)
         self._prepare_req_id = self._start_req_id = ""
         self._calibrate_req_id = self._mark_req_id = self._home_req_id = ""
+        self._init_req_id = ""
         self._ready_sent = False
         self._prepared = False
         self._at_origin = False
@@ -1594,6 +1664,64 @@ class ErutSession(QObject):
             self._record_last(req_id, "home", 500)
             self.activity.emit(f"ERUT 홈 이동 실패를 알렸습니다 — {reason}")
         self.refresh_status()
+
+    # ---- initialize — 작업 끝 정리 (3S 확장, ERUT 와 2026-12-15 합의) ------------
+    def _do_initialize(self, req_id: str, content: dict) -> None:
+        """처음 자리로 거둔다(if-0.17 req/initialize). 202 → 다 거두면 evt/complete(action=initialize, 200).
+
+        3S 의 처음 자리는 **그 자리에서 거둔 모습**이다 — 차량은 옮기지 않는다(원점 · calibrated 는 그대로).
+        순서: 로봇 홈 → 리프트 0 mm → 리프트 초기화(PLC DM105) → 로봇 파킹 → 아웃트리거 올림(앱 WrapUpSequence).
+        받는 때: idle · ready(준비는 버린다). 이미 거둬 있으면 200 으로 아무것도 안 한다(멱등). 일하는 중 · 멈춰 둔
+        작업 409 E6101, 장애 409 E6103. 시스템 모드는 자동이어야 한다(공통 검사 — 아니면 409 E6101).
+        가는 동안 pause → 그 자리에 서고(paused) resume 으로 잇는다. abort → 서고 idle, 완료를 내지 않는다.
+        못 거두면 evt/complete(500 + error) — 홈 · 파킹은 E2002 HOME_FAILED, 차량 · 리프트 · 아웃트리거는 E2001.
+        """
+        activity = self.activity_state()
+        if activity in ("error", "estop"):
+            self._refuse(req_id, "initialize", E.FAULT_ACTIVE,
+                         f"걸린 장애: {', '.join(self._errors) or activity} — reset 먼저")
+            return
+        if activity not in ("idle", "ready"):
+            self._refuse(req_id, "initialize", E.BUSY, f"지금 {activity} — 멈춘 작업이 있으면 abort 먼저")
+            return
+        if activity == "idle" and self.robot_busy():
+            self._refuse(req_id, "initialize", E.BUSY, "로봇이 다른 동작 중입니다")
+            return
+        if activity == "ready":
+            # 준비해 둔 구역은 버린다 — 거두면 그 자리(시작점)를 떠난다.
+            self._prepare_req_id = ""
+            self._ready_sent = False
+            self._prepared = False
+            self._at_origin = False
+        if self.at_initial_position():
+            self._answer(req_id, "initialize", 200)
+            self.activity.emit("ERUT 초기화(initialize) — 이미 거둬 있습니다(팔 받침대 위 · 리프트 0 · 아웃트리거 올림).")
+            return
+        self._answer(req_id, "initialize", 202)
+        self._init_req_id = req_id
+        self.activity.emit("ERUT 초기화(initialize) — 처음 자리로 거둡니다.")
+        self.initialize_requested.emit()
+
+    def finish_initialize(self, ok: bool, reason: str = "", code: str = "E2001") -> None:
+        """작업 끝 정리가 끝났다 — evt/complete(action=initialize). 기다리는 요청이 없으면 아무것도 안 한다."""
+        req_id, self._init_req_id = self._init_req_id, ""
+        if not req_id:
+            return
+        if ok:
+            self.client.publish_event("complete", req_id, "initialize")
+            self._record_last(req_id, "initialize", 200)
+            self.activity.emit("ERUT 에 작업 끝 정리 완료를 알렸습니다.")
+        else:
+            self.client.publish_event("complete", req_id, "initialize", 500,
+                                      make_error(code, detail=reason or None))
+            self._record_last(req_id, "initialize", 500)
+            self.activity.emit(f"ERUT 에 작업 끝 정리 실패를 알렸습니다 — {reason}")
+        self.refresh_status()
+
+    @property
+    def initializing(self) -> bool:
+        """ERUT initialize 로 처음 자리로 거두는 중인가(일시정지 포함)."""
+        return bool(self._init_req_id)
 
     # ---- reset --------------------------------------------------------------
     def _do_reset(self, req_id: str, content: dict) -> None:
@@ -1774,8 +1902,12 @@ class ErutSession(QObject):
         if self._home_req_id:
             self.client.publish_event(
                 "complete", self._home_req_id, "home", code, error)
-        had_job = bool(self._start_req_id or self._prepare_req_id
-                       or self._calibrate_req_id or self._mark_req_id or self._home_req_id)
+        if self._init_req_id:
+            self.client.publish_event(
+                "complete", self._init_req_id, "initialize", code, error)
+            self._record_last(self._init_req_id, "initialize", code)
+        had_job = bool(self._start_req_id or self._prepare_req_id or self._calibrate_req_id
+                       or self._mark_req_id or self._home_req_id or self._init_req_id)
         self._forget_work()
         if had_job:
             self.activity.emit(f"ERUT 작업을 이쪽에서 중단했다고 알렸습니다({code}).")
@@ -1987,19 +2119,31 @@ class ErutSession(QObject):
                                 f"{SCAN_ROW_LIMIT} 줄 넘게 걸립니다")
         return (left, right), ""
 
-    def _read_speed(self, scan: dict) -> tuple[int | None, str, dict]:
-        """요청의 스캔 속도 → (로봇 속도 비율 %, 거절 까닭, error 에 덧붙일 칸).
+    @staticmethod
+    def _request_diameter(content: dict | None) -> float | None:
+        """요청 geometry.diameter [mm] — 있고 0 보다 크면. 속도 환산은 이 지름으로 한다(2026-12-15)."""
+        geometry = (content or {}).get("geometry")
+        if not isinstance(geometry, dict):
+            return None
+        value = _number(geometry.get("diameter"))
+        return value if value is not None and value > 0 else None
 
-        if-0.11 부터 같은 속도를 두 칸으로 함께 싣는다(탭8 73~79행):
-          scan.speed_pct  [%]    0 < 값 ≤ 100 — 로봇은 비율로 움직이므로 **이 값을 쓴다**
-          scan.speed_mm_s [mm/s] 0 < 값 ≤ 최고 속도(`_speed_max`) — 비율이 없을 때만
-                                  최고 속도 = 100 % 로 바꿔 쓴다(if-0.15 — 홀더 중심 기준)
-        두 값을 곱하거나 함께 걸지 않는다. 실린 칸은 쓰지 않는 쪽이라도 검사한다 —
-        잘못 실린 값은 다른 칸이 멀쩡해도 400 E6001(탭10 50번). 새 칸이 둘 다 없을
-        때만 옛 칸 scan.speed(0.10 브릿지 · mm/s)를 본다(탭8 79행). 셋 다 없으면 400.
-        비율은 정수 % 로 걸리므로 반올림하고, 2 % 보다 느리면 낼 수 없어 거절한다.
+    def _read_speed(self, scan: dict, diameter_mm: float | None = None) -> tuple[int | None, str, dict]:
+        """요청의 스캔 속도 → (로봇 스캔 비율 % — 없으면 None, 거절 까닭, error 에 덧붙일 칸).
+
+        두 칸은 뜻이 다르다(2026-12-15 사용자 정리):
+          scan.speed_mm_s [mm/s] **스캔 동작 속도** — 탐촉자(홀더) 중심이 모재 표면을 지나는 속도. 0 < 값 ≤ 최고 속도.
+          scan.speed_pct  [%]    **전체 속도**(메인 화면 오른쪽 속도 막대 — 스캔 밖 이동) — `_read_global_speed`.
+                                  스캔 속도 환산에는 쓰지 않는다(스캔 최대가 100 mm/s 라 숫자가 같아 보일 뿐이다).
+        로봇은 307 비율을 툴 플랜지가 도는 호에 곱하므로(플랜지 100 mm/s = 100 %), 그 지름에서 탐촉자 속도가
+        받은 mm/s 가 되는 플랜지 비율로 바꿔 건다 — 플랜지 비율 = 탐촉자 mm/s × (R + 홀더 거리) ÷ R ÷ 100 mm/s × 100.
+        지름은 요청에 실린 값(diameter_mm)을 쓴다 — 같은 요청에서 지름이 바뀌어도 맞게. speed_mm_s 가 없으면 옛 칸
+        scan.speed(0.10 브릿지 · mm/s)를 보고, 그것도 없으면 스캔 속도는 그대로 둔다(None). 세 칸이 모두 없으면 400.
+        실린 칸은 잘못된 값이면 다른 칸이 멀쩡해도 400 E6001(탭10 50번). 비율은 정수 % 로 걸리므로 반올림하고,
+        2 % 보다 느리면 낼 수 없어 거절한다.
         """
-        top = self._speed_max()
+        top = self._speed_top(diameter_mm)
+        exact_top = self._speed_max(diameter_mm, exact=True)
 
         def bad_mm(key: str) -> tuple[float | None, str, dict]:
             value = _number(scan[key])
@@ -2007,49 +2151,62 @@ class ErutSession(QObject):
                 return None, (f"scan.{key} 는 0 보다 큰 수(mm/s)여야 합니다 "
                               f"(받은 값 {scan[key]!r})"), {}
             if value > top:
-                return None, (f"scan.{key} {value:g} mm/s 가 최고 {top:g} mm/s(홀더 중심 기준)를 "
+                return None, (f"scan.{key} {value:g} mm/s 가 이 모재에서 낼 수 있는 탐촉자 최고 {top:g} mm/s 를 "
                               f"넘습니다"), {"max_speed_mm_s": top}
             return value, "", {}
 
-        percent: float | None = None
-        if "speed_pct" in scan:
-            percent = _number(scan["speed_pct"])
-            if percent is None or not 0 < percent <= 100:
-                return None, (f"scan.speed_pct 는 0 보다 크고 100 이하인 수(%)여야 합니다 "
-                              f"(받은 값 {scan['speed_pct']!r})"), {"max_speed_pct": 100}
-        if "speed_mm_s" in scan:
-            mm_s, reason, fields = bad_mm("speed_mm_s")
-            if reason:
-                return None, reason, fields
-            if percent is None:
-                percent = mm_s / top * 100
-        if percent is None:
-            if "speed" not in scan:
-                return None, ("스캔 속도가 없습니다 — scan.speed_pct(%) · scan.speed_mm_s(mm/s) "
-                              "가운데 하나는 있어야 합니다"), {}
-            mm_s, reason, fields = bad_mm("speed")
-            if reason:
-                return None, reason, fields
-            percent = mm_s / top * 100
+        _global, reason, fields = self._read_global_speed(scan)
+        if reason:
+            return None, reason, fields
+        mm_s = None
+        for key in ("speed_mm_s", "speed"):
+            if key in scan:
+                mm_s, reason, fields = bad_mm(key)
+                if reason:
+                    return None, reason, fields
+                break
+        if mm_s is None:
+            if "speed_pct" in scan:
+                return None, "", {}                      # 전체 속도만 왔다 — 스캔 속도는 그대로
+            return None, ("스캔 속도가 없습니다 — scan.speed_mm_s(mm/s) · scan.speed_pct(%) "
+                          "가운데 하나는 있어야 합니다"), {}
+        # 탐촉자 중심 mm/s → 플랜지 비율(307 — 363 을 모르는 옛 태스크용, 100 % 에서 자른다). 새 태스크는 363 의
+        # 0.1 mm/s 값으로 그 줄의 실제 반지름에서 플랜지 속도를 셈한다.
+        percent = min(100.0, mm_s / exact_top * 100)
         whole = math.floor(percent + 0.5)
         if whole < SPEED_PCT_MIN:
-            return None, (f"스캔 속도 {percent:g} % 는 장비 최저 {SPEED_PCT_MIN} % "
-                          f"({top * SPEED_PCT_MIN / 100:g} mm/s) 보다 느립니다"), {"min_speed_pct": SPEED_PCT_MIN}
+            return None, (f"스캔 속도 {mm_s:g} mm/s 는 장비 최저 {top * SPEED_PCT_MIN / 100:g} mm/s 보다 "
+                          "느립니다"), {"min_speed_pct": SPEED_PCT_MIN}
         return whole, "", {}
 
-    def _apply_speed(self, content: dict) -> None:
-        """요청의 스캔 속도를 로봇 속도 비율(%)로 건다 — `_read_speed` 참고.
+    @staticmethod
+    def _read_global_speed(scan: dict) -> tuple[int | None, str, dict]:
+        """scan.speed_pct → 전체 속도 비율(메인 화면 속도 막대, 2~100 %). 없으면 None (2026-12-15)."""
+        if "speed_pct" not in scan:
+            return None, "", {}
+        percent = _number(scan["speed_pct"])
+        if percent is None or not 0 < percent <= 100:
+            return None, (f"scan.speed_pct 는 0 보다 크고 100 이하인 수(%)여야 합니다 "
+                          f"(받은 값 {scan['speed_pct']!r})"), {"max_speed_pct": 100}
+        return max(SPEED_PCT_MIN, min(100, math.floor(percent + 0.5))), "", {}
 
-        로봇의 스캔 속도는 플랜지 100 mm/s 고정이고(dus6_init), 307 비율로만 줄인다. 100 % 를 홀더 중심
-        최고 속도로 알리므로(`holder_scan_speed_max`) 비율이 곧 홀더 중심 속도의 비율이다.
-        값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다.
-        """
+    def _apply_speed(self, content: dict) -> None:
+        """요청의 속도를 건다 — speed_mm_s 는 스캔 줄(307, 탐촉자 중심 환산), speed_pct 는 전체 속도(속도 막대).
+        값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다."""
         scan = content.get("scan")
         if not isinstance(scan, dict):
             return
-        percent, _reason, _fields = self._read_speed(scan)
+        percent, _reason, _fields = self._read_speed(scan, self._request_diameter(content))
         if percent is not None:
+            for key in ("speed_mm_s", "speed"):
+                mm_s = _number(scan.get(key)) if key in scan else None
+                if mm_s:
+                    self.probe_speed_requested.emit(float(mm_s))   # 307 보다 먼저 — 363 을 같이 쓴다
+                    break
             self.speed_requested.emit(percent)
+        overall, _reason, _fields = self._read_global_speed(scan)
+        if overall is not None:
+            self.global_speed_requested.emit(overall)
 
     @staticmethod
     def _read_holder(content: dict) -> tuple[int | None, str]:

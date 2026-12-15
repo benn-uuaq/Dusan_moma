@@ -26,6 +26,7 @@ ACTIONS = (
     "calibrate", "prepare", "start", "pause", "resume",
     "abort", "reset", "mark", "query",
     "home", "mark_next",
+    "initialize",          # if-0.17 — 처음 자리로 거두기
 )
 
 #: 같은 `doosan/robot/req/` 아래에 오는 **옛 사내 MC 규격** 토픽. RCS 는 MC 를
@@ -38,7 +39,8 @@ MC_ACTIONS = frozenset({
 
 # 활동 상태 9값 (if-0.8 탭5 activity). evt/status 의 state 는 online/offline 만 쓴다.
 ACTIVITIES = ("idle", "calibrating", "preparing", "ready", "running",
-              "marking", "paused", "error", "estop")       # marking: if-0.8 (9값)
+              "marking", "paused", "error", "estop",       # marking: if-0.8 (9값)
+              "initializing")                              # if-0.17 (10값)
 
 REQ_PREFIX = "doosan/robot/req/"
 ERUT_STATUS = "erut/status"
@@ -169,6 +171,12 @@ class ErutClient(QObject):
     def erut_online(self) -> bool:
         """ERUT 브릿지가 살아 있는가(erut/status online 을 받고 20초 안)."""
         return bool(self._erut_online)
+
+    @property
+    def erut_bridge_state(self) -> bool | None:
+        """ERUT 브릿지 상태 — True 온라인 · False 오프라인(offline 을 받았거나 20초 넘게 조용) · None 아직 모름
+        (브로커에 붙은 뒤 erut/status 를 못 받음). 상단 ERUT 표시가 쓴다(2026-12-15)."""
+        return self._erut_online
 
     @property
     def halted(self) -> bool:
@@ -560,6 +568,9 @@ class ErutClient(QObject):
         if self._connected == connected:
             return
         self._connected = connected
+        if not connected:
+            # 브로커에서 끊기면 브릿지 상태도 모른다 — 다시 붙으면 retain 된 erut/status 로 다시 안다.
+            self._erut_online = None
         self.connected_changed.emit(connected)
         self.activity.emit(
             "ERUT 에 연결되었습니다." if connected else "ERUT 연결이 끊겼습니다."

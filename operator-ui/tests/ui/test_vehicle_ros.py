@@ -199,7 +199,8 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
         ticks(1)
         assert control(state="STOP", job_cancel=1).success and sim.job is None and sim.state == "STOP"
         res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response())
-        assert not res.success and res.message == "manual mode required"
+        # AGV 판 2026-12-15 — 자동 모드의 manual_command 는 초기화만 받는다.
+        assert not res.success and res.message == "AUTO only accepts cmd_init=1 through manual_command"
         # AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제는 리프트 0 mm 에서만.
         sim.set_parameters([Parameter("mode", value=1)])
         res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=2), ManualCommand.Response())
@@ -215,8 +216,44 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
         assert sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response()).success, \
             "수동 명령은 외부 정지(DM031 0)와 상관없다"
         res = sim.on_manual(ManualCommand.Request(cmd_init=1, cmd_outrg_set=2), ManualCommand.Response())
-        assert not res.success and res.message == "manual initialization requires a separate request and idle lift"
+        assert not res.success and res.message == "initialization requires a separate request and idle lift"
         assert sim.on_manual(ManualCommand.Request(cmd_init=1), ManualCommand.Response()).success
+    finally:
+        sim.destroy_node()
+        rclpy.shutdown(context=context)
+
+
+def test_simulator_takes_lift_initialization_in_auto_mode(qtbot) -> None:
+    """AGV 판 2026-12-15 — 자동 모드의 manual_command 는 cmd_init 하나만, STOP · HOLD 에서 서 있을 때. 받으면
+    INITIALIZE(DM002 = 16) 로 들어갔다 STOP 으로 나오고, 걸린 HOLD 작업은 버린다. 아웃트리거는 그대로."""
+    from vehicle_interfaces.srv import ManualCommand, RobotControl, SetJob
+    context = rclpy.context.Context()
+    rclpy.init(context=context)
+    sim = vehicle_sim_node.VehicleSim(context=context, parameter_overrides=[
+        Parameter("namespace", value=f"vi{int(time.time() * 1000) % 100000}"),
+        Parameter("outrigger_s", value=0.1), Parameter("init_s", value=0.3)])
+
+    def ticks(n=10):
+        for _ in range(n):
+            sim.tick()
+
+    try:
+        assert sim.on_set_job(SetJob.Request(job_id="H1", set_dist=0.0, set_speed=0.5, radius=1.25),
+                              SetJob.Response()).success
+        assert sim.on_control(RobotControl.Request(state="RUNNING"), RobotControl.Response()).success
+        ticks(3)
+        assert sim.state == "HOLD" and sim.hold == "SET"
+        res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response())
+        assert not res.success and res.message == "AUTO only accepts cmd_init=1 through manual_command"
+        assert sim.on_manual(ManualCommand.Request(cmd_init=1), ManualCommand.Response()).success
+        assert sim.state == "INITIALIZE" and sim.job is None, "들어가면서 HOLD 작업을 버린다"
+        res = sim.on_manual(ManualCommand.Request(cmd_init=1), ManualCommand.Response())
+        assert not res.success and res.message == "AUTO initialization requires stationary STOP or HOLD and idle lift"
+        ticks(5)
+        assert sim.state == "STOP" and sim.hold == "SET", "끝나면 STOP — 아웃트리거는 내려간 그대로"
+        assert sim.on_control(RobotControl.Request(state="FINISH"), RobotControl.Response()).success
+        ticks(3)
+        assert sim.state == "FINISH" and sim.hold == "RELEASE", "그 뒤 작업 끝(FINISH)으로 아웃트리거를 올린다"
     finally:
         sim.destroy_node()
         rclpy.shutdown(context=context)
@@ -289,5 +326,50 @@ def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monke
         assert sim.state == "HOLD" and sim.hold == "SET"
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
         assert window._vehicle_secured()
+    finally:
+        _stop(window, sim, executor)
+
+
+# ---- 작업 끝 정리(ERUT initialize, 2026-12-16) --------------------------------------------------------------
+@pytest.mark.real_plc_mode
+def test_erut_initialize_wraps_up_through_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
+    """작업이 끝난 모습(차량 HOLD · 리프트 1200 mm · 로봇 홈)에서 ERUT initialize — 리프트 0 → 리프트 초기화
+    (자동 모드 cmd_init → INITIALIZE → STOP) → 파킹 → 아웃트리거 올림(FINISH) → evt/complete 200."""
+    from PyQt6.QtCore import QTimer
+    window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vw", init_s=0.5)
+    try:
+        with qtbot.waitSignal(window.amr.arrived, timeout=8000):
+            window.amr.move_to(300.0, " mm")
+        with qtbot.waitSignal(window.lift.arrived, timeout=15000):
+            window.lift.move_to(1200.0, " mm")
+        assert sim.state == "HOLD" and sim.lift_h == pytest.approx(1.2, abs=0.005)
+        commands: list = []
+
+        def call(name, *args, **kwargs):
+            commands.append(name)
+            if name == "rest":          # 로봇 대역 — 받침대 태스크가 끝나 받침대 위(360 = 2)
+                QTimer.singleShot(150, lambda: (window._on_robot_at_home(False), window._on_arm_park(2)))
+            return True
+        window.ros_status.call_command = call
+        window.ros_status.send_value = lambda name, value: True
+        window._on_robot_task_state(3)
+        window._on_robot_at_home(True)
+        events: list = []
+        window.erut_session.client.publish_event = (
+            lambda name, req_id, action, status_code=200, error=None, **extra:
+            events.append((name, req_id, action, status_code, error)) or True)
+        window.erut_session.client.publish_res = lambda *args, **kwargs: True
+        states: list = []
+        window.vehicle.status_changed.connect(lambda status: states.append(status.get("state")))
+
+        window.erut_session.handle_request("initialize", {"req_id": "i1"})
+        assert window.erut_session.initializing
+        qtbot.waitUntil(lambda: not window.erut_session.initializing, timeout=30000)
+
+        assert events[-1] == ("complete", "i1", "initialize", 200, None), events
+        assert "INITIALIZE" in states, "차량이 초기화(INITIALIZE)를 거쳤다"
+        assert commands == ["rest"], "이미 홈이라 홈은 보내지 않고 파킹만"
+        assert sim.lift_h == pytest.approx(0.0, abs=0.005)
+        assert sim.state == "FINISH" and sim.hold == "RELEASE", "아웃트리거를 올렸다"
     finally:
         _stop(window, sim, executor)

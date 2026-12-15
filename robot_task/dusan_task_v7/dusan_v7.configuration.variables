@@ -31,8 +31,8 @@
   <Variable name="seek_step" value="2" remarks="자세 보정 중 한 걸음 전진/후퇴 거리 [mm]" favorite="false"/>
   <Variable name="seek_tries" value="80" remarks="전진·회전 되풀이 최대 횟수. 넘으면 포기하고 진행" favorite="false"/>
   <Variable name="seek_limit" value="400" remarks="접근 시작 자세에서 센서가 잡힐 때까지 전진하는 최대 거리 [mm]. 벽이 이 안에 없으면 299 = 1 로 멈춘다" favorite="false"/>
-  <Variable name="probe_dist" value="100" remarks="좌 · 우 · 원점에서 접촉하기 전에 툴 -Z 로 물러나 있는 거리 [mm](거기서 툴 +Z 로 전진해 접촉). 논센서판은 센서 없이 이만큼 전진하고 멈춘다 — 그리퍼 부착 위치(gripper_target_pose)에서도 이만큼 물러난 자리에서 전진해 부착 위치에 선다" favorite="false"/>
-  <Variable name="back_off" value="100" remarks="측정 후 후퇴 거리 [mm]" favorite="false"/>
+  <Variable name="probe_dist" value="50" remarks="좌 · 우 · 원점에서 접촉하기 전에 툴 -Z 로 물러나 있는 거리 [mm](거기서 툴 +Z 로 전진해 접촉). 논센서판은 센서 없이 이만큼 전진하고 멈춘다 — 그리퍼 부착 위치(gripper_target_pose)에서도 이만큼 물러난 자리에서 전진해 부착 위치에 선다" favorite="false"/>
+  <Variable name="back_off" value="50" remarks="측정 후 후퇴 거리 [mm]" favorite="false"/>
   <Variable name="r_l" value="0.35" remarks="movel(스캔 제외) 블렌더 반경 [m]. probe_c에서 probe_l, probe_r로 이동할때에만 적용한다." favorite="false"/>
   <Variable name="v_l" value="0.1" remarks="[계산값] 벽 접근 movel 속도의 기준 [m/s] — 3점 · 접촉 탐색은 이 값의 1/3 · 1/10 으로 간다. dus7_init 이 v_l_set 에서 매번 다시 정한다(상한 100 mm/s). v6 부터 스캔 외 이동은 v_move, 레지스터 306 은 v_move 로 간다" favorite="false"/>
   <Variable name="a_l" value="0.4" remarks="movel(스캔 제외) 가속도 [m/s^2]. 운영 기준 400mm/s^2 — dus7_init 이 0.4 로 상한을 자른다" favorite="false"/>

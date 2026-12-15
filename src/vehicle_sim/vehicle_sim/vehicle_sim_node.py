@@ -40,7 +40,10 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               명령까지) · PAUSE 면 PAUSE · STOP · 오류면 STOP. lift_stop_error [m] 를 주면 그만큼 모자라게 서고 FINISH 를 낸다.
   7. 수동     manual_command: 수동 모드 · STOP/HOLD 에서만(외부 정지 DM031 0 이어도 받는다 — AGV 판 2026-12-14).
               조그는 주행 수동(1) · 아웃트리거 해제에서만. 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제(1)는
-              리프트가 0 mm 에 서 있을 때만. cmd_init 은 따로 보낼 때만 받는다(PLC 초기화는 흉내 내지 않는다).
+              리프트가 0 mm 에 서 있을 때만. cmd_init 은 따로 보낼 때만 받는다. **자동 모드(2)는 cmd_init 하나만**
+              받는다(AGV 판 2026-12-15): STOP · HOLD 에서 바퀴 · 리프트가 서 있고 걸린 주행이 없을 때. 받으면 PLC
+              초기화를 흉내 낸다 — state INITIALIZE(DM002 = 16) 로 init_s 초 있다가 STOP. 들어갈 때 걸린 작업(HOLD 의
+              거리 0 작업 포함)을 버린다. 리프트 높이 · 아웃트리거는 그대로 둔다.
               조그는 deadman_s 동안 다시 오지 않으면 선다.
   8. 오류     fault_code(PLC 오류) · PLC 끊김(701)은 걸어 둔다(latched) — 원인이 없어진 뒤 reset = 1 로 푼다.
               원인이 남아 있으면 reset 은 "reset cause still active" 로 거절. PLC 는 끊기면 plc_retry_s 마다
@@ -108,6 +111,7 @@ class VehicleSim(Node):
         self.outrigger_s = float(p("outrigger_s", 1.5).value)       # 고정/해제 걸리는 시간
         self.deadman_s = float(p("deadman_s", 0.4).value)           # AGV 노드 manual_timeout
         self.align_s = float(p("align_s", 3.0).value)               # 곡판 QR 정렬 걸리는 시간
+        self.init_s = float(p("init_s", 2.0).value)                 # PLC 초기화(INITIALIZE) 걸리는 시간
         p("mode", AUTO)                                             # PLC 운전 모드(DM001)
         p("lap_supported", True)                                    # false = AGV 노드처럼 measure_lap 거절
         p("fault_code", 0)                                          # 시험용 PLC 오류 주입
@@ -156,6 +160,7 @@ class VehicleSim(Node):
         self.lap_origin_ok = False
         self.lap_error = ""
         self.align_left = 0.0       # ALIGN(곡판 QR 정렬) 남은 시간 [s]
+        self.init_left = 0.0        # PLC 초기화(INITIALIZE) 남은 시간 [s]
         # PLC 연결(모의기 안쪽 값 — 밖으로는 701 로만 낸다).
         self.plc_state = "CONNECTED"
         self.plc_error = ""
@@ -458,7 +463,15 @@ class VehicleSim(Node):
         res.success, res.message = False, self._blocked(manual=True)
         if res.message:
             return res
-        if (self.mode not in (COBOT_MANUAL, DRIVE_MANUAL)
+        if self.mode == AUTO:
+            # AGV 판 2026-12-15 — 자동 모드의 manual_command 는 초기화 하나만, 차량 · 리프트가 서 있을 때만.
+            if req.cmd_init != 1:
+                res.message = "AUTO only accepts cmd_init=1 through manual_command"
+                return res
+            if self.state not in ("STOP", "HOLD") or self.moving or self.lift_moving:
+                res.message = "AUTO initialization requires stationary STOP or HOLD and idle lift"
+                return res
+        elif (self.mode not in (COBOT_MANUAL, DRIVE_MANUAL)
                 or (not req.cmd_mv_lift and self.state not in ("STOP", "HOLD"))):
             res.message = "manual mode required"
             return res
@@ -477,7 +490,10 @@ class VehicleSim(Node):
             res.message = "drive requires DRIVE Manual mode and released outriggers"
             return res
         if req.cmd_init and (travel or req.cmd_outrg_set or req.cmd_mv_lift or self.lift_moving):
-            res.message = "manual initialization requires a separate request and idle lift"
+            res.message = "initialization requires a separate request and idle lift"
+            return res
+        if req.cmd_init and self.init_left > 0:
+            res.message = "initialization write pending"
             return res
         if req.cmd_outrg_set == 1 and (self.lift_moving or self.lift_h > 0.0):
             # 리프트가 0 mm 에 서 있어야 푼다(AGV lift_parked — 허용 오차 없음).
@@ -506,8 +522,20 @@ class VehicleSim(Node):
             self._start_outrigger("SET")
         elif req.cmd_outrg_set == 1:
             self._start_outrigger("RELEASE")
+        if req.cmd_init:
+            self._begin_initialize()
         res.success, res.message = True, "accepted"
         return res
+
+    def _begin_initialize(self) -> None:
+        """PLC 초기화(DM105 → DM002 = 16) 흉내 — AGV 노드처럼 걸린 작업을 버리고 init_s 동안 INITIALIZE."""
+        self.job, self.job_done = None, False
+        self.set_dist = self.mv_dist = 0.0
+        self.align_left = 0.0
+        self.jog = (0.0, 0.0)
+        self.lift_state = "STOP"
+        self.state = "INITIALIZE"
+        self.init_left = max(self.init_s, self.dt)
 
     def on_press_start(self, _req, res):
         """시험용 — 차량 「스타트」: 자동 운전 대기(DM031 = 1). start_request 는 상태 주기로 true 가 된다."""
@@ -580,6 +608,7 @@ class VehicleSim(Node):
         if self.error_code == code:
             return
         self._stop(pause=False, discard=False)
+        self.init_left = 0.0
         self.state, self.error_code, self.error_msg = "ERROR", code, text
 
     # ------------------------------------------------------------ 동작
@@ -660,7 +689,12 @@ class VehicleSim(Node):
                     self.state = self.after_outrigger
                 self.after_outrigger = None
 
-        if self.state == "RUNNING" and self.align_left > 0:
+        if self.state == "INITIALIZE":
+            self.init_left -= dt
+            if self.init_left <= 1e-9:
+                self.init_left = 0.0
+                self.state = "STOP"
+        elif self.state == "RUNNING" and self.align_left > 0:
             # 곡판 QR 정렬 — 제자리에서 맞추기만 한다(주행 거리 0).
             self.speed = 0.0
             self.align_left -= dt

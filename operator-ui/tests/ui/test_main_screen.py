@@ -292,7 +292,8 @@ def test_erut_scan_speed_only_sets_the_scan_ratio(qtbot, monkeypatch) -> None:
 
     window.erut_session.speed_requested.emit(40)
 
-    assert sent == [("scan_speed_ratio", 40)]
+    # 363 = 탐촉자 중심 속도 — 비율로만 온 속도라 0(로봇은 307 을 쓴다, 2026-12-15)
+    assert sent == [("scan_speed_ratio", 40), ("scan_probe_speed", 0)]
     window.close()
 
 
@@ -369,7 +370,7 @@ def test_speed_bar_sends_ratio_to_robot(qtbot, monkeypatch) -> None:
     bar.slider.sliderReleased.emit()
 
     # 전체 비율(29999)과, ERUT 작업이 없으니 스캔 줄(307)도 같은 값으로 따로 간다(2026-11-11).
-    assert sent == [("speed_ratio", 45), ("scan_speed_ratio", 45)]
+    assert sent == [("speed_ratio", 45), ("scan_speed_ratio", 45), ("scan_probe_speed", 0)]
     window.close()
 
 

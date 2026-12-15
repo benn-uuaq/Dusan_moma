@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from importlib.resources import files
+from types import SimpleNamespace
 from typing import Any
 
 from PyQt6.QtCore import QObject, QTimer, Qt
@@ -70,6 +71,7 @@ from smr_operator_ui.services.vehicle_client import (
     PARMS_RESULT, PARMS_SERVICE, PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
 )
 from smr_operator_ui.services.vehicle_parms import VehicleParmsSender
+from smr_operator_ui.services.wrapup_sequence import WrapUpSequence
 from smr_operator_ui.services.vehicle_parms import describe as describe_parms
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
@@ -83,6 +85,7 @@ from smr_operator_ui.services.erut_session import (
     MSG_ARC_LIMIT_CLAMPED,
     MSG_HOLDER_MISMATCH,
     DEFAULT_HOLDER_REACH_MM,
+    SCAN_SPEED_MAX,
     holder_scan_speed_max,
 )
 from smr_operator_ui.services.ros_status_client import TASK_STATE_NAMES
@@ -969,6 +972,8 @@ class OperatorWindow(QMainWindow):
         # 상단 ERUT 표시 — ERUT MQTT 에 붙었는가(접속 ID 충돌이면 그 사유).
         self.erut.connected_changed.connect(self._show_erut_link)
         self.erut.link_halted.connect(self._show_erut_link)
+        # 브로커에 붙어 있어도 ERUT 브릿지가 꺼지면 「연결됨」이 아니다(2026-12-15).
+        self.erut.erut_online_changed.connect(self._show_erut_link)
         self.erut.link_halted.connect(self.cobot_manual_screen.add_alarm)
         self._show_erut_link()
 
@@ -1012,6 +1017,14 @@ class OperatorWindow(QMainWindow):
         self.erut_session.can_fold = self._can_fold
         self.erut_session.at_home = self._erut_at_home
         self.erut_session.home_requested.connect(self._send_home_for_erut)
+        # 처음 자리로 거두기(ERUT initialize, if-0.17) — 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림.
+        self.erut_session.initialize_requested.connect(self._start_wrapup_for_erut)
+        self.erut_session.initialize_pause_requested.connect(self._pause_wrapup)
+        self.erut_session.initialize_resume_requested.connect(self._resume_wrapup)
+        self.erut_session.at_initial_position = self._at_initial_position
+        # 구역 마감(로봇 홈 · 리프트 0) 중 일시정지 · 재개(Q-62, 2026-12-16).
+        self.erut_session.finish_pause_requested.connect(self._pause_zone_finish)
+        self.erut_session.finish_resume_requested.connect(self._resume_zone_finish)
         self.erut_session.job_dropped.connect(self._drop_erut_job)
         self.ros_status.scan_arc_changed.connect(self._on_scan_arc)
         self.ros_status.scan_state_changed.connect(self._track_erut_contact)
@@ -1061,13 +1074,17 @@ class OperatorWindow(QMainWindow):
         self.erut_session.resume_requested.connect(self.sequencer.resume)
         self.erut_session.abort_requested.connect(self._abort_job)
         self.erut_session.reset_requested.connect(
-            lambda: self._zero_scan_outputs("ERUT 초기화"))
+            lambda: self._zero_scan_outputs("ERUT 장애 해제"))
         self.erut_session.reset_requested.connect(self._reset_vehicle_error)
         self.erut_session.reset_requested.connect(self._reset_robot_errors)
         self.erut_session.target_reported.connect(self._keep_erut_target)
         self.erut_session.mount_height_reported.connect(self._apply_erut_mount_height)
         # ERUT 스캔 속도는 ㄹ자 스캔에만 건다(307) — 스캔 밖 이동은 느려지지 않는다.
         self.erut_session.speed_requested.connect(self._apply_scan_speed_ratio)
+        # scan.speed_pct = 메인 화면 오른쪽 전체 속도(스캔 밖 이동) — 스캔 줄 속도가 아니다(2026-12-15).
+        self.erut_session.global_speed_requested.connect(self._apply_erut_global_speed)
+        # scan.speed_mm_s = 탐촉자 중심 스캔 속도 — 로봇 363 에 0.1 mm/s 로(2026-12-15).
+        self.erut_session.probe_speed_requested.connect(self._set_erut_probe_speed)
 
         # 로봇 진행 → ERUT
         self.sequencer.cell_changed.connect(self.erut_session.on_cell_changed)
@@ -1086,9 +1103,12 @@ class OperatorWindow(QMainWindow):
     def _show_erut_link(self, *_args) -> None:
         """상단 ERUT 표시를 지금 접속 상태로 맞춘다(2026-10-14 — 두 가지만).
 
-          연결됨      ERUT MQTT 에 붙었다
-          연결 안 됨  붙지 않았다(접속 정보 비어 있음 · 주소 · 계정 · 네트워크)
-          ID 중복     같은 장치 ID 의 다른 RCS 와 번갈아 끊겨 다시 붙기를 멈췄다
+          연결됨           ERUT MQTT 에 붙었고 ERUT 브릿지가 온라인(erut/status online)
+          브릿지 끊김      브로커에는 붙었는데 브릿지가 offline 이거나 20초 넘게 조용하다(2026-12-15 — 예전에는
+                           브로커만 보고 「연결됨」이 그대로였다)
+          브릿지 확인 중   브로커에 막 붙어 아직 erut/status 를 못 받았다
+          연결 안 됨       붙지 않았다(접속 정보 비어 있음 · 주소 · 계정 · 네트워크)
+          ID 중복          같은 장치 ID 의 다른 RCS 와 번갈아 끊겨 다시 붙기를 멈췄다
         """
         conn = getattr(self, "screens", {}).get("connection")
         if conn is not None and hasattr(conn, "set_erut_state"):
@@ -1098,8 +1118,16 @@ class OperatorWindow(QMainWindow):
             return
         if self.erut.halted:
             badge.set_state("ID 중복", "StatusDanger")
+        elif not self.erut.is_connected:
+            badge.set_connected(False)
         else:
-            badge.set_connected(self.erut.is_connected)
+            bridge = getattr(self.erut, "erut_bridge_state", True)
+            if bridge is False:
+                badge.set_state("브릿지 끊김", "StatusDanger")
+            elif bridge is None:
+                badge.set_state("브릿지 확인 중", "StatusWarn")
+            else:
+                badge.set_connected(True)
 
     def _erut_connect_now(self) -> None:
         """연결 설정 「접속」 — 화면의 ERUT 값으로 지금 붙는다(저장 전 값이어도)."""
@@ -1204,6 +1232,7 @@ class OperatorWindow(QMainWindow):
         먼저 물러난 뒤 올라가므로(노드 move_home) 곡면을 긁지 않는다.
         """
         self._cancel_play()                 # 걸려 있던 play 가 뒤늦게 가지 않게
+        self._stop_wrapup(robot=False)      # 작업 끝 정리도 멈춘다(로봇은 세션이 robot_stop_requested 로 세운다)
         self._pending_motions.clear()       # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []           # 일시정지로 세워 둔 이동의 목표도 버린다
         self._auto_home_sent = False
@@ -1506,8 +1535,9 @@ class OperatorWindow(QMainWindow):
                 self._motion_wait_timer.start(self._robot_wait_ms())
 
     def _motions_on_hold(self) -> bool:
-        """일시정지 중이라 차량 · 리프트를 새로 움직이면 안 되는가."""
-        return self.sequencer.state is SequencerState.PAUSED
+        """일시정지 중이라 차량 · 리프트를 새로 움직이면 안 되는가 — 구역 마감 · 거두기의 일시정지도(2026-12-16)."""
+        return (self.sequencer.state is SequencerState.PAUSED
+                or getattr(self.erut_session, "_paused_work", "") in ("finish", "initialize"))
 
     def _resume_waiting_drive(self, *_args) -> None:
         """일시정지로 멈춰 둔 주행 준비를 재개 때 잇는다."""
@@ -1609,13 +1639,21 @@ class OperatorWindow(QMainWindow):
             return poses[index] * calibration.MM_PER_COUNT
         return DEFAULT_HOLDER_REACH_MM
 
-    def _scan_speed_max(self) -> float:
+    def _scan_speed_max(self, diameter_mm: float | None = None, exact: bool = False) -> float:
         """100 % 일 때 홀더 중심이 검사면을 지나는 스캔 속도 [mm/s] (if-0.15, Q-58).
 
         로봇은 플랜지를 100 mm/s × 비율로 돌리고, 바깥면에서 홀더 중심은 R / (R + 홀더 거리) 배로
         느리다(`holder_scan_speed_max`). 평면(지름 0) · 노그리퍼는 100 그대로.
+        diameter_mm — 요청에 실린 모재 지름(2026-12-15: 같은 요청에서 지름이 바뀌면 옛 지름으로 셈했다).
+        exact — 알리는 값(0.1 mm/s 내림)이 아니라 계산 그대로 — 받은 mm/s 를 플랜지 비율로 바꿀 때.
         """
-        return holder_scan_speed_max(self._outer_radius_mm(), self._holder_reach_mm())
+        radius = float(diameter_mm) / 2.0 if diameter_mm and float(diameter_mm) > 0 else self._outer_radius_mm()
+        reach = self._holder_reach_mm()
+        if exact:
+            if radius <= 0 or reach <= 0:
+                return float(SCAN_SPEED_MAX)
+            return float(SCAN_SPEED_MAX) * radius / (radius + reach)
+        return holder_scan_speed_max(radius, reach)
 
     def _scan_speed_max_changed(self) -> None:
         """100 % 스캔 속도가 바뀌었을 수 있다 — ERUT 자기소개(바뀌었을 때만)와 속도 바 mm/s 를 맞춘다."""
@@ -2096,6 +2134,7 @@ class OperatorWindow(QMainWindow):
         """파킹을 보내지 않는다 — 팝업 · 알림(2026-12-14)."""
         self._popup_refusal("로봇 거치 거절", why)
         self.cobot_manual_screen.activity_label.setText(why)
+        self._wrapup_robot_failed("park", f"로봇 파킹 거절 — {why}")
 
     def _forget_rest(self) -> None:
         """파킹을 기다리는 표시를 푼다 — 정지 · 실패 · 끝났을 때. 걸어 둔 감시도 버린다."""
@@ -2203,6 +2242,7 @@ class OperatorWindow(QMainWindow):
         """
         self._forget_rest()
         self._add_alarm("E9206", text)
+        self._wrapup_robot_failed("park", text)
         waiting = [entry for entry in self._pending_motions if entry[2] == "rest"]
         if not waiting:
             self.main_screen.show_activity(text)
@@ -2936,7 +2976,7 @@ class OperatorWindow(QMainWindow):
     LIFT_ZERO_AFTER_RESET = "리셋 뒤 리프트 0 mm"
 
     def _home_after_reset(self, codes: list) -> None:
-        """ERUT 초기화(req/reset)로 장애가 풀리면 펴져 있는 팔을 스스로 홈으로 거두고 리프트를 0 mm 로 내린다.
+        """ERUT 장애 해제(req/reset)로 장애가 풀리면 펴져 있는 팔을 스스로 홈으로 거두고 리프트를 0 mm 로 내린다.
 
         화면 「알람 리셋」은 알람만 푼다 — 팔 · 리프트를 움직이지 않는다(2026-12-10 사용자 결정, 아래 첫 줄).
         리프트 0 mm 는 규격에 없다 — ERUT 정지(abort)와 같게 사용자가 정했다(2026-12-10). 팔이 홈에 선 뒤 내린다.
@@ -2973,7 +3013,7 @@ class OperatorWindow(QMainWindow):
         self._lower_lift_after_reset()
 
     def _lower_lift_after_reset(self) -> None:
-        """ERUT 초기화 — 팔이 홈에 선 뒤 리프트를 0 mm 로(ERUT 정지와 같다). 이미 0 이거나 내리는 중이면 그만둔다.
+        """ERUT 장애 해제(reset) — 팔이 홈에 선 뒤 리프트를 0 mm 로(ERUT 정지와 같다). 이미 0 이거나 내리는 중이면 그만둔다.
 
         자동 모드에서 차량이 HOLD 가 아니면(아웃트리거만 내려감) 리프트는 거절된다 — 그때는 리프트 쪽이 E2001 로
         조치(조작반 수동 → 리프트 내림 → 자동)를 알린다.
@@ -3010,6 +3050,7 @@ class OperatorWindow(QMainWindow):
         self.cobot_manual_screen.activity_label.setText(why)
         if getattr(self.erut_session, "_home_req_id", ""):
             self.erut_session.finish_home(False, why)
+        self._wrapup_robot_failed("home", f"로봇 홈 거절 — {why}")
 
     def _send_home_for_erut(self) -> None:
         """ERUT 홈 요청(이동 안전 자세로 거두기) — 보내고, 로봇이 실제로 홈에 닿으면 완료를 낸다.
@@ -3024,6 +3065,108 @@ class OperatorWindow(QMainWindow):
             self.erut_session.finish_home(True)
             return
         self._send_home()
+
+    # ---- 작업 끝 정리 (ERUT initialize, 2026-12-16) ---------------------------------------------------
+    def _wrapup_active(self) -> bool:
+        wrapup = getattr(self, "wrapup", None)
+        return bool(wrapup is not None and wrapup.active)
+
+    def _start_wrapup_for_erut(self) -> None:
+        """ERUT 작업 완료 — 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
+        wrapup = getattr(self, "wrapup", None)
+        if wrapup is None:
+            self.erut_session.finish_initialize(False, "차량 연결 준비 전이라 작업 끝 정리를 할 수 없습니다")
+            return
+        if not wrapup.start():
+            self.erut_session.finish_initialize(False, "이미 작업 끝 정리를 하는 중입니다")
+
+    def _stop_wrapup(self, robot: bool = True) -> None:
+        """작업 끝 정리를 멈춘다 — 이 순서가 움직이던 리프트 · 아웃트리거는 세운다. 홈 · 파킹 단계면 로봇도 세운다
+        (robot False 면 부른 쪽이 이미 세운다 — ERUT abort · RCS 정지)."""
+        if not self._wrapup_active():
+            return
+        step = self.wrapup.cancel()
+        if step in ("home", "park"):
+            self._forget_rest()
+            self._normal_waiters = []
+            self._secure_seq = getattr(self, "_secure_seq", 0) + 1
+            if robot:
+                self._stop_robot_scan()
+
+    def _at_initial_position(self) -> bool:
+        """이미 처음 자리인가(if-0.17 initialize 200) — 팔이 받침대 위 · 리프트 0 · 아웃트리거 올림(차량이 있으면)."""
+        if not self._arm_on_rest() or not self._lift_at_zero():
+            return False
+        if self.amr.active == "vehicle":
+            return (self.vehicle.last_status or {}).get("hold") == "RELEASE"
+        return True
+
+    def _pause_wrapup(self) -> None:
+        """거두기 일시정지(if-0.17) — 그 자리에 선다. 홈 이동은 세우고(재개 때 다시 보낸다), 파킹 태스크는 29999
+        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 리프트 초기화 · 아웃트리거는 PLC 가 마저 한다."""
+        if not self._wrapup_active():
+            return
+        step = self.wrapup.pause()
+        if step == "home":
+            self._normal_waiters = []
+            self._secure_seq = getattr(self, "_secure_seq", 0) + 1
+            self._cancel_home_wait()
+            self._stop_robot_scan()
+        elif step == "park" and self._robot_task_running():
+            self._wrapup_park_paused = True
+            self.ros_status.call_command("remote_control_on")
+            self.ros_status.call_command("pause")
+
+    def _resume_wrapup(self) -> None:
+        if not self._wrapup_active():
+            return
+        step = self.wrapup.resume()
+        if step == "park" and getattr(self, "_wrapup_park_paused", False):
+            self._wrapup_park_paused = False
+            self.ros_status.call_command("remote_control_on")
+            self.ros_status.call_command("play")
+        self._run_pending_motions()
+
+    def _pause_zone_finish(self) -> None:
+        """구역 마감 중 일시정지(Q-62) — 스캔은 끝났고 로봇이 홈으로 접는 중(스캔 태스크 끝부분)이거나 마지막 높이
+        구간의 리프트 0 이다. 로봇 태스크는 29999 pause 로, 리프트는 그 자리에 세운다. 완료는 재개 뒤에 낸다."""
+        self._finish_robot_paused = False
+        self._finish_lift_target = None
+        if self._robot_task_running():
+            self._finish_robot_paused = True
+            self.ros_status.call_command("remote_control_on")
+            self.ros_status.call_command("pause")
+            self.main_screen.show_activity("일시정지 — 홈으로 접던 로봇을 그 자리에 세웠습니다(재개하면 잇습니다).")
+        if self.lift.moving:
+            self._finish_lift_target = self.lift.target
+            self.lift.pause()
+            self.main_screen.show_activity("일시정지 — 0 mm 로 내리던 리프트를 그 자리에 세웠습니다.")
+
+    def _resume_zone_finish(self) -> None:
+        if getattr(self, "_finish_robot_paused", False):
+            self._finish_robot_paused = False
+            self.ros_status.call_command("remote_control_on")
+            self.ros_status.call_command("play")
+        target = getattr(self, "_finish_lift_target", None)
+        if target is not None:
+            self._finish_lift_target = None
+            self.lift.move_to(target, " mm", label="마지막 높이 구간 뒤 0 mm")
+        self._run_pending_motions()
+
+    def _wrapup_robot_failed(self, step: str, text: str) -> None:
+        """홈 · 파킹이 거절 · 실패했다 — 작업 끝 정리가 그 단계를 기다리고 있으면 실패로 끝낸다."""
+        if self._wrapup_active() and self.wrapup.step == step:
+            self.wrapup.fail(text)
+
+    def _on_wrapup_finished(self, ok: bool, reason: str) -> None:
+        step = self.wrapup.failed_step
+        code = "E2002" if step in ("home", "park") else "E2001"
+        if not ok and step == "lift_init":
+            # 리프트 0 · 아웃트리거는 어댑터가 E2001 을 이미 올렸다(_on_vehicle_problem). 초기화는 여기서 올린다.
+            self._add_alarm("E2001", reason)
+        if not ok:
+            self._popup_refusal("작업 끝 정리 실패", reason)
+        self.erut_session.finish_initialize(ok, reason, code)
 
     def _clear_home_pending_on_failure(self, name: str, ok: bool, message: str) -> None:
         """홈 명령의 결과. 받았으면 그때부터 도착을 살피고, 거절되면 E2002."""
@@ -3114,6 +3257,7 @@ class OperatorWindow(QMainWindow):
         ERUT 는 오지 않을 complete 를 계속 기다린다(규격 탭2).
         """
         self._cancel_play()
+        self._stop_wrapup(robot=False)         # 작업 끝 정리 — ERUT 에는 아래 interrupt_active_job 이 실패로 알린다
         self._pending_motions.clear()          # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []              # 일시정지로 세워 둔 이동의 목표도 버린다
         self._auto_home_sent = False
@@ -4315,7 +4459,8 @@ class OperatorWindow(QMainWindow):
         # 이 신호는 ERUT 구역을 받아 들이는 도중에 온다 — 세션이 아직 일을 등록하기 전일 수
         # 있으므로 「지금 ERUT 작업 중인가」를 따지지 않고 이 값을 바로 쓴다.
         sent = self._send_scan_ratio(percent, "ERUT")
-        mm_s = f"{self._scan_speed_max() * percent / 100:.0f}"
+        probe = self._scan_probe_now("ERUT")
+        mm_s = f"{probe or self._scan_speed_max(exact=True) * percent / 100:.1f}"
         if sent:
             self.main_screen.show_activity(
                 f"ERUT 스캔 속도 {percent} % ({mm_s} mm/s)를 로봇에 보냈습니다 — 스캔 줄에만 걸립니다.")
@@ -4323,6 +4468,22 @@ class OperatorWindow(QMainWindow):
             self._add_alarm("E9209",
                 f"ERUT 스캔 속도 {percent} % ({mm_s} mm/s)를 로봇에 보내지 못했습니다 — "
                 f"제어 노드 · 로봇 연결을 확인하세요. 스캔은 로봇에 남은 속도로 돕니다.")
+
+    def _set_erut_probe_speed(self, mm_s: float) -> None:
+        """ERUT speed_mm_s(탐촉자 중심 mm/s)를 남긴다 — 307 을 쓸 때 363 에 0.1 mm/s 로 같이 쓴다(2026-12-15)."""
+        self._erut_probe_mm_s = float(mm_s)
+
+    def _scan_probe_now(self, source: str) -> float:
+        """지금 스캔 줄에 걸 탐촉자 중심 속도 [mm/s] — ERUT 속도일 때만, 아니면 0(로봇은 307 비율을 쓴다)."""
+        if str(source).startswith("ERUT"):
+            return float(getattr(self, "_erut_probe_mm_s", 0.0) or 0.0)
+        return 0.0
+
+    def _apply_erut_global_speed(self, percent: int) -> None:
+        """ERUT scan.speed_pct — 메인 화면 오른쪽 전체 속도 막대(29999 `speed -v`, 스캔 밖 이동)에 건다(2026-12-15).
+        스캔 줄(307)은 건드리지 않는다 — 스캔 속도는 speed_mm_s(탐촉자 중심)가 정한다."""
+        self.main_screen.set_speed_scale(int(percent))
+        self._apply_speed_ratio(int(percent), source="ERUT 전체", remember_scan=False)
 
     def _scan_ratio_now(self) -> tuple[int, str]:
         """ㄹ자 스캔 줄에 걸어야 할 속도 비율과 그 출처.
@@ -4383,7 +4544,10 @@ class OperatorWindow(QMainWindow):
     def _send_scan_ratio(self, percent: int, source: str) -> bool:
         """307 에 쓰고 화면의 「스캔 줄」 표시를 맞춘다. 보냈는지 돌려준다."""
         sent = self.ros_status.send_value("scan_speed_ratio", int(percent))
-        self.main_screen.set_scan_speed(int(percent), self._scan_speed_max() * int(percent) / 100,
+        # 363 — 탐촉자 중심 속도(0.1 mm/s). ERUT speed_mm_s 면 그 값, 아니면 0(로봇은 307 을 쓴다) — 2026-12-15.
+        probe = self._scan_probe_now(source)
+        self.ros_status.send_value("scan_probe_speed", int(round(probe * 10)))
+        self.main_screen.set_scan_speed(int(percent), probe or self._scan_speed_max() * int(percent) / 100,
                                         source, sent)
         self._show_scan_ratio_setting(int(percent), source)
         return sent
@@ -6342,6 +6506,19 @@ class OperatorWindow(QMainWindow):
         # 다음 주행 전에 보낸다(_prepare_to_drive). 더미 차량에는 없다.
         self._vehicle_finish = VehicleFinishAdapter(self.vehicle, parent=self)
         self._vehicle_finish.activity.connect(self.main_screen.show_activity)
+        # 작업 끝 정리(ERUT initialize, 2026-12-16) — 순서는 WrapUpSequence, 장비 동작은 앱이 넘긴다.
+        self.wrapup = WrapUpSequence(SimpleNamespace(
+            robot_at_home=lambda: not self._robot_motion_block_reason("lift"),
+            arm_on_rest=self._arm_on_rest,
+            send_home=self._send_home,
+            send_rest=self._send_rest,
+            rest_timeout_ms=lambda: self.REST_REPLY_TIMEOUT_MS + self._unpark_extra_ms(),
+            vehicle_real=lambda: self.amr.active == "vehicle",
+            lift=self.lift, outrigger=self.outrigger, vehicle=self.vehicle,
+            explain=lambda message: explain_reject(message, self.screens["vehicle"].lift_max_mm()),
+        ), parent=self)
+        self.wrapup.activity.connect(self.main_screen.show_activity)
+        self.wrapup.finished.connect(self._on_wrapup_finished)
         self._vehicle_hinted = False
         for motion in (self.amr, self.lift, self.outrigger, self._vehicle_finish):
             motion.problem.connect(self._on_vehicle_problem)
@@ -6982,7 +7159,8 @@ class OperatorWindow(QMainWindow):
         리프트가 0 mm 에 서 있을 때만 된다(AGV: DM026~027 = 0 · DM033 = 0). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만.
         팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
         """
-        job = "작업이 진행 중입니다" if self._job_running() else ""
+        job = ("작업이 진행 중입니다" if self._job_running() else
+               "작업 끝 정리(ERUT initialize) 중입니다" if self._wrapup_active() else "")
         mode = self.vehicle.plc_mode
         vehicle = self.amr.active == "vehicle"
         status = dict(self.vehicle.last_status or {}) if vehicle else {}
@@ -7007,6 +7185,17 @@ class OperatorWindow(QMainWindow):
                 why = cobot_only
             if not why and vehicle and mode == 0 and status.get("hold") != "SET":
                 why = "수동 리프트는 아웃트리거가 고정(DM025)됐을 때만 됩니다 — 먼저 아웃트리거를 고정하세요"
+            return why
+        if kind == "init":
+            # 리프트 초기화(2026-12-16) — PLC 가 리프트를 짧게 오르내린다. 팔은 홈이어야 하고(리프트와 같다), AGV 는
+            # 차량 STOP · HOLD · 리프트 정지에서만 받는다(자동 모드는 바퀴 정지까지 — AGV 판 2026-12-15).
+            why = self._robot_motion_block_reason("lift") or job
+            if not why and vehicle:
+                state = status.get("state")
+                if self.lift.moving or status.get("lift_state") == "RUNNING":
+                    why = "리프트가 움직이는 중입니다 — 리프트가 멈춘 뒤 초기화하세요"
+                elif state not in ("STOP", "HOLD"):
+                    why = f"리프트 초기화는 차량이 정지(STOP) · HOLD 일 때만 됩니다 — 지금 {state or '모름'}"
             return why
         if kind == "outrigger_release":
             why = self._robot_motion_block_reason("drive") or job
@@ -7042,6 +7231,10 @@ class OperatorWindow(QMainWindow):
     def _manual_command(self, fields: dict) -> None:
         """수동 화면의 ManualCommand. 자동 모드(2)의 아웃트리거는 ManualCommand 가 거절되므로 자동 명령으로 바꾼다 —
         고정 = 거리 0 작업(HOLD), 해제 = 작업 끝(FINISH) (2026-12-09)."""
+        if int(fields.get("cmd_outrg_set", 0) or 0) in (1, 2):
+            self._show_outrigger_popup("SET" if int(fields["cmd_outrg_set"]) == 2 else "RELEASE")
+        if int(fields.get("cmd_init", 0) or 0) == 1:
+            self._watch_manual_init()
         if "cmd_outrg_set" in fields and self.vehicle.plc_mode == 2 and self.amr.active == "vehicle":
             if int(fields["cmd_outrg_set"]) == 2:
                 self.main_screen.show_activity("[차량] 아웃트리거 고정(자동 모드 — 거리 0 작업으로 HOLD)")
@@ -7051,6 +7244,105 @@ class OperatorWindow(QMainWindow):
                 self.outrigger.move_to(0, label="수동 화면 해제")
             return
         self.vehicle.manual(**fields)
+
+    # ---- 수동 리프트 초기화 지켜보기 (2026-12-16) --------------------------------------------------------
+    #: 보낸 뒤 이 안에 INITIALIZE 가 안 보이면 지켜보기를 그만둔다 [ms].
+    MANUAL_INIT_WATCH_MS = 180_000
+
+    def _watch_manual_init(self) -> None:
+        """수동 화면 「리프트 초기화」를 보냈다 — 차량이 INITIALIZE 로 들어갔다 나오는 것을 알림 줄에 남긴다."""
+        self.main_screen.show_activity("[차량] 리프트 초기화를 보냈습니다.")
+        if not getattr(self, "_manual_init_hooked", False):
+            self._manual_init_hooked = True
+            self.vehicle.status_changed.connect(self._track_manual_init)
+            self.vehicle.command_result.connect(self._manual_init_result)
+        self._manual_init_phase = "sent"
+        self._manual_init_id = getattr(self, "_manual_init_id", 0) + 1
+        watch_id = self._manual_init_id
+        _call_later(self, self.MANUAL_INIT_WATCH_MS, lambda: self._manual_init_timeout(watch_id))
+
+    def _manual_init_result(self, name: str, ok: bool, _message: str) -> None:
+        if name == "manual_command" and not ok and getattr(self, "_manual_init_phase", "") == "sent":
+            self._manual_init_phase = ""        # 거절 — 까닭은 거절 안내가 보인다
+
+    def _track_manual_init(self, status: dict) -> None:
+        phase = getattr(self, "_manual_init_phase", "")
+        if not phase:
+            return
+        in_init = status.get("state") == "INITIALIZE"
+        if phase == "sent" and in_init:
+            self._manual_init_phase = "running"
+            self.main_screen.show_activity("[차량] 리프트 초기화 중(INITIALIZE)…")
+        elif phase == "running" and not in_init:
+            self._manual_init_phase = ""
+            self.main_screen.show_activity(
+                f"[차량] 리프트 초기화가 끝났습니다(차량 {status.get('state') or '?'}, 리프트 "
+                f"{float(status.get('lift_h', 0.0) or 0.0) * 1000:,.0f} mm).")
+
+    def _manual_init_timeout(self, watch_id: int) -> None:
+        if watch_id != getattr(self, "_manual_init_id", 0) or not getattr(self, "_manual_init_phase", ""):
+            return
+        self._manual_init_phase = ""
+        self.main_screen.show_activity("[차량] 리프트 초기화 끝을 확인하지 못했습니다 — 수동 제어 화면 「차량 상태」를 "
+                                       "확인하세요.")
+
+    # ---- 아웃트리거 동작 중 팝업 (수동 제어, 2026-12-15) ------------------------------------------------
+    #: 이 안에 끝나지 않으면 팝업을 닫고 알린다 [ms] — 아웃트리거 고정 · 해제는 수십 초 걸린다.
+    OUTRIGGER_POPUP_LIMIT_MS = 90_000
+
+    def _show_outrigger_popup(self, goal: str) -> None:
+        """아웃트리거를 움직이는 동안 팝업으로 알린다 — 차량 상태가 목표(SET · RELEASE)가 되면 저절로 닫힌다.
+        「닫기」로 먼저 닫아도 아웃트리거는 계속 움직인다. 거절 · 차량 오류 · 비상정지 · 시간 초과면 닫는다."""
+        word = "내리는(고정)" if goal == "SET" else "올리는(해제)"
+        box = getattr(self, "_outrigger_box", None)
+        if box is None:
+            box = self._outrigger_box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("아웃트리거 동작 중")
+            box.setStandardButtons(QMessageBox.StandardButton.Close)
+            box.button(QMessageBox.StandardButton.Close).setText("닫기")
+            box.setModal(False)
+            box.finished.connect(lambda _r: setattr(self, "_outrigger_goal", ""))
+            self.vehicle.status_changed.connect(self._watch_outrigger_popup)
+            self.vehicle.command_result.connect(self._outrigger_popup_command_result)
+            self.outrigger.problem.connect(lambda _text: self._close_outrigger_popup())
+        self._outrigger_goal = goal
+        self._outrigger_popup_id = getattr(self, "_outrigger_popup_id", 0) + 1
+        popup_id = self._outrigger_popup_id
+        box.setText(f"아웃트리거를 {word} 중입니다. 시간이 조금 걸립니다.\n\n"
+                    "끝나면 이 창은 저절로 닫힙니다. 「닫기」로 먼저 닫아도 아웃트리거는 계속 움직입니다.")
+        box.show()
+        box.raise_()
+        _call_later(self, self.OUTRIGGER_POPUP_LIMIT_MS, lambda: self._outrigger_popup_timeout(popup_id))
+
+    def _close_outrigger_popup(self) -> None:
+        self._outrigger_goal = ""
+        box = getattr(self, "_outrigger_box", None)
+        if box is not None and box.isVisible():
+            box.hide()
+
+    def _watch_outrigger_popup(self, status: dict) -> None:
+        goal = getattr(self, "_outrigger_goal", "")
+        if not goal:
+            return
+        if status.get("estop") or int(status.get("error_code", 0) or 0) or status.get("state") == "ERROR":
+            self._close_outrigger_popup()          # 차량이 섰다 — 까닭은 알림 · 알람이 따로 보인다
+            return
+        if status.get("hold") == goal:
+            self._close_outrigger_popup()
+            self.main_screen.show_activity(
+                f"[차량] 아웃트리거 {'고정' if goal == 'SET' else '해제'} 완료.")
+
+    def _outrigger_popup_command_result(self, name: str, ok: bool, _message: str) -> None:
+        if name == "manual_command" and not ok and getattr(self, "_outrigger_goal", ""):
+            self._close_outrigger_popup()          # 거절 — 까닭은 거절 안내가 보인다
+
+    def _outrigger_popup_timeout(self, popup_id: int) -> None:
+        if popup_id != getattr(self, "_outrigger_popup_id", 0) or not getattr(self, "_outrigger_goal", ""):
+            return
+        self._close_outrigger_popup()
+        self.main_screen.show_activity("[차량] 아웃트리거 동작 끝을 확인하지 못했습니다 — 수동 제어 화면 「차량 상태」의 "
+                                       "아웃트리거 값을 확인하세요.")
 
     def _manual_lift(self, height_m: float) -> None:
         """수동 제어 화면의 리프트 — ManualCommand(cmd_mv_lift 1, lift_height). 속도는 PLC 가 정한다."""

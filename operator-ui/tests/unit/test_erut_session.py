@@ -221,11 +221,11 @@ def test_zero_size_area_is_400(session):
 def test_speed_above_the_robot_limit_is_refused(session):
     """낼 수 없는 속도는 분명히 거절한다(탭8 45 · 53행) — 상한과 단위를 함께 알린다."""
     s, client, _seq = session
-    _start(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 150, "speed_pct": 100, "overlap": 20})
+    _start(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 160, "speed_pct": 100, "overlap": 20})
 
     assert client.res[-1]["status_code"] == 400
     error = client.res[-1]["error"]
-    assert error["max_speed_mm_s"] == 100 and "mm/s" in error["detail"]
+    assert error["max_speed_mm_s"] == 150 and "mm/s" in error["detail"]   # 로봇 태스크 탐촉자 상한(2026-12-15)
 
 
 # ---- 스캔 속도 기준 = 홀더 중심 (if-0.15 · Q-58, 2026-12-08) ------------------------------
@@ -245,7 +245,8 @@ def test_info_and_speed_use_the_holder_speed_max(session):
     s.scan_speed_max = lambda: 68.5
     ratios = _ratios(s)
     s.publish_info()
-    assert client.info[-1]["timings"]["scan_speed_max_mm_s"] == 68.5
+    # 알리는 최고 = min(탐촉자 150, 플랜지 240 일 때 탐촉자 = 68.5 × 2.4 = 164.4) — 2026-12-15
+    assert client.info[-1]["timings"]["scan_speed_max_mm_s"] == 150
 
     # mm/s 만 오면 홀더 중심 최고 속도를 100 % 로 바꾼다 — 34.25 / 68.5 = 50 %
     _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "overlap": 20, "speed_mm_s": 34.25})
@@ -255,10 +256,11 @@ def test_info_and_speed_use_the_holder_speed_max(session):
 def test_speed_above_the_holder_speed_max_is_refused(session):
     s, client, _seq = session
     s.scan_speed_max = lambda: 68.5
-    _start(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 80, "overlap": 20})
+    s.scan_speed_max = lambda *a, **k: 50.0           # 작은 지름 — 플랜지 240 일 때 탐촉자 120 mm/s
+    _start(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 130, "overlap": 20})
 
     assert client.res[-1]["status_code"] == 400
-    assert client.res[-1]["error"]["max_speed_mm_s"] == 68.5
+    assert client.res[-1]["error"]["max_speed_mm_s"] == 120
 
 
 def test_job_id_with_a_start_time_is_echoed_as_is(session):
@@ -279,29 +281,35 @@ def _ratios(s):
     return ratios
 
 
-def test_speed_pct_is_the_robot_speed_ratio(session):
-    """로봇은 비율로 움직인다 — 두 칸이 함께 오면 speed_pct 를 쓴다(곱하지 않는다)."""
+def test_speed_mm_s_is_the_scan_and_speed_pct_the_overall_speed(session):
+    """speed_mm_s = 스캔 속도(탐촉자 중심 mm/s → 307), speed_pct = 전체 속도(메인 화면 속도 막대) — 2026-12-15."""
     s, client, _seq = session
     ratios = _ratios(s)
+    overall: list[int] = []
+    s.global_speed_requested.connect(overall.append)
 
-    _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 40, "speed_pct": 40, "overlap": 20})
+    _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 40, "speed_pct": 70, "overlap": 20})
 
-    assert client.res[-1]["status_code"] == 202 and ratios == [40]
+    assert client.res[-1]["status_code"] == 202 and ratios == [40] and overall == [70]
 
 
-@pytest.mark.parametrize("scan, ratio", [
-    ({"speed_pct": 37.5}, 38),               # 비율만 — 소수는 반올림해 정수 % 로 건다
-    ({"speed_mm_s": 25}, 25),                # mm/s 만 — 100 mm/s = 100 %
-    ({"speed": 40}, 40),                     # 0.10 브릿지의 옛 칸(mm/s)
-    ({"speed_pct": 60, "speed": 10}, 60),    # 새 칸이 있으면 옛 칸은 보지 않는다
+@pytest.mark.parametrize("scan, ratio, speed", [
+    ({"speed_pct": 37.5}, None, 38),         # 전체 속도만 — 스캔 속도는 그대로, 막대는 반올림한 정수 %
+    ({"speed_mm_s": 25}, 25, None),          # 스캔 속도만 — 100 mm/s(평면 · 노그리퍼) = 100 %
+    ({"speed": 40}, 40, None),               # 0.10 브릿지의 옛 칸(mm/s)
+    ({"speed_pct": 60, "speed": 10}, 10, 60),  # 옛 칸 mm/s 는 스캔, 비율은 전체 속도
+    ({"speed_pct": 1}, None, 2),             # 전체 속도는 막대 최저 2 % 로
 ])
-def test_one_speed_field_is_enough(session, scan, ratio):
+def test_one_speed_field_is_enough(session, scan, ratio, speed):
     s, client, _seq = session
     ratios = _ratios(s)
+    overall: list[int] = []
+    s.global_speed_requested.connect(overall.append)
 
     _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "overlap": 20, **scan})
 
-    assert client.res[-1]["status_code"] == 202 and ratios == [ratio]
+    assert client.res[-1]["status_code"] == 202
+    assert ratios == ([] if ratio is None else [ratio]) and overall == ([] if speed is None else [speed])
 
 
 @pytest.mark.parametrize("scan", [
@@ -310,7 +318,7 @@ def test_one_speed_field_is_enough(session, scan, ratio):
     {"speed_pct": 120}, {"speed_pct": True},
     {"speed_mm_s": None}, {"speed_mm_s": "40"}, {"speed_mm_s": 0},
     {"speed_pct": 40, "speed_mm_s": 0},                  # 다른 칸이 멀쩡해도 잘못된 값은 400
-    {"speed_pct": 1},                                    # 장비 최저 2 % 보다 느리다
+    {"speed_mm_s": 1},                                   # 장비 최저(2 %) 보다 느리다
 ])
 def test_missing_or_bad_speed_is_400(session, scan):
     s, client, _seq = session
@@ -834,7 +842,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.16"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.17"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -843,7 +851,7 @@ def test_info_introduces_the_device(session):
     assert "home" in info["capabilities"]
     assert "motion_direction" in info["capabilities"]
     # 100 % 일 때의 스캔 속도(mm/s) — 노트북이 speed_pct 를 계산하는 기준(탭8 53행).
-    assert info["timings"]["scan_speed_max_mm_s"] == 100
+    assert info["timings"]["scan_speed_max_mm_s"] == 150     # 탐촉자 상한(평면 · 노그리퍼면 플랜지 240 보다 작다)
     # 마커는 ERUT 것이고 배터리 자료는 아직 없다.
     assert "marking" not in CAPABILITIES
     assert "battery" not in CAPABILITIES and "charging" not in CAPABILITIES
@@ -1315,6 +1323,136 @@ def test_home_timeout_fails_in_complete(session):
     assert (evt["action"], evt["status_code"]) == ("home", 500)
 
 
+# ---- initialize — 처음 자리로 거두기 (if-0.17 req/initialize · Q-63) -------------------------------------------
+def test_initialize_is_accepted_and_completes_when_the_wrapup_ends(session):
+    s, client, _seq = session
+    started: list[int] = []
+    s.initialize_requested.connect(lambda: started.append(1))
+    s.handle_request(*_req("initialize", req_id="i1"))
+
+    assert client.res[-1]["status_code"] == 202 and client.res[-1]["action"] == "initialize"
+    assert started == [1] and s.initializing
+    assert s.activity_state() == "initializing", "running 이 아니다 — 받는 쪽이 물을 켤 수 있다"
+
+    s.finish_initialize(True)
+    name, evt = client.events[-1]
+    assert (name, evt["req_id"], evt["action"], evt["status_code"]) == ("complete", "i1", "initialize", 200)
+    assert s.activity_state() == "idle" and not s.initializing
+    assert s._calibrated, "원점은 그대로"
+
+
+def test_initialize_is_200_when_already_stowed(session):
+    s, client, _seq = session
+    started: list[int] = []
+    s.initialize_requested.connect(lambda: started.append(1))
+    s.at_initial_position = lambda: True
+    s.handle_request(*_req("initialize", req_id="i1"))
+    assert client.res[-1]["status_code"] == 200 and started == [] and not s.initializing
+
+
+def test_initialize_failure_carries_the_error_in_complete(session):
+    s, client, _seq = session
+    s.handle_request(*_req("initialize", req_id="i1"))
+    s.finish_initialize(False, "리프트 초기화 단계에서 멈췄습니다", "E2001")
+
+    evt = client.events[-1][1]
+    assert (evt["action"], evt["status_code"], evt["error"]["code"]) == ("initialize", 500, "E2001")
+    assert "리프트 초기화" in evt["error"]["detail"]
+
+
+def test_initialize_is_refused_while_working_or_with_a_fault(session):
+    s, client, _seq = session
+    s.robot_busy = lambda: True
+    s.handle_request(*_req("initialize", req_id="i1"))
+    assert client.res[-1]["status_code"] == 409 and client.res[-1]["error"]["code"] == "E6101"
+
+    s.robot_busy = lambda: False
+    s.handle_request(*_req("home", req_id="h1"))                 # 다른 일(홈)이 도는 중
+    s.handle_request(*_req("initialize", req_id="i2"))
+    assert client.res[-1]["error"]["code"] == "E6101" and not s.initializing
+    s.finish_home(True)
+
+    s.raise_error({"code": "E2001", "name": "DRIVE_ERROR", "level": "stop", "recovery": "manual", "detail": "x"})
+    s.handle_request(*_req("initialize", req_id="i3"))
+    assert client.res[-1]["status_code"] == 409 and client.res[-1]["error"]["code"] == "E6103"
+
+
+def test_initialize_while_initializing_is_busy(session):
+    s, client, _seq = session
+    s.handle_request(*_req("initialize", req_id="i1"))
+    s.handle_request(*_req("initialize", req_id="i2"))
+    assert client.res[-1]["error"]["code"] == "E6101"
+    s.handle_request(*_req("start", req_id="s1", job_id="jb1", surface="outer", area=AREA, scan=SCAN,
+                           diameter=2500))
+    assert client.res[-1]["status_code"] == 409, "거두는 중에는 구역을 받지 않는다"
+    s.handle_request(*_req("reset", req_id="r1"))
+    assert client.res[-1]["status_code"] == 200 and s.initializing, "reset 은 하던 일을 그대로 둔다"
+
+
+def test_initialize_from_ready_drops_the_prepared_zone(session):
+    s, client, _seq = session
+    _prepare(s)
+    s._prepared = True
+    assert s.activity_state() == "ready"
+    s.handle_request(*_req("initialize", req_id="i1"))
+    assert client.res[-1]["status_code"] == 202 and s.activity_state() == "initializing"
+    assert not s._prepared
+
+
+def test_pause_holds_the_wrapup_and_resume_continues_it(session):
+    """if-0.17 — 가는 동안 pause 면 그 자리에 서고(paused), resume 으로 잇는다. 완료는 그 뒤 한 번."""
+    s, client, _seq = session
+    calls: list[str] = []
+    s.initialize_pause_requested.connect(lambda: calls.append("pause"))
+    s.initialize_resume_requested.connect(lambda: calls.append("resume"))
+    settled = {"v": False}
+    s.pause_settled = lambda: settled["v"]
+    s.handle_request(*_req("initialize", req_id="i1"))
+    s.handle_request(*_req("pause", req_id="pa1"))
+
+    assert calls == ["pause"] and s.initializing
+    assert s.activity_state() == "initializing", "서는 중에는 아직 initializing"
+    s.handle_request(*_req("resume", req_id="re1"))
+    assert client.res[-1]["error"]["code"] == "E6101", "서기 전 resume 은 BUSY"
+    settled["v"] = True
+    assert s.activity_state() == "paused"
+    s.handle_request(*_req("resume", req_id="re2"))
+    assert client.res[-1]["status_code"] == 202 and calls == ["pause", "resume"]
+    assert s.activity_state() == "initializing"
+    assert [e for e in client.events if e[1]["action"] == "initialize"] == [], "일시정지는 완료를 내지 않는다"
+    s.finish_initialize(True)
+    assert client.events[-1][1]["status_code"] == 200
+
+
+def test_abort_drops_the_wrapup_without_a_complete(session):
+    s, client, _seq = session
+    s.handle_request(*_req("initialize", req_id="i1"))
+    s.handle_request(*_req("abort", req_id="ab1"))
+
+    assert not s.initializing
+    assert [e for e in client.events if e[1]["action"] == "initialize"] == [], "abort 는 완료를 내지 않는다"
+
+
+# ---- 구역 마감 중 일시정지 (Q-62, 2026-12-16) -------------------------------------------------------------
+def test_pause_while_the_zone_is_finishing_holds_and_resume_completes(session):
+    """스캔은 끝났고(시퀀서 DONE) 로봇이 홈으로 접는 중 · 완료 전에 받은 pause — 예전에는 200 만 하고 아무것도
+    세우지 않아 그대로 완료가 나갔다(12-15 현장). 이제 그 자리에 세우고(paused) resume 뒤에 완료를 낸다."""
+    s, client, seq = session
+    calls: list[str] = []
+    s.finish_pause_requested.connect(lambda: calls.append("pause"))
+    s.finish_resume_requested.connect(lambda: calls.append("resume"))
+    s._start_req_id, s._job_id = "s1", "jb1"
+    seq._set_state(SequencerState.DONE)
+    assert s.activity_state() == "running"
+    s.handle_request(*_req("pause", req_id="pa1"))
+    assert client.res[-1]["status_code"] == 200 and calls == ["pause"]
+    assert s.activity_state() == "paused"
+    assert s._resumable()
+    s.handle_request(*_req("resume", req_id="re1"))
+    assert client.res[-1]["status_code"] == 202 and calls == ["pause", "resume"]
+    assert s.activity_state() == "running"
+
+
 def test_contact_outside_an_erut_section_goes_out_without_a_job_id(session):
     """if-0.13 — RCS 단독 작업 · 수동 조작에서도 닿음 · 떨어짐을 알린다. job_id 가 없어
     브릿지는 물을 켜지 않는다(빈 글자 job_id 는 쓰지 않는다 — Q-41)."""
@@ -1386,7 +1524,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.16"
+    assert infos[-1]["interface_version"] == "0.17"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -1935,7 +2073,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.16"
+    assert content["interface_version"] == "0.17"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}

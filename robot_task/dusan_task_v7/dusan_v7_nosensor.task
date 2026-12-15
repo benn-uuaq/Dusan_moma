@@ -1722,11 +1722,29 @@ def nr_servo_arc(end_pose):
   # 전역 v_scan 에 곱하지 않고 이 호의 지역값(sv_vmax)만 쓴다 — 셀마다 다시
   # 곱해져 계속 줄어들던 예전 문제(dus7_init ※)를 되풀이하지 않게.
   # 307 이 비었거나(0) 2~100 밖이면 100 % 로 본다.
-  sv_ratio = read_port_register(307, True)
-  if (sv_ratio &lt; 2 or sv_ratio &gt; 100):
-    sv_ratio = 100
+  # 탐촉자(프로브) 중심 스캔 속도(363, 0.1 mm/s — RCS 가 ERUT speed_mm_s 를 그대로 씀, 2026-12-15).
+  # 받은 속도가 **프로브 중심이 벽 위를 지나는 속도**가 되게 플랜지 속도로 바꾼다 — 같은 각속도에서
+  # 플랜지 = 프로브 × r_path / sv_rt (곡률 중심에서 플랜지 · 프로브 중심까지의 거리, 이 줄에서 잰 값).
+  # 프로브는 0.15 m/s, 플랜지는 0.24 m/s(안전 설정 TCP 250 mm/s 아래)에서 자른다.
+  # 363 이 0(옛 RCS · 펜던트 단독 실행)이면 예전처럼 307 비율 × v_scan(플랜지 기준)이다.
+  sv_tp0 = pose_trans(p0, eoat_ofs)
+  sv_rt = sqrt((sv_tp0[0] - nr_ox) * (sv_tp0[0] - nr_ox) + (sv_tp0[1] - nr_oy) * (sv_tp0[1] - nr_oy))
+  sv_vp = read_port_register(363, True) * 0.0001
+  if (sv_vp &gt; 0 and sv_rt &gt; 0.001):
+    if (sv_vp &gt; 0.15):
+      sv_vp = 0.15
+    end
+    sv_vmax = sv_vp * r_path / sv_rt
+    if (sv_vmax &gt; 0.24):
+      sv_vmax = 0.24
+    end
+  else:
+    sv_ratio = read_port_register(307, True)
+    if (sv_ratio &lt; 2 or sv_ratio &gt; 100):
+      sv_ratio = 100
+    end
+    sv_vmax = v_scan * sv_ratio / 100.0
   end
-  sv_vmax = v_scan * sv_ratio / 100.0
   sv_tp = controller_timestamp()
   while (sv_set &lt; sv_nset):
     sv_tn = controller_timestamp()
@@ -1968,11 +1986,29 @@ def nl_servo_arc(end_pose):
   # 전역 v_scan 에 곱하지 않고 이 호의 지역값(sv_vmax)만 쓴다 — 셀마다 다시
   # 곱해져 계속 줄어들던 예전 문제(dus7_init ※)를 되풀이하지 않게.
   # 307 이 비었거나(0) 2~100 밖이면 100 % 로 본다.
-  sv_ratio = read_port_register(307, True)
-  if (sv_ratio &lt; 2 or sv_ratio &gt; 100):
-    sv_ratio = 100
+  # 탐촉자(프로브) 중심 스캔 속도(363, 0.1 mm/s — RCS 가 ERUT speed_mm_s 를 그대로 씀, 2026-12-15).
+  # 받은 속도가 **프로브 중심이 벽 위를 지나는 속도**가 되게 플랜지 속도로 바꾼다 — 같은 각속도에서
+  # 플랜지 = 프로브 × r_path / sv_rt (곡률 중심에서 플랜지 · 프로브 중심까지의 거리, 이 줄에서 잰 값).
+  # 프로브는 0.15 m/s, 플랜지는 0.24 m/s(안전 설정 TCP 250 mm/s 아래)에서 자른다.
+  # 363 이 0(옛 RCS · 펜던트 단독 실행)이면 예전처럼 307 비율 × v_scan(플랜지 기준)이다.
+  sv_tp0 = pose_trans(p0, eoat_ofs)
+  sv_rt = sqrt((sv_tp0[0] - nl_ox) * (sv_tp0[0] - nl_ox) + (sv_tp0[1] - nl_oy) * (sv_tp0[1] - nl_oy))
+  sv_vp = read_port_register(363, True) * 0.0001
+  if (sv_vp &gt; 0 and sv_rt &gt; 0.001):
+    if (sv_vp &gt; 0.15):
+      sv_vp = 0.15
+    end
+    sv_vmax = sv_vp * r_path / sv_rt
+    if (sv_vmax &gt; 0.24):
+      sv_vmax = 0.24
+    end
+  else:
+    sv_ratio = read_port_register(307, True)
+    if (sv_ratio &lt; 2 or sv_ratio &gt; 100):
+      sv_ratio = 100
+    end
+    sv_vmax = v_scan * sv_ratio / 100.0
   end
-  sv_vmax = v_scan * sv_ratio / 100.0
   sv_tp = controller_timestamp()
   while (sv_set &lt; sv_nset):
     sv_tn = controller_timestamp()

@@ -193,6 +193,11 @@
       "address": 307,
       "count": 1
     },
+    "_scan_probe_speed_comment": "363 = 탐촉자(프로브) 중심 스캔 속도 [0.1 mm/s] (2026-12-15). RCS 가 ERUT speed_mm_s 를 그대로 쓴다(51.0 mm/s → 510). v7 스캔 줄(dus7_pass_l · r)이 이 줄의 곡률 중심에서 잰 반지름으로 플랜지 속도를 계산해(플랜지 = 프로브 × r_path / r_tip) 프로브 중심이 받은 속도로 지나가게 한다 — 프로브 0.15 m/s · 플랜지 0.24 m/s 에서 자른다. 0 이면 307(정수 % × 플랜지 100 mm/s)을 쓴다.",
+    "scan_probe_speed": {
+      "address": 363,
+      "count": 1
+    },
     "pose_src": {
       "address": 308,
       "count": 1

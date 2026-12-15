@@ -139,19 +139,27 @@ def test_erut_is_not_started_from_the_constructor(qtbot, monkeypatch) -> None:
 
 
 def test_top_bar_shows_the_erut_link(qtbot) -> None:
-    """상단 ERUT 표시: ERUT MQTT 에 붙었는가 — 연결됨 / 연결 안 됨(+ 접속 ID 충돌)."""
+    """상단 ERUT 표시: ERUT MQTT 에 붙었고 ERUT 브릿지가 온라인인가(2026-12-15 — 예전에는 브로커만 봐 브릿지가
+    꺼져도 「연결됨」이었다) — 연결됨 / 브릿지 확인 중 / 브릿지 끊김 / 연결 안 됨(+ 접속 ID 충돌)."""
     window = _window(qtbot)
     window.erut.start = lambda: None                # 실제 브로커에는 붙지 않는다
     badge = window.top_bar.badges["ERUT"]
     assert "연결 안 됨" in badge.state_label.text()
 
-    window.erut._set_connected(True)                # ERUT MQTT 에 붙었다
+    window.erut._set_connected(True)                # ERUT MQTT 에 붙었다 — 브릿지 상태는 아직 모른다
+    assert "브릿지 확인 중" in badge.state_label.text()
+    window.erut._set_erut_online(True)              # erut/status online
     assert "연결됨" in badge.state_label.text() and "안 됨" not in badge.state_label.text()
-    window.erut._set_erut_online(False)             # 브릿지 신호와는 상관없다(2026-10-14)
+    window.erut._set_erut_online(False)             # offline 을 받았거나 20초 넘게 조용
+    assert "브릿지 끊김" in badge.state_label.text()
+    window.erut._set_erut_online(True)
     assert "연결됨" in badge.state_label.text()
 
     window.erut._set_connected(False)
     assert "연결 안 됨" in badge.state_label.text()
+    window.erut._set_connected(True)                # 다시 붙으면 브릿지는 다시 확인한다
+    assert "브릿지 확인 중" in badge.state_label.text()
+    window.erut._set_connected(False)
 
     window.erut._halted = True
     window.erut.link_halted.emit("같은 장치 ID")

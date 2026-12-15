@@ -163,7 +163,9 @@ python3 mqtt_test/erut_sim.py
   홀더 채널 수(비우면 안 실음), Job ID 시작(구역마다 끝 숫자 + 1, 보낼 때 검사 시작 시각 `-t…Z` 를 붙인다 — if-0.15).
 - **미리보기** — 펼친 검사면 위 구역. 눌러서 지금 구역을 고른다(노랑 = 지금, 초록 = 끝남, 빨강 테두리 = 모재 밖).
 - **명령** — 접속 확인 query · 캘리브레이션 calibrate · 준비 prepare · 시작 start · 마킹 mark · 홈 home ·
-  일시정지 pause · 재개(리스타트) resume · 정지(스탑) abort · 리셋 reset. prepare · start · mark 는 지금 구역으로 보낸다.
+  일시정지 pause · 재개(리스타트) resume · 정지(스탑) abort · 리셋(장애 해제) reset · 작업 완료 initialize.
+  prepare · start · mark 는 지금 구역으로 보낸다. initialize(if-0.17)는 처음 자리로 거둔다 — 그 자리에서 로봇 홈 →
+  리프트 0 → 리프트 초기화(차량 PLC) → 팔 파킹 → 아웃트리거 올림 뒤 evt/complete(action=initialize).
 - **▶ 자동 진행** — 지금 구역부터 끝까지 아래 순서를 밟는다(원점이 잡혀 있으면 캘리브레이션은 건너뛸 수 있다).
   각 답을 기다렸다 넘어가고, 거절 · 실패(3xx~5xx)나 시간 초과면 까닭을 남기고 멈춘다.
 

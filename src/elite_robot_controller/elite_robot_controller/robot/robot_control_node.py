@@ -217,6 +217,9 @@ class RobotControlNode(Node):
         self.create_subscription(Int32, 'robot/command/speed_ratio', self.cb_speed_ratio, 10)
         self.create_subscription(
             Int32, 'robot/command/scan_speed_ratio', self.cb_scan_speed_ratio, 10)
+        # 363 = 탐촉자 중심 스캔 속도 [0.1 mm/s] — v7 스캔 줄이 플랜지 속도로 바꾼다(2026-12-15).
+        self.create_subscription(
+            Int32, 'robot/command/scan_probe_speed', self.cb_scan_probe_speed, 10)
         # 조그는 레지스터가 아니라 30001 스크립트로 처리한다.
         # 값의 부호가 방향, 절댓값이 축 번호(1~6)이며 0은 정지다.
         self.create_subscription(Int32, 'robot/command/jog_joint', self.cb_jog_joint, 10)
@@ -688,6 +691,15 @@ class RobotControlNode(Node):
         간다(v6, 2026-11-04). 조그 속도도 바뀌지 않는다.
         """
         self._write_topic('scan_speed_ratio', Int32(data=max(2, min(100, int(msg.data)))))
+
+    def cb_scan_probe_speed(self, msg):
+        """탐촉자(프로브) 중심 스캔 속도 [0.1 mm/s] — 레지스터 363 (2026-12-15). 0 = 쓰지 않음(307 을 쓴다).
+
+        v7 스캔 줄이 이 줄의 곡률 중심에서 잰 반지름으로 플랜지 속도를 계산해, 프로브 중심이 받은 속도로
+        벽 위를 지나게 한다(프로브 150 mm/s · 플랜지 240 mm/s 에서 자른다). 0.1 mm/s 단위라 307(정수 %)의
+        반올림 오차가 없다.
+        """
+        self._write_topic('scan_probe_speed', Int32(data=max(0, min(1500, int(msg.data)))))
 
     def _jog_scale(self):
         """속도 비율(2~100 %)을 배율로 바꾼다."""

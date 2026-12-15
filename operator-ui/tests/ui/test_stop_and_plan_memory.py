@@ -7,7 +7,8 @@ import pytest
 from smr_operator_ui.app import OperatorWindow
 from smr_operator_ui.services.tpac_bridge.robot_map import RobotData
 
-SCAN = {"pitch_left": 25, "pitch_right": 35, "speed_mm_s": 40, "speed_pct": 40, "overlap": 10}
+# speed_mm_s = 스캔 속도(탐촉자 중심, 시험 창은 노그리퍼라 40 mm/s = 40 %), speed_pct = 전체 속도 막대.
+SCAN = {"pitch_left": 25, "pitch_right": 35, "speed_mm_s": 40, "speed_pct": 100, "overlap": 10}
 JOB = {"job_id": "jb-mem", "surface": "outer", "geometry": {"shape": "cylinder", "diameter": 1300, "height": 800},
        "area": {"start": {"x": 0, "y": 0}, "end": {"x": 300, "y": 200}}, "scan": SCAN}
 
@@ -24,6 +25,9 @@ def _window(qtbot, monkeypatch):
     window.erut.publish_event = lambda *a, **k: True
     window.erut.publish_res = lambda *a, **k: True
     window.erut_session._calibrated = True
+    # 설정은 비동기로 읽힌다 — 다 읽은 뒤 홀더를 노그리퍼로 둔다(100 mm/s = 100 %, 스캔 속도 환산이 순서를 안 타게).
+    qtbot.waitUntil(lambda: not window._initial_scopes, timeout=5000)
+    window._work_area_extra = {**window._work_area_extra, "eoat_type": 0.0}
     window._robot_link_up = True
     window.main_screen.orbit_view.set_target_dimensions(1.3, 0.8)
     return window, sent

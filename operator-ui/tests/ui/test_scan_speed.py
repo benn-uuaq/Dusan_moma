@@ -8,7 +8,8 @@
 
 from smr_operator_ui.app import OperatorWindow
 
-SCAN = {"pitch_left": 40, "pitch_right": 40, "speed_mm_s": 40, "speed_pct": 40, "overlap": 0}
+# speed_mm_s = 스캔 속도(탐촉자 중심), speed_pct = 전체 속도 막대(2026-12-15). 시험 창은 노그리퍼라 100 mm/s = 100 %.
+SCAN = {"pitch_left": 40, "pitch_right": 40, "speed_mm_s": 40, "speed_pct": 100, "overlap": 0}
 JOB = {"job_id": "jb-speed", "surface": "outer", "geometry": {"shape": "cylinder", "diameter": 1300, "height": 800},
        "area": {"start": {"x": 0, "y": 0}, "end": {"x": 300, "y": 200}}, "scan": SCAN}
 
@@ -23,6 +24,9 @@ def _window(qtbot, monkeypatch, ok: bool = True):
     window.erut.publish_event = lambda *a, **k: True
     window.erut.publish_res = lambda *a, **k: True
     window.erut_session._calibrated = True
+    # 설정은 비동기로 읽힌다 — 다 읽은 뒤 홀더를 노그리퍼로 둔다(100 mm/s = 100 %, 스캔 속도 환산이 순서를 안 타게).
+    qtbot.waitUntil(lambda: not window._initial_scopes, timeout=5000)
+    window._work_area_extra = {**window._work_area_extra, "eoat_type": 0.0}
     window.main_screen.orbit_view.set_target_dimensions(1.3, 0.8)
     window._push_work_area_to_robot = lambda *values: None
     return window, sent
@@ -45,7 +49,7 @@ def _alarms(window):
 def test_erut_speed_is_shown_under_the_speed_bar(qtbot, monkeypatch) -> None:
     window, sent = _window(qtbot, monkeypatch)
     _prepare(window)
-    assert _scan_writes(sent) == [40]
+    assert set(_scan_writes(sent)) == {40}, "speed_pct(전체 속도)를 걸 때 307 을 같은 값으로 다시 맞출 수 있다"
     text = window.main_screen.speed_bar.scan_text()
     # mm/s 는 홀더 중심 기준(if-0.15) — 100 % = window._scan_speed_max()
     assert "40 %" in text and f"{window._scan_speed_max() * 0.4:.0f} mm/s" in text and "ERUT" in text

@@ -232,6 +232,6 @@ def test_sim_sends_mount_height_only_when_given_and_rcs_takes_it(session):
     assert taken == [410.0]
 
 
-def test_sim_is_if_0_16_and_compares_versions_field_by_field():
-    assert sim.INTERFACE_VERSION == "0.16"
+def test_sim_is_if_0_17_and_compares_versions_field_by_field():
+    assert sim.INTERFACE_VERSION == "0.17"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()

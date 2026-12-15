@@ -213,9 +213,19 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
     ("outrigger requires stationary wheels and no simultaneous lift request",
      "아웃트리거는 바퀴가 서 있고 리프트 명령을 함께 보내지 않을 때만 움직입니다"),
     ("outrigger blocked: lift target is still active", "리프트가 목표로 가는 중이라 아웃트리거를 움직이지 않습니다"),
-    ("manual initialization requires a separate request and idle lift",
-     "원점/초기화는 다른 수동 명령 없이 따로, 리프트가 멈춰 있을 때만 보냅니다"),
-    ("manual initialization write pending", "앞서 보낸 원점/초기화를 PLC 에 쓰는 중입니다 — 잠시 뒤 다시"),
+    # 초기화(cmd_init → DM105) — AGV 판 2026-12-15 부터 자동 모드(2)에서도 받는다(옛 판 문구 「manual initialization …」
+    # 도 아래 열쇠에 걸린다).
+    ("initialization requires a separate request and idle lift",
+     "리프트 초기화는 다른 수동 명령 없이 따로, 리프트 · 아웃트리거가 멈춰 있을 때만 보냅니다"),
+    ("AUTO initialization write pending",
+     "리프트 초기화를 PLC 에 쓰는 중이라 다른 동작을 받지 않습니다 — 잠시 뒤 다시"),
+    ("initialization write pending", "앞서 보낸 리프트 초기화를 PLC 에 쓰는 중입니다 — 잠시 뒤 다시"),
+    ("AUTO initialization requires stationary STOP or HOLD and idle lift",
+     "자동 모드의 리프트 초기화는 차량이 정지(STOP) · HOLD 로 서 있고(바퀴 정지) 리프트가 멈춰 있을 때만 됩니다"
+     "(주행 · 리프트 작업 · QR 정렬이 없어야 합니다)"),
+    ("AUTO only accepts cmd_init=1 through manual_command",
+     "자동 모드(2)에서 수동 명령은 리프트 초기화만 받습니다 — 조그 · 아웃트리거 · 수동 리프트는 차량 조작반을 "
+     "수동으로 바꾼 뒤 누르세요"),
     ("manual mode required",
      "차량 PLC 가 수동 모드가 아닙니다(DM001 이 0 · 1 이 아님 — 자동이면 2). 차량 조작반에서 "
      "「주행 수동」(1 — 주행) 또는 「COBOT 수동」(0 — 아웃트리거 · 리프트)으로 바꾼 뒤 누르세요"),

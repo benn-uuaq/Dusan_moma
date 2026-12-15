@@ -111,7 +111,7 @@ class ManualScreen(BaseScreen):
     stop_requested / reset_requested).
     앱이 차량 제어가 'ROS 차량 노드'이고 상태가 들어올 때만 버튼을 연다.
     버튼은 잠그지 않는다(2026-12-09) — 누를 때 앱의 `blocker(kind)` 로 묻고, 안 되면 보내지 않고
-    `refused` 로 까닭을 알린다(앱이 팝업으로 안내). kind: drive · lift · outrigger_set · outrigger_release · pose.
+    `refused` 로 까닭을 알린다(앱이 팝업으로 안내). kind: drive · lift · outrigger_set · outrigger_release · pose · init.
     set_interlock 은 안내 줄과, 조그 중 인터락이 걸리면 조그를 놓는 데만 쓴다.
     """
 
@@ -139,7 +139,7 @@ class ManualScreen(BaseScreen):
         #: 누를 때 묻는 거절 까닭 — 앱이 바꿔 넣는다(모드 · 로봇 자세). 기본은 set_interlock 으로 받은 까닭.
         self.blocker = self._interlock_block
         self.confirm = lambda text: QMessageBox.question(
-            self, "차량 원점/초기화", text,
+            self, "차량 수동 제어 확인", text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
         self._repeat = QTimer(self)
@@ -185,8 +185,15 @@ class ManualScreen(BaseScreen):
         self.stop_button.setMinimumHeight(56)
         self.stop_button.clicked.connect(self._stop)
         l.addWidget(self.stop_button)
+        # 리프트 초기화(2026-12-16) — ManualCommand(cmd_init = 1) → PLC DM105. AGV 판 2026-12-15 부터 자동 모드에서도
+        # 받는다(차량 STOP · HOLD, 바퀴 · 리프트 정지). 예전 「원점/초기화」(차량 상태 카드)를 여기로 옮겼다.
+        self.init_button = QPushButton("리프트 초기화")
+        self.init_button.setMinimumHeight(48)
+        self.init_button.clicked.connect(self._init)
+        l.addWidget(self.init_button)
         note = QLabel("아웃트리거가 고정돼 있을 때만 움직입니다. 「정지」로 그 자리에 섭니다. 수동 속도는 PLC 가 "
-                      "정합니다(차량 설정 「리프트 속도」는 자동 작업용).")
+                      "정합니다(차량 설정 「리프트 속도」는 자동 작업용). 「리프트 초기화」는 로봇이 홈이고 차량이 "
+                      "정지 · HOLD 일 때 — 리프트를 0 mm 로 내린 뒤 하세요.")
         note.setObjectName("Muted"); note.setWordWrap(True)
         l.addWidget(note)
         l.addStretch()
@@ -228,10 +235,8 @@ class ManualScreen(BaseScreen):
         st.addLayout(sg)
         tools = QHBoxLayout()
         self.reset_button = QPushButton("오류 리셋")
-        self.init_button = QPushButton("원점/초기화")
         self.reset_button.clicked.connect(self.reset_requested)
-        self.init_button.clicked.connect(self._init)
-        tools.addWidget(self.reset_button); tools.addWidget(self.init_button)
+        tools.addWidget(self.reset_button)
         st.addStretch()
         st.addLayout(tools)
         # 차량 위치 다시 맞추기(ResetOdometry, AGV 판 2026-11-20) — 위 「위치 x / y / yaw」를 이 값으로.
@@ -431,7 +436,12 @@ class ManualScreen(BaseScreen):
         self.hold_lamp.setToolTip(tip)
 
     def _init(self) -> None:
-        if self.confirm("차량 원점/초기화를 보냅니다(수동 모드에서만 동작)."):
+        """리프트 초기화 — 앱의 blocker("init")가 로봇 홈 · 차량 상태를 먼저 본다."""
+        if not self._allowed("init"):
+            return
+        height = self.lift_value.text()
+        if self.confirm(f"리프트 초기화를 보냅니다(PLC 초기화 DM105). 리프트가 짧게 오르내리며 기준을 다시 잡습니다.\n\n"
+                        f"지금 리프트 {height} — 0 mm 로 내린 뒤 하는 것이 좋습니다. 보낼까요?"):
             self._send({"cmd_init": 1})
 
     def _reset_odometry(self) -> None:

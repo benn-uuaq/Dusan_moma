@@ -72,7 +72,7 @@ SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 #: if-0.15 부터 탐촉자(홀더) 중심이 검사면을 지나는 속도(호 길이 기준)다 — 팔 끝 속도가 아니다.
 SCAN_SPEED_MAX_DEFAULT = 100.0
 #: 이 시뮬레이터가 따르는 규격 판 — 장비 evt/info interface_version 과 견주어 로그에 보인다.
-INTERFACE_VERSION = "0.16"
+INTERFACE_VERSION = "0.17"
 
 
 def job_stamp(seconds: float | None = None) -> str:
@@ -589,7 +589,9 @@ class ErutSimApp:
              ("준비 prepare", "prepare"), ("시작 start", "start"), ("마킹 mark", "mark"),
              ("홈 home", "home")),
             (("일시정지 pause", "pause"), ("재개 · 리스타트 resume", "resume"),
-             ("정지 · 스탑 abort", "abort"), ("리셋 reset", "reset")),
+             ("정지 · 스탑 abort", "abort"), ("리셋 reset", "reset"),
+             # 3S 확장(2026-12-16) — 모든 작업이 끝났다: 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림.
+             ("작업 완료 initialize", "initialize")),
         )
         for r, row in enumerate(rows):
             for c, (label, action) in enumerate(row):
