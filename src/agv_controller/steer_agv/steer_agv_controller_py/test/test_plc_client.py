@@ -9,7 +9,7 @@ import pytest
 
 from steer_agv_controller_py.cpu_temperature import UNAVAILABLE, read_cpu_temperature_word
 
-from steer_agv_controller_py.plc_client import PlcClient, PlcCodec, PlcSnapshot, stopped_words
+from steer_agv_controller_py.plc_client import OutriggerRequest, PlcClient, PlcCodec, PlcSnapshot, stopped_words
 
 
 def test_fast_feedback_uses_low_word_first_and_signed_steering():
@@ -175,23 +175,37 @@ def test_release_is_revoked_until_new_request_after_lift_motion(monkeypatch, cha
     slow = PlcCodec.decode_slow_data((0,) * 50)
     client._publish(PlcSnapshot(connected=True, fast=fast, slow=slow))
     parked = client.take_latest_snapshot()
-    release = {**stopped_words(), 127: 1}
+    release = OutriggerRequest(127, parked.lift_departures)
     cache = stopped_words()
     writes = []
     monkeypatch.setattr(client, "_write", lambda conn, addr, word: writes.append((addr, word)))
-    client.submit(parked, release, manual_command=True)
+    client.submit(parked, stopped_words(), manual_command=True, outrigger_request=release)
     client._flush_one(None, cache, float("inf"))
 
+    assert writes == [(127, 1)]
+    release = OutriggerRequest(127, parked.lift_departures)
+    client.submit(parked, stopped_words(), manual_command=True, outrigger_request=release)
     client._publish(replace(parked, fast=replace(fast, **change)))
     client._flush_one(None, cache, float("inf"))
     client._publish(parked)
-    client.submit(parked, release, manual_command=True)  # 과거 원점 피드백으로 만든 출력
+    client.submit(parked, stopped_words(), manual_command=True, outrigger_request=release)  # 과거 원점 피드백으로 만든 출력
     client._flush_one(None, cache, float("inf"))
-    assert writes == [(127, 1), (127, 0)]
+    assert writes == [(127, 1)]
 
-    client.submit(client.take_latest_snapshot(), release, manual_command=True)
+    current = client.take_latest_snapshot()
+    fresh = OutriggerRequest(127, current.lift_departures)
+    client.submit(current, stopped_words(), manual_command=True, outrigger_request=fresh)
     client._flush_one(None, cache, float("inf"))
-    assert writes[-1] == (127, 1)
+    client._flush_one(None, cache, float("inf"))
+    assert writes == [(127, 1), (127, 1)]
+
+
+@pytest.mark.parametrize("address", [126, 127])
+def test_outrigger_is_plc_cleared_only(address):
+    assert address not in stopped_words()
+    with pytest.raises(ValueError):
+        PlcCodec.build_write_request(address, 0)
+    assert PlcCodec.build_write_request(address, 1) == f"WR DM{address} 1\r".encode()
 
 
 def test_lift_writes_follow_requests_and_discard_superseded_targets(monkeypatch):

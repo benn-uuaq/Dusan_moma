@@ -225,6 +225,9 @@ class AgvControllerNode(Node):
             raise ValueError("PLC writes disabled")
         if self.pending_reset:
             raise ValueError("PLC RESET pending")
+        if (self.jobs.manual_mode == 2 and self.jobs.init_request is not None
+                and not self.jobs.init_request.done()):
+            raise ValueError("AUTO initialization write pending")
         self.safety.check_motion(sample, now, require_auto_ready=require_auto_ready)
 
     def set_job(self, r, s, now):
@@ -594,7 +597,9 @@ class AgvControllerNode(Node):
             align = self.jobs.align
             guide = align.guide_request if align and align.state == "RUNNING" else None
             self._plc.submit(s, words, lift_request=lift_request, guide_request=guide,
-                             manual_command=manual_command, init_request=self.jobs.init_request)
+                             manual_command=manual_command, init_request=self.jobs.init_request,
+                             outrigger_request=self.jobs.outrigger_request,
+                             stop_speed_tolerance=self.config["stop_speed_tolerance"])
         if self._plc and (driving or self.profile_job is not None):
             self.record_drive_profile(s, words, now, driving, moved, sample_dt, fault or self.safety.latched)
 

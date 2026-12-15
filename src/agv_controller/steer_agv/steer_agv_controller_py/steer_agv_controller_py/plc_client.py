@@ -2,7 +2,7 @@
 
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from math import isfinite, radians
 import socket
@@ -45,6 +45,13 @@ class FastFeedback:
     def lift_parked(self) -> bool:
         """아웃트리거 해제에는 실제 높이 0 mm와 리프트 정지 피드백이 모두 필요하다."""
         return self.lift_height_m == 0.0 and not self.lift_busy
+
+    def permits_initialization(self, stop_speed_tolerance):
+        if self.state not in (0, 2):
+            return False
+        if self.mode == 2:
+            return not self.lift_busy and all(abs(w.speed_mps) <= stop_speed_tolerance for w in self.wheels)
+        return self.mode in (0, 1)
 
     @cached_property
     def invalid_wheel_dms(self) -> tuple[int, ...]:
@@ -121,8 +128,8 @@ class PlcSnapshot:
 
 def stopped_words():
     """통신 지연이나 오류 때 제출할 중립·정지 레지스터 값을 만든다."""
-    # DM124는 PLC가 리프트 이동 완료 후 클리어한다. PC의 중립 출력에서 제외한다.
-    return {103: 0, 106: 0, 109: 0, **dict.fromkeys((120, 121, 122, 123, 125, 126, 127), 0)}
+    # PLC가 직접 클리어하는 기동 워드(DM124, DM126, DM127)는 정지 시에도 0을 쓰지 않는다.
+    return {103: 0, 106: 0, 109: 0, **dict.fromkeys((120, 121, 122, 123, 125), 0)}
 
 
 class PlcCodec:
@@ -147,7 +154,7 @@ class PlcCodec:
             raise ValueError("invalid PLC write")
         if address == 104 and value != 1:
             raise ValueError("RESET only accepts a pulse of 1")
-        if address in (105, 124) and value != 1:
+        if address in (105, 124, 126, 127) and value != 1:
             raise ValueError(f"DM{address} is set by the PC and cleared by the PLC")
         if address == 103 and value not in (0, 1, 2, 4, 16, 32):
             raise ValueError("invalid DM103 command")
@@ -224,6 +231,14 @@ class PlcCodec:
         )
 
 
+@dataclass(frozen=True)
+class OutriggerRequest:
+    """같은 방향도 접수 건마다 별도의 쓰기 완료 신호를 갖는다."""
+    address: int
+    lift_departures: int
+    event: Future = field(default_factory=Future)
+
+
 class PendingOutput(NamedTuple):
     epoch: int
     submitted_at: float
@@ -233,6 +248,19 @@ class PendingOutput(NamedTuple):
     trigger_address: int
     manual_command: bool
     lift_departures: int
+    stop_speed_tolerance: float
+
+    def permits_trigger(self, sample):
+        if self.trigger_address == 105:
+            return sample.fast.permits_initialization(self.stop_speed_tolerance)
+        if self.trigger_address in (126, 127):
+            f = sample.fast
+            if f.mode != 0 or f.state not in (0, 2):
+                return False
+            if any(abs(w.speed_mps) > self.stop_speed_tolerance for w in f.wheels):
+                return False
+            return self.trigger_address == 126 or sample.permits_outrigger_release(self.lift_departures)
+        return self.trigger_address == 130
 
 
 class PlcClient:
@@ -330,21 +358,35 @@ class PlcClient:
                         self._reset.set_result(False)
                     self._reset = None
 
-    def submit(self, sample, words, lift_request=None, guide_request=None, *, manual_command=False, init_request=None):
+    def submit(self, sample, words, lift_request=None, guide_request=None, *, manual_command=False,
+               init_request=None, outrigger_request=None, stop_speed_tolerance=0.0):
         """읽었던 인터록 세대가 아직 같을 때만 희망 출력을 등록한다."""
         with self._lock:
             if self._writes_enabled and sample.connected and sample.interlock_epoch == self._snapshot.interlock_epoch:
                 mode = sample.fast.mode
+                # 단발 명령은 일반 출력 캐시를 거치지 않고 요청별로 한 번만 실행한다.
+                if 126 in words or 127 in words:
+                    raise ValueError("DM126/127 require an outrigger request")
+                trigger, address = guide_request, 130
+                departures = sample.lift_departures
+                if manual_command and init_request is not None and mode in (0, 1, 2):
+                    trigger, address = init_request, 105
+                elif manual_command and outrigger_request is not None and mode == 0:
+                    if outrigger_request.address not in (126, 127):
+                        raise ValueError("invalid outrigger address")
+                    trigger, address = outrigger_request.event, outrigger_request.address
+                    departures = outrigger_request.lift_departures
                 manual_command = manual_command and mode in (0, 1)
                 if not (sample.fast.auto_ready and self._snapshot.fast.auto_ready):
                     # DM031=0이어도 형상 설정과 해당 모드의 수동 서비스 출력만 통과시킨다.
                     allowed = [110, 111]
                     if manual_command:
-                        allowed.extend((108, 126, 127) if mode == 0 else range(120, 124))
+                        allowed.extend((108,) if mode == 0 else range(120, 124))
                     if not manual_command or mode != 0:
                         lift_request = None
                     words = {**stopped_words(), **{a: words[a] for a in allowed if a in words}}
-                    guide_request = None
+                    if address == 130:
+                        trigger = None
                 now = monotonic()
                 previous = self._desired
                 if (lift_request is None or previous is None or previous.epoch != sample.interlock_epoch
@@ -355,8 +397,7 @@ class PlcClient:
                 if lift_request is not None and (previous is None or previous.lift_request != lift_request):
                     self._lift_writes.append(lift_request)
                 self._desired = PendingOutput(sample.interlock_epoch, now, dict(words), lift_request,
-                                              init_request if manual_command else guide_request,
-                                              105 if manual_command else 130, manual_command, sample.lift_departures)
+                                              trigger, address, manual_command, departures, stop_speed_tolerance)
 
     def request_reset(self):
         """RESET 1회 쓰기를 예약하고 PLC OK 결과를 받을 Future를 반환한다."""
@@ -458,8 +499,6 @@ class PlcClient:
         manual_start = bool(active and lift_write is not None and 108 in words
                             and sample.fast and sample.fast.mode in (0, 1))
         outputs = {**words, 124: 1} if manual_start else words
-        if outputs.get(127) and not sample.permits_outrigger_release(desired.lift_departures):
-            outputs = {**outputs, 127: 0}
         order = sorted(outputs, key=lambda a: (
             0 if a == 103 and outputs[a] in (0, 4) else
             1 if (120 <= a <= 127 or a == 106) and outputs[a] == 0 else
@@ -499,14 +538,14 @@ class PlcClient:
                         self._lift_writes.popleft()
             if monotonic() - now >= self._fast_period:
                 break
-        # 준비 워드가 수락되면 요청당 한 번만 DM105(수동 초기화) 또는 DM130(ALIGN)을 쓴다.
-        # 두 주소는 PLC가 클리어하므로 중립 출력이나 변경 감지 캐시에 넣지 않는다.
+        # 준비 워드 수락 후 초기화·아웃트리거·ALIGN 기동을 요청별로 한 번만 쓴다.
+        # PLC가 직접 클리어하므로 중립 출력이나 변경 감지 캐시에 넣지 않는다.
         if active and desired.trigger is not None and not desired.trigger.done():
             event = desired.trigger
             with self._lock:
                 latest = self._desired
                 ready = (latest and latest.epoch == sample.interlock_epoch and latest.trigger is event
-                         and (desired.trigger_address != 105 or sample.fast.state in (0, 2))
+                         and latest.permits_trigger(sample)
                          and monotonic() - latest.submitted_at < self._command_timeout
                          and all(cache.get(a) == v for a, v in latest.words.items()))
                 send = ready and event.set_running_or_notify_cancel()

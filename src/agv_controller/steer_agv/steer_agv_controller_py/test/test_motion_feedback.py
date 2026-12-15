@@ -28,7 +28,7 @@ def test_manual_text_switches_are_validated_before_driving():
     request = SimpleNamespace(cmd_mv_fwd="true", cmd_mv_rear="false", cmd_trn_left="false",
                               cmd_trn_right="true", cmd_init=0, cmd_mv_lift=0, cmd_outrg_set=0)
     manager.set_manual(request, sample, 1.0)
-    assert manager.manual == {120: 1, 121: 0, 122: 0, 123: 1, 126: 0, 127: 0}
+    assert manager.manual == {120: 1, 121: 0, 122: 0, 123: 1}
     request.cmd_mv_rear = "true"
     with pytest.raises(ValueError, match="opposing"):
         manager.set_manual(request, sample, 1.1)
