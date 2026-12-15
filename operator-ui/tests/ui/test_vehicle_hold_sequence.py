@@ -97,13 +97,18 @@ def test_robot_scan_start_secures_first(window) -> None:
     assert ("scan_go", 0) in starts, "고정되면 스캔 시작을 잇는다"
 
 
-def test_robot_ready_signal_needs_hold_in_auto_mode(window, monkeypatch) -> None:
+def test_robot_ready_signal_in_auto_mode_takes_outriggers_down(window, monkeypatch) -> None:
+    """자동 모드도 아웃트리거가 내려가 서 있으면(STOP · HOLD) 고정이다(2026-12-15 — 예전에는 HOLD 만 봤다)."""
     from smr_operator_ui.services import vehicle_client
     window.outrigger.backend._position = 1.0
     _status(window, state="STOP", hold="SET")
-    assert not window._vehicle_secured(), "자동 모드 — STOP 에 아웃트리거만 내려간 것은 고정이 아니다"
+    assert window._vehicle_secured(), "자동 모드 — 아웃트리거가 내려간 STOP 도 고정이다"
     _status(window, state="HOLD", hold="SET")
     assert window._vehicle_secured()
+    _status(window, state="STOP", hold="RELEASE")
+    assert not window._vehicle_secured()
+    _status(window, state="FINISH", hold="SET")
+    assert not window._vehicle_secured()
     monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 0))
     _status(window, state="STOP", hold="SET")
     assert window._vehicle_secured(), "수동 모드는 조작반에서 내린 아웃트리거(STOP)도 고정이다"

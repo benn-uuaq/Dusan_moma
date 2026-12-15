@@ -64,7 +64,7 @@ from smr_operator_ui.services.agv_node_supervisor import AgvNodeSupervisor
 from smr_operator_ui.services.link_probe import LinkProbe, ping, probe_tcp
 from smr_operator_ui.services.settings_repository_file import JsonFileSettingsRepository
 from smr_operator_ui.services.vehicle_adapters import (
-    VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter,
+    VehicleAmrAdapter, VehicleFinishAdapter, VehicleLiftAdapter, VehicleOutriggerAdapter, vehicle_fixed,
 )
 from smr_operator_ui.services.vehicle_client import (
     PARMS_RESULT, PARMS_SERVICE, PLC_COMM_LOST, PLC_MODE_NAMES, PLC_STATE_NAMES, VehicleClient, explain_reject,
@@ -3169,11 +3169,15 @@ class OperatorWindow(QMainWindow):
 
     # ---- 차량을 RCS 가 스스로 고정한다(2026-12-09) ----------------------------------------
     def _vehicle_needs_hold(self) -> bool:
-        """실제 차량 · 자동 모드인데 HOLD(아웃트리거 고정)가 아닌가 — 로봇이 309 를 기다리는 동작 전에 본다."""
+        """실제 차량 · 자동 모드인데 고정이 아닌가 — 로봇이 309 를 기다리는 동작 전에 본다.
+
+        아웃트리거가 내려가 차량이 서 있으면(STOP · HOLD) 고정이다(2026-12-15) — 예전에는 HOLD 가 아니면 거리 0
+        작업을 걸었고, 아웃트리거가 내려간 STOP 이면 그 작업이 아웃트리거를 풀었다 다시 내렸다(현장에서 HOLD 까지
+        못 가 로봇이 출발하지 못함). 자동 리프트는 따로 HOLD 를 만든다(VehicleLiftAdapter).
+        """
         if self.amr.active != "vehicle" or self.vehicle.plc_mode != 2:
             return False
-        status = self.vehicle.last_status
-        return not (status.get("state") == "HOLD" and status.get("hold") == "SET")
+        return not vehicle_fixed(self.vehicle.last_status or {})
 
     def _secure_vehicle_then(self, label: str, then) -> bool:
         """차량이 HOLD 가 아니면 거리 0 작업으로 고정한 뒤 then(). 고정이 필요 없으면 False(then 은 부르지 않는다).
@@ -6463,8 +6467,9 @@ class OperatorWindow(QMainWindow):
         status = self.vehicle.last_status
         if not self.vehicle.online or not status:
             return "차량 상태가 들어오지 않습니다(AGV 노드 · PLC 연결 확인)"   # 확인할 수 없다
-        # 자동 모드는 HOLD 여야 한다(2026-12-09) — STOP 에 아웃트리거만 내려가 있으면 리프트 · 출발이 모두 거절돼
-        # 로봇이 팔을 뻗은 뒤 차량 단계에서 멈춘다. 수동 모드는 조작반에서 내린 아웃트리거(STOP)도 받는다.
+        # 아웃트리거가 내려가 차량이 서 있으면(STOP · HOLD) 고정이다 — 자동 모드도 HOLD 까지 요구하지 않는다
+        # (2026-12-15 현장: HOLD 를 만들려고 아웃트리거를 풀었다 다시 내렸는데 HOLD 가 안 돼 로봇이 309 를 못 받았다).
+        # 자동 리프트만 HOLD 가 필요하다 — 리프트 어댑터가 그때 HOLD 를 만든다.
         mode = self.vehicle.plc_mode
         if mode == 1:
             return "차량 PLC 모드가 「주행 수동」(1)입니다"       # 로봇을 움직이지 않는다(2026-12-09)
@@ -6473,10 +6478,8 @@ class OperatorWindow(QMainWindow):
         code = int(status.get("error_code", 0) or 0)
         if code:
             return f"차량 오류 {code} 가 걸려 있습니다"
-        states = ("HOLD",) if mode == 2 else ("STOP", "HOLD")
-        if status.get("state") not in states:
-            want = "HOLD" if mode == 2 else "정지(STOP) · HOLD"
-            return f"차량이 {want} 상태가 아닙니다(지금 {status.get('state') or '?'})"
+        if status.get("state") not in ("STOP", "HOLD"):
+            return f"차량이 정지(STOP) · HOLD 상태가 아닙니다(지금 {status.get('state') or '?'})"
         # 2026-11-17 에 더한 칸 — 모르면(칸 없음) 조건에서 뺀다.
         if status.get("estop", False):
             return "차량 비상정지가 눌려 있습니다"

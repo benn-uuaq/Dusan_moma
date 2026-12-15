@@ -602,7 +602,7 @@ def test_auto_outrigger_on_stop_with_outriggers_down_releases_then_holds(car, qt
     out, _lift = _auto_pair(car)
     got = _spy(out)
     car.status(state="STOP", hold="SET", lift_h=0.0)
-    out.move_to(1)
+    out.move_to(1, hold_required=True)            # 리프트 앞 — HOLD 가 필요하다
     assert car.calls == [("finish",)]
     car.status(state="STOP", hold="RELEASE", lift_h=0.0)
     assert len(car.calls) == 1, "FINISH 상태를 보기 전에는 작업을 보내지 않는다"
@@ -619,9 +619,19 @@ def test_auto_outrigger_down_with_the_lift_up_is_refused(car, qtbot) -> None:
     out, _lift = _auto_pair(car)
     got = _spy(out)
     car.status(state="STOP", hold="SET", lift_h=1.2)
-    out.move_to(1)
+    out.move_to(1, hold_required=True)
     assert car.calls == [], "리프트가 올라간 채 아웃트리거를 풀지 않는다"
     assert got["problem"] and "1,200 mm" in got["problem"][0] and "수동" in got["problem"][0]
+
+
+def test_auto_outrigger_down_on_stop_is_fixed_without_release(car, qtbot) -> None:
+    """리프트 앞이 아니면 아웃트리거가 내려간 STOP 은 그대로 고정이다 — 풀지 않는다(2026-12-15 현장)."""
+    out, _lift = _auto_pair(car)
+    got = _spy(out)
+    car.status(state="STOP", hold="SET", lift_h=1.2)
+    out.move_to(1)
+    qtbot.waitUntil(lambda: got["arrived"] == 1, timeout=1000)
+    assert car.calls == [] and not got["problem"]
 
 
 def test_manual_mode_outriggers_down_count_as_secured(car, qtbot) -> None:

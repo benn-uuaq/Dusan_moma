@@ -270,9 +270,9 @@ def test_lift_secures_the_vehicle_itself_when_it_is_not_on_hold(qtbot, tmp_path,
 
 
 def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monkeypatch) -> None:
-    """HOLD 에서 STOP 을 받으면 아웃트리거만 내려간 STOP 이 된다 — 리프트도 출발도 거절되는 상태다. 리프트가
-    내려가 있으면 RCS 가 FINISH 로 풀고 거리 0 작업으로 다시 HOLD 를 만든다. 로봇 고정 확인(309)도 이 상태는
-    고정으로 보지 않는다."""
+    """HOLD 에서 STOP 을 받으면 아웃트리거만 내려간 STOP 이 된다. 로봇에는 고정이다(309 — 2026-12-15) — 고정을
+    다시 해도 풀지 않는다. 자동 리프트는 HOLD 에서만 움직여, 리프트 앞(hold_required)만 RCS 가 FINISH 로 풀고
+    거리 0 작업으로 다시 HOLD 를 만든다(리프트가 내려가 있을 때)."""
     window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vk")
     try:
         with qtbot.waitSignal(window.amr.arrived, timeout=8000):
@@ -280,9 +280,12 @@ def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monke
         window.vehicle.control("STOP")
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "STOP", timeout=3000)
         assert sim.hold == "SET"
-        assert not window._vehicle_secured(), "자동 모드는 HOLD 여야 309 를 준다"
-        with qtbot.waitSignal(window.outrigger.arrived, timeout=15000):
+        assert window._vehicle_secured(), "아웃트리거가 내려가 서 있으면 309 를 준다"
+        with qtbot.waitSignal(window.outrigger.arrived, timeout=3000):
             window.outrigger.move_to(1, " 고정")
+        assert sim.state == "STOP" and sim.hold == "SET", "풀었다 다시 내리지 않는다"
+        with qtbot.waitSignal(window.outrigger.arrived, timeout=15000):
+            window.outrigger.backend.move_to(1, " 고정", hold_required=True)
         assert sim.state == "HOLD" and sim.hold == "SET"
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
         assert window._vehicle_secured()

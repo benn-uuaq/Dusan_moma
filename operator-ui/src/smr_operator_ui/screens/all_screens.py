@@ -414,9 +414,9 @@ class ManualScreen(BaseScreen):
         tip = ""
         if hold == "SET" and state != "HOLD" and self._plc_mode == 2:
             kind, text = "warn", f"아웃트리거만 내려감 — HOLD 아님({state or '?'})"
-            tip = ("자동 모드에서 HOLD 가 아니면 리프트가 거절되고 출발도 안 됩니다. 리프트가 0 mm 면 RCS 가 작업 끝"
-                   "(FINISH) 뒤 거리 0 작업으로 다시 고정합니다. 리프트가 올라가 있으면 차량 조작반을 수동으로 바꿔 "
-                   "리프트를 내린 뒤 자동으로 돌리세요.")
+            tip = ("아웃트리거가 내려가 있어 로봇 작업은 됩니다(차량 고정). 자동 리프트는 HOLD 에서만 움직여, 리프트를 "
+                   "옮겨야 할 때만 RCS 가 작업 끝(FINISH) 뒤 거리 0 작업으로 다시 고정합니다(리프트 0 mm 일 때). "
+                   "리프트가 올라가 있으면 차량 조작반을 수동으로 바꿔 리프트를 내린 뒤 자동으로 돌리세요.")
         elif hold == "SET":
             kind, text = "on", "고정됨" + (" — HOLD" if state == "HOLD" else "")
         elif hold == "RELEASE":

@@ -51,8 +51,18 @@ def vehicle_auto(client) -> bool:
 
 
 def vehicle_held(status: dict) -> bool:
-    """자동 모드에서 리프트 · 로봇 작업을 해도 되는 고정 상태 — HOLD 이고 아웃트리거 고정."""
+    """자동 모드에서 리프트를 움직일 수 있는 고정 상태 — HOLD 이고 아웃트리거 고정(AGV set_lift 가 DM002 = 2 를 본다)."""
     return status.get("state") == "HOLD" and status.get("hold") == "SET"
+
+
+def vehicle_fixed(status: dict) -> bool:
+    """로봇이 일해도 되는 고정 상태 — 아웃트리거가 내려가 있고 차량이 서 있다(STOP · HOLD).
+
+    자동 모드여도 HOLD 까지 요구하지 않는다(2026-12-15 현장): 아웃트리거가 내려가 있으면 차량은 출발할 수 없고
+    (RUNNING 은 DM025 = 0 에서만), PLC 가 로봇 세이프가드를 재설정해 준다. HOLD 는 AGV 에 직접 거는 명령이 없어
+    아웃트리거를 풀었다 거리 0 작업으로 다시 내려야만 생긴다 — 그 우회는 자동 리프트(HOLD 필요)에만 쓴다.
+    """
+    return status.get("hold") == "SET" and status.get("state") in ("STOP", "HOLD")
 
 
 class _VehicleStep(QObject):
@@ -385,23 +395,31 @@ class VehicleOutriggerAdapter(_JobStep):
         super().__init__("아웃트리거", client, parent)
         self._goal = "SET"
         self._release_first = False   # 자동 모드인데 HOLD 없이 아웃트리거만 내려가 있다 — FINISH 로 풀고 다시 고정
+        #: 이번 고정이 HOLD 까지 필요한가 — 자동 리프트 앞에서만(VehicleLiftAdapter). 아니면 아웃트리거가 내려가
+        #: 서 있는 것(STOP · HOLD)으로 고정이다(2026-12-15).
+        self._hold_required = False
 
     def _watched_commands(self) -> tuple[str, ...]:
         return ("set_job", "robot_control", FINISH_RESULT)
 
     def _done(self, status: dict) -> bool:
-        """목표 상태인가. 자동 모드의 고정은 HOLD 까지 봐야 한다 — STOP 에 아웃트리거만 내려가 있으면 리프트가
-        거절된다(2026-12-09). 수동 모드는 아웃트리거만 본다(조작반 · 수동 화면에서 내린 것)."""
+        """목표 상태인가. 자동 모드의 고정은 아웃트리거가 내려가 서 있으면(STOP · HOLD) 된다 — 리프트 앞(hold_required)
+        만 HOLD 까지 본다(STOP 에 아웃트리거만 내려가 있으면 자동 리프트가 거절된다, 2026-12-09). 수동 모드는
+        아웃트리거만 본다(조작반 · 수동 화면에서 내린 것)."""
         if self._goal == "RELEASE":
             return status.get("hold") == "RELEASE"
         if vehicle_auto(self._client):
-            return vehicle_held(status)
+            return vehicle_held(status) if self._hold_required else vehicle_fixed(status)
         return status.get("hold") == "SET"
 
-    def move_to(self, target: float | int, unit: str = "", label: str = "") -> None:
+    def move_to(self, target: float | int, unit: str = "", label: str = "", hold_required: bool = False) -> None:
+        """hold_required — 자동 모드에서 HOLD 까지 만든다(리프트 앞). 아니면 아웃트리거가 이미 내려가 서 있을 때 풀지
+        않고 그대로 고정으로 끝낸다(2026-12-15 — 예전에는 늘 FINISH 로 풀었다 다시 고정했고, 현장에서 HOLD 까지
+        가지 못해 로봇이 차량 고정 확인 309 를 못 받았다)."""
         self._target = float(target)
         self._goal = "SET" if self._target else "RELEASE"
         self._release_first = False
+        self._hold_required = bool(hold_required) and self._goal == "SET"
         self._begin(label or ("고정" if self._goal == "SET" else "해제"))
         self._job_id = ""
         status = self._client.last_status
@@ -587,7 +605,7 @@ class VehicleLiftAdapter(_VehicleStep):
             self.activity.emit(f"[차량] 리프트를 움직이려면 차량이 HOLD(아웃트리거 고정)여야 합니다 — 지금 "
                                f"{status.get('state') or '?'} · 아웃트리거 {status.get('hold') or '?'}. 먼저 고정합니다.")
             self._hook_holder()
-            self.holder.move_to(1, " 고정", label="리프트 전 차량 고정")
+            self.holder.move_to(1, " 고정", label="리프트 전 차량 고정", hold_required=True)
             return
         self._send()
 
