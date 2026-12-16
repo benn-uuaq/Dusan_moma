@@ -1399,6 +1399,15 @@ class OperatorWindow(QMainWindow):
         # 괄호 안은 영점에서의 목표 위치다 — 차량에 보내는 거리는 지금 자리에서의 차이(set_dist)이고, 어댑터가
         # 「이번 이동 ±… mm」로 붙인다(2026-12-10 — 괄호 숫자를 보낸 거리로 읽었다).
         label = f"{name or f'{column}구역'} (영점에서 {distance:,.0f} mm)"
+        # 앞(반시계)으로만 간다 — 목표가 뒤면 QR 을 지나 한 바퀴 돌아간다(2026-12-16). 곡판은 뒤로 갈 수 없다.
+        forward = self._forward_vehicle_target(distance)
+        if forward is None:
+            self._on_vehicle_problem(
+                f"{name or f'{column}구역'} 은(는) 차량 지금 자리({self.amr.position:,.0f} mm)보다 뒤(영점에서 "
+                f"{distance:,.0f} mm)입니다 — 곡판은 감기지 않아 뒤로 가야 하는데, RCS 는 차량을 뒤로 보내지 "
+                "않습니다. 차량을 QR(영점)로 옮겨 캘리브레이션부터 다시 하세요")
+            return
+        distance = forward
         if abs(distance - self.amr.position) <= self.DRIVE_TOLERANCE_MM:
             # 같은 세로 줄(바로 위·아래 구간) — 차량은 그대로 두고 리프트만 옮긴다.
             self.amr.move_to(distance, " mm", label=label)
@@ -1454,10 +1463,32 @@ class OperatorWindow(QMainWindow):
         position = float(self.amr.position)
         if lap <= 0 or self.amr.moving or 0.0 <= position < lap:
             return
+        if self.amr.active == "vehicle" and self._vehicle_amr.paused:
+            return                              # 일시정지로 세워 둔 주행 — 같은 목표로 이어 가야 한다
         self.amr.reset(position % lap)
 
-    #: 이만큼 [mm] 안이면 그 자리로 본다 — 한 바퀴를 다시 돌지 않는다.
-    MARK_SAME_PLACE_MM = 1.0
+    def _forward_vehicle_target(self, target: float) -> float | None:
+        """차량 목표 위치(영점에서 [mm]) → 지금 자리에서 **앞(반시계)으로만** 가는 목표(2026-12-16 사용자).
+
+        RCS 는 차량에 뒤로(−) 가는 거리를 보내지 않는다 — 뒤로 가는 것은 차량이 스스로 위치를 잡는 동작(QR 정렬
+        등)뿐이다. 목표가 지금 자리보다 뒤(영점 쪽이 가깝거나 목표를 지나 있음)면 원통은 QR 을 지나 한 바퀴를 돌아
+        「지금 → QR 가운데 + QR → 목표」만큼 간다. 같은 자리(DRIVE_TOLERANCE_MM 안)면 지금 자리. 곡판은 감기지
+        않아 뒤 목표로 갈 수 없다 — None.
+        """
+        self._wrap_vehicle_position()
+        position = float(self.amr.position)
+        delta = float(target) - position
+        if abs(delta) <= self.DRIVE_TOLERANCE_MM:
+            return position
+        if delta > 0:
+            return float(target)
+        lap = self._vehicle_lap_mm()
+        if lap <= 0:
+            return None
+        forward = delta % lap
+        if forward > lap - self.DRIVE_TOLERANCE_MM:
+            return position
+        return position + forward
 
     def _mark_vehicle_target(self, surface_x: float) -> float:
         """마킹 점 x → 차량 목표 위치. 차량은 스캔처럼 반시계(앞) 방향으로만 돈다(2026-12-16 사용자).
@@ -1465,16 +1496,10 @@ class OperatorWindow(QMainWindow):
         마지막 구역은 구역 가운데에 맞추느라 QR(위치 0)보다 뒤에 서 있다. 점이 그보다 앞(작은 x)이면 뒤로 가지
         않고 QR 을 지나 「지금 위치 → QR 가운데 + QR → 점 가운데」만큼 간다. 곡판은 감기지 않아 그대로다.
         """
-        self._wrap_vehicle_position()
         target = self._vehicle_x(surface_x)
-        lap = self._vehicle_lap_mm()
-        if lap <= 0:
-            return target
-        position = float(self.amr.position)
-        forward = (target - position) % lap
-        if forward > lap - self.MARK_SAME_PLACE_MM:
-            forward = 0.0
-        return position + forward
+        forward = self._forward_vehicle_target(target)
+        # 곡판의 뒤 점은 갈 수 없다 — 목표를 그대로 넘기면 어댑터가 뒤로 가는 이동을 거절해 알린다.
+        return target if forward is None else forward
 
     def _move_lift_for_mark(self, point: dict) -> None:
         """마킹 점 높이로 리프트를 — 팔이 홈에 선 뒤에만(받침대 위면 먼저 되돌린다, 2026-12-16).

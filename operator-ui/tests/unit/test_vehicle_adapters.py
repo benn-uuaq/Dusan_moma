@@ -94,15 +94,15 @@ def test_amr_sets_a_job_then_runs_and_arrives_on_hold(car, qtbot) -> None:
     car.status(state="HOLD", hold="SET", job_id="RCS-0001", set_dist=0.7, mv_dist=0.6965)
     assert got["arrived"] == 1 and not amr.moving and amr.position == 700.0, "5 mm 안이면 도착"
 
-    # 다음 이동은 지금 자리에서의 차이만큼 — 뒤로 가면 음수. job_id 는 늘 새 번호.
+    # 다음 이동은 지금 자리에서의 차이만큼(앞으로만 — 뒤로는 보내지 않는다, 2026-12-16). job_id 는 늘 새 번호.
     said: list[str] = []
     amr.activity.connect(said.append)
-    amr.move_to(500.0, label="2구역 (영점에서 500 mm)")
-    assert car.calls[-1] == ("set_job", "RCS-0002", -0.2, 0.2)
-    assert said[-1] == "[차량] AMR → 2구역 (영점에서 500 mm) — 이번 이동 -200 mm", "알림에 보낸 거리를 보인다"
-    car.status(state="RUNNING", job_id="RCS-0002", set_dist=-0.2, mv_dist=-0.1)
-    car.status(state="HOLD", hold="SET", job_id="RCS-0002", set_dist=-0.2, mv_dist=-0.2)
-    assert said[-1] == "[차량] AMR 2구역 (영점에서 500 mm) 도착", "도착 문구는 그대로"
+    amr.move_to(900.0, label="2구역 (영점에서 900 mm)")
+    assert car.calls[-1] == ("set_job", "RCS-0002", 0.2, 0.2)
+    assert said[-1] == "[차량] AMR → 2구역 (영점에서 900 mm) — 이번 이동 +200 mm", "알림에 보낸 거리를 보인다"
+    car.status(state="RUNNING", job_id="RCS-0002", set_dist=0.2, mv_dist=0.1)
+    car.status(state="HOLD", hold="SET", job_id="RCS-0002", set_dist=0.2, mv_dist=0.2)
+    assert said[-1] == "[차량] AMR 2구역 (영점에서 900 mm) 도착", "도착 문구는 그대로"
 
 
 def test_amr_waits_for_stop_after_registering_in_finish(car, qtbot) -> None:
@@ -642,3 +642,15 @@ def test_manual_mode_outriggers_down_count_as_secured(car, qtbot) -> None:
     out.move_to(1)
     qtbot.waitUntil(lambda: got["arrived"] == 1, timeout=1000)
     assert car.calls == []
+
+
+def test_amr_never_sends_a_backward_distance(car, qtbot) -> None:
+    """RCS 는 차량을 뒤로(−) 보내지 않는다(2026-12-16) — 뒤 목표는 보내지 않고 problem 으로 알린다."""
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    got = _spy(amr)
+    car.status(state="STOP")
+    amr.reset(1000.0)
+    amr.move_to(400.0, " mm", label="뒤 구역")
+    assert not [c for c in car.calls if c[0] == "set_job"], "SetJob 을 보내지 않는다"
+    assert not amr.moving and got["arrived"] == 0
+    assert len(got["problem"]) == 1 and "뒤로 600 mm" in got["problem"][0]

@@ -313,6 +313,13 @@ class VehicleAmrAdapter(_JobStep):
             self._client.control("STOP", job_cancel=True)
         self._target = target
         delta_mm = self._target - self._position
+        if delta_mm < -0.5:
+            # RCS 는 차량을 뒤로(−) 보내지 않는다(2026-12-16 사용자) — 뒤로 가는 것은 차량이 스스로 위치를 잡는
+            # 동작(QR 정렬 등)뿐이다. 앞(반시계)으로 도는 목표는 앱이 만든다 — 여기까지 왔으면 계산 잘못이다.
+            self._begin(label or f"{target:g}{unit}", detail=f" — 이번 이동 {delta_mm:+,.0f} mm")
+            self._fail(f"뒤로 {-delta_mm:,.0f} mm 가는 이동이라 보내지 않았습니다 — RCS 는 차량을 앞(반시계)으로만 "
+                       "보냅니다")
+            return
         speed = self.effective_speed_mps
         travel_ms = (abs(delta_mm) / 1000.0 / speed * 1000.0 * self.TRAVEL_MARGIN
                      if speed > 0 else 0.0)
