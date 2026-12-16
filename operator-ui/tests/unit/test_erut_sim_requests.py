@@ -60,7 +60,8 @@ def test_plate_sections_start_at_the_qr_zero_like_a_cylinder():
     sections = plan.sections()
     assert {s.column for s in sections} == {0, 1, 2}
     assert sections[0].x0 == 0
-    assert plan.geometry() == {"shape": "curved_plate", "diameter": 2500, "height": 6000, "width": 1500}
+    assert plan.geometry() == {"shape": "curved_plate", "diameter": 2500, "height": 6000, "width": 1500,
+                               "mount_height": 0}
 
 
 def test_problems_are_shown_before_sending():
@@ -218,18 +219,37 @@ def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
     assert app._wait is None and len(advanced) == 2, "home 이 되면 prepare 를 보낸다"
 
 
-def test_sim_sends_mount_height_only_when_given_and_rcs_takes_it(session):
-    """if-0.16 거치 높이 — 비우면 칸을 빼고(지어내지 않는다), 넣으면 geometry.mount_height 로 싣는다."""
-    assert "mount_height" not in sim.Plan().geometry()
+def test_sim_always_sends_mount_height_and_rcs_takes_it(session):
+    """거치 높이(= RCS 스캔 시작 높이) — ERUT 는 calibrate · prepare · start 에 늘 싣는다(0 도, Q-61 ERUT 후속).
+    비우면(None) 「칸 없음」 시험이고 화면에 알린다. 구역의 바닥 기준 높이 = 거치 높이 + y."""
+    assert sim.Plan().geometry()["mount_height"] == 0
+    blank = sim.Plan(mount_height=None)
+    assert "mount_height" not in blank.geometry() and "비어" in " ".join(blank.problems())
     plan = sim.Plan(mount_height=410)
     assert plan.geometry()["mount_height"] == 410 and plan.problems() == []
+    assert plan.floor_mm(plan.sections()[1].y0) == 410 + 780
     assert "거치 높이" in " ".join(sim.Plan(mount_height=-1).problems())
     s, _client = session
     taken: list[float] = []
     s.mount_height_reported.connect(taken.append)
-    calibrate = sim.Requests().content("calibrate", plan, plan.sections()[0])
+    requests = sim.Requests()
+    calibrate = requests.content("calibrate", plan, plan.sections()[0])
     assert _send(session, "calibrate", calibrate)["status_code"] == 202
-    assert taken == [410.0]
+    s._calibrate_req_id, s._calibrated = "", True        # 원점을 잡았다고 치고
+    start = requests.content("start", plan, plan.sections()[1])
+    assert start["geometry"]["mount_height"] == 410
+    res = _send(session, "start", start)
+    assert res["status_code"] == 202, res
+    assert taken[:2] == [410.0, 410.0], "calibrate · start 모두 스캔 시작 높이로 받는다"
+
+
+def test_sim_initialize_is_taken_by_rcs(session):
+    """if-0.17 req/initialize — 시뮬레이터 요청(content 는 req_id 뿐)을 RCS 가 202 로 받는다."""
+    s, _client = session
+    content = sim.Requests().content("initialize", sim.Plan(), None)
+    assert set(content) == {"req_id"}
+    assert _send(session, "initialize", content)["status_code"] == 202
+    assert s.activity_state() == "initializing"
 
 
 def test_sim_is_if_0_17_and_compares_versions_field_by_field():
