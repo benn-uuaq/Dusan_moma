@@ -25,11 +25,16 @@
 # =============================================================================
 
 def mk_arc(mid, th):
-  # dus7_probe_l.script 의 al_arc 와 같다: 중앙 접점 mid 에서 호를 따라
-  # th [rad] 돌아간 점(자세 포함). 곡률 중심은 전진 방향의 수평 성분으로 R,
-  # 회전은 그 중심을 지나는 수직축(베이스 Z)으로.
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 돌아간 점(자세 포함). 회전은 곡률 중심을 지나는 수직축(베이스 Z)으로.
+  # 곡률 중심은 dus7_probe_l 이 잡은 값(arc_ox, arc_oy — 실측 3점을 지나는 원, 2026-12-16)을 쓴다 — 스캔 호와
+  # 같은 중심이어야 점이 벽 위에 선다. 중심이 없으면(arc_ok 거짓) 예전처럼 전진 방향의 수평 성분으로 R.
   if (scan_radius <= 0):
     return mid
+  end
+  if (arc_ok):
+    o_t = [arc_ox, arc_oy, 0, 0, 0, 0]
+    return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, th],
+                     pose_trans(pose_inv(o_t), mid)))
   end
   fwd = pose_trans(mid, [0, 0, 1.0, 0, 0, 0])
   dx = fwd[0] - mid[0]
@@ -106,6 +111,37 @@ def mk_press():
 end
 
 
+def mk_face(pose):
+  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 수직축으로 돌려 툴 정면(툴 +Z 의 수평 성분)이 곡률 중심
+  # (arc_ox, arc_oy)을 보게 한다(2026-12-16). 탐촉자 중심 위치는 그대로, 기울기만 바뀐다. 어긋남이 0.2 rad
+  # (약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면(arc_ok 거짓) 그대로.
+  if (arc_ok == False):
+    return pose
+  end
+  fc_tip = pose_trans(pose, eoat_ofs)
+  fc_f = pose_trans(pose, [0, 0, 1.0, 0, 0, 0])
+  fc_dx = fc_f[0] - pose[0]
+  fc_dy = fc_f[1] - pose[1]
+  fc_ox = arc_ox - fc_tip[0]
+  fc_oy = arc_oy - fc_tip[1]
+  if (fc_dx * fc_dx + fc_dy * fc_dy < 0.00000001 or fc_ox * fc_ox + fc_oy * fc_oy < 0.00000001):
+    return pose
+  end
+  fc_a = atan2(fc_oy, fc_ox) - atan2(fc_dy, fc_dx)
+  if (fc_a > 3.14159265):
+    fc_a = fc_a - 6.28318531
+  end
+  if (fc_a < -3.14159265):
+    fc_a = fc_a + 6.28318531
+  end
+  if (fc_a > 0.2 or fc_a < -0.2):
+    return pose
+  end
+  fc_t = [fc_tip[0], fc_tip[1], 0, 0, 0, 0]
+  return pose_trans(fc_t, pose_trans([0, 0, 0, 0, 0, fc_a], pose_trans(pose_inv(fc_t), pose)))
+end
+
+
 def mk_tip_movel(target, blend):
   # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
   # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
@@ -173,6 +209,9 @@ mk_tgt = [mk_tgt[0] + (mk_ax[0] - p_c_pose[0]) * mk_v * 0.001,
           mk_tgt[1] + (mk_ax[1] - p_c_pose[1]) * mk_v * 0.001,
           mk_tgt[2] + (mk_ax[2] - p_c_pose[2]) * mk_v * 0.001,
           mk_tgt[3], mk_tgt[4], mk_tgt[5]]
+
+# 툴 정면이 곡률 중심을 보게 접점 둘레로 기울기만 바로잡는다(2026-12-16 — 스캔 원점과 같다).
+mk_tgt = mk_face(mk_tgt)
 
 # 물러난 자세로 먼저 간다(곡면을 가로지르지 않게 probe 들과 같은 방식).
 mk_stand = pose_trans(mk_tgt, [0, 0, -probe_dist * 0.001, 0, 0, 0])

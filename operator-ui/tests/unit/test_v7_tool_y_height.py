@@ -200,3 +200,81 @@ def test_both_v7_copies_carry_the_same_scripts():
         for path in sorted((TASK / folder).glob("*.script")):
             other = pulled / folder / path.name
             assert other.read_text(encoding="utf-8") == path.read_text(encoding="utf-8"), path.name
+
+
+def _run_seat(name, pre, wall_mm, start_mm, push_mm=0.0):
+    """스캔 줄 출발 전 자리 잡기(2026-12-16). 벽은 가르친 자세의 툴 Z 로 wall_mm 앞이고, 로봇은 start_mm 에서
+    출발한다. 눌림 센서: 적정 = 벽에 닿음, 한계 = 벽에서 3 mm 넘게 더 눌림."""
+    code = _block(TASK / "scripts" / name, f"def {pre}_seat():", f"def {pre}_servo_arc(end_pose):")
+    moves = []
+    current = pose_trans(TAUGHT, [0, 0, start_mm / 1000, 0, 0, 0])
+
+    def depth():
+        return _local(TAUGHT, current)[2] - wall_mm
+
+    def movel(pose, a, v):
+        moves.append(_local(TAUGHT, pose)[2])
+        current[:] = list(pose)
+
+    def start_thread(fn, args, detach_mode=False):
+        movel(pose_trans(TAUGHT, [0, 0, wall_mm / 1000, 0, 0, 0]), 0, 0)      # 달려가다 적정에서 선다
+        return 1
+
+    def fail(code, msg):
+        raise RuntimeError(msg)
+
+    scope = {"get_tool_digital": lambda port: depth() >= -0.05 if port == 0 else depth() > 3.0,
+             "di_touch": 0, "di_limit": 1, "get_actual_tcp_pose": lambda: list(current), "movel": movel,
+             "pose_trans": pose_trans, "start_thread": start_thread, "stop_thread": lambda h: None,
+             "stopl": lambda a: None, "sync": lambda: None, "pose_dist": lambda a, b: 1.0, "seek_limit": 400.0,
+             "seek_step": 2.0, "seek_tries": 80, "push_offset": push_mm, "a_l": 1.0, "v_l": 0.1,
+             f"{pre}_fail": fail}
+    exec(_python(code), scope)
+    scope[f"{pre}_seat"]()
+    return moves, _local(TAUGHT, current)[2]
+
+
+@pytest.mark.parametrize("name, pre", [("dus7_pass_r.script", "sr"), ("dus7_pass_l.script", "sl")])
+def test_a_scan_row_starts_where_the_press_sensor_lights(name, pre):
+    """줄을 출발하기 전에 눌림 센서로 자리를 잡는다 — 계산 위치(0)가 벽에서 4 mm 떠 있으면 벽까지 다가가고,
+    이미 적정이면 움직이지 않고, 너무 눌렸으면(한계) 물러난다. 떠 있다가 붙으면 push_offset 만큼 더 민다."""
+    moves, at = _run_seat(name, pre, wall_mm=4.0, start_mm=0.0)
+    assert at == pytest.approx(4.0, abs=0.01)
+    moves, at = _run_seat(name, pre, wall_mm=0.0, start_mm=1.0)
+    assert moves == [] and at == pytest.approx(1.0, abs=0.01), "이미 적정 — 그대로"
+    moves, at = _run_seat(name, pre, wall_mm=0.0, start_mm=6.0)
+    assert 0.0 <= at <= 3.0, "한계 — 적정 구간까지 물러난다"
+    moves, at = _run_seat(name, pre, wall_mm=4.0, start_mm=0.0, push_mm=2.0)
+    assert at == pytest.approx(6.0, abs=0.01), "떠 있다가 붙었으면 push_offset 만큼 더"
+
+
+def _pose_inv(p):
+    r = _rot(*p[3:])
+    rt = [[r[j][i] for j in range(3)] for i in range(3)]
+    pos = [-sum(rt[i][k] * p[k] for k in range(3)) for i in range(3)]
+    return pos + _rpy(rt)
+
+
+@pytest.mark.parametrize("name, pre", [("dus7_probe_l.script", "al"), ("dus7_mark_point.script", "mk")])
+def test_face_turns_the_tool_toward_the_arc_centre_about_the_probe_centre(name, pre):
+    """원점 · 마킹 자세를 실측 중심에 맞춘다(2026-12-16) — 탐촉자 중심은 그대로 두고 툴 정면(툴 +Z 의 수평
+    성분)이 곡률 중심을 보게 수직축으로만 돈다. 11° 넘게 어긋나면 그대로 둔다."""
+    code = _block(TASK / "scripts" / name, f"def {pre}_face(pose):", f"def {pre}_tip_movel(target, blend):")
+    eoat = [0.0, 0.0, 0.245, 0, 0, 0]
+    scope = {"pose_trans": pose_trans, "pose_inv": _pose_inv, "atan2": math.atan2, "eoat_ofs": eoat,
+             "arc_ok": True}
+    exec(_python(code), scope)
+    face = scope[f"{pre}_face"]
+    tip = pose_trans(TAUGHT, eoat)
+    fwd = _axis(TAUGHT, 2)
+    n = math.hypot(fwd[0], fwd[1])
+    heading = math.atan2(fwd[1], fwd[0]) + math.radians(3.0)           # 실제 중심은 3° 옆
+    scope["arc_ox"], scope["arc_oy"] = tip[0] + 1.25 * math.cos(heading), tip[1] + 1.25 * math.sin(heading)
+    out = face(list(TAUGHT))
+    assert pose_trans(out, eoat)[:3] == pytest.approx(tip[:3], abs=1e-6), "탐촉자 중심은 그대로"
+    f2 = _axis(out, 2)
+    assert math.atan2(f2[1], f2[0]) == pytest.approx(heading, abs=1e-6), "툴 정면이 중심을 본다"
+    assert math.hypot(f2[0], f2[1]) == pytest.approx(n, abs=1e-6), "수직축으로만 돈다(기울기 그대로)"
+    heading = math.atan2(fwd[1], fwd[0]) + math.radians(15.0)
+    scope["arc_ox"], scope["arc_oy"] = tip[0] + 1.25 * math.cos(heading), tip[1] + 1.25 * math.sin(heading)
+    assert face(list(TAUGHT)) == list(TAUGHT), "11° 넘게 어긋나면 그대로"
