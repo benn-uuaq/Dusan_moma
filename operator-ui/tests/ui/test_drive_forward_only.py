@@ -45,3 +45,14 @@ def test_a_plate_target_behind_is_refused(window) -> None:
     window.amr.reset(1000.0)
     assert window._forward_vehicle_target(400.0) is None
     assert window._forward_vehicle_target(1400.0) == pytest.approx(1400.0)
+
+
+def test_vehicle_surface_x_only_while_driving(window) -> None:
+    """if-0.18 Q-68 — 차량이 움직이는 동안만 모재 x 를 낸다(주행 거리 ÷ 궤적 배율, 둘레 안으로 접음)."""
+    assert window._vehicle_surface_x() is None
+    window.amr.reset(1000.0)
+    window.amr.move_to(5000.0, " mm")                  # 더미 차량 — 움직이는 중
+    assert window.amr.moving
+    x = window._vehicle_surface_x()
+    assert x is not None and x == pytest.approx(window.amr.position / window._travel_scale(), rel=0.05)
+    window.amr.cancel()

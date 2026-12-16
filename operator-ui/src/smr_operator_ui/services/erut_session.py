@@ -57,7 +57,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.17"
+INTERFACE_VERSION = "0.18"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -129,7 +129,10 @@ CONTACT_LEAD_MS = 2_000
 #: (evt/info timings.stop_latency_ms — 탭8 51행 · Q-30). 팔은 29999 pause/stop 로
 #: 1초 안에 서고, 차량(0.3 m/s)·리프트도 감속해 서는 데 1~2초다. 상태 확인 주기와
 #: 통신 지연을 더해 넉넉히 잡았다.
-STOP_LATENCY_MS = 5_000
+STOP_LATENCY_MS = 120_000
+#: 2026-12-16 사용자 — 120 초. 초기화의 리프트 초기화 · 아웃트리거 올림은 차량 PLC 가 한 번에 하는 동작이라 중간에
+#: 세우지 않는다(if-0.18 req/initialize 할 일 3 — 그 시간도 여기에 든다, Q-64). abort 는 다 서는 순간 idle 이고
+#: 거두기(홈 · 리프트 0)는 그 뒤 evt/home 으로만 알린다(Q-74).
 #: 일을 시키는 요청이 보낸 시각보다 이만큼 늦게 오면 실행하지 않는다 [s]
 #: (탭2 34행 · 400 E6005 REQUEST_EXPIRED). 세우는 명령은 늦어도 실행한다.
 REQUEST_EXPIRY_S = 10.0
@@ -171,6 +174,22 @@ MSG_HOME_NOT_ALLOWED = ("M1001", "HOME_NOT_ALLOWED")
 MSG_ARC_LIMIT_CLAMPED = ("M2001", "ARC_LIMIT_CLAMPED")
 MSG_AREA_APPLY_PENDING = ("M2002", "AREA_APPLY_PENDING")
 MSG_HOLDER_MISMATCH = ("M2003", "HOLDER_MISMATCH")
+
+#: 원점을 잡을 수 없는 까닭 — E1003 · E1004 의 error.cause(if-0.18). 작업자가 할 일이 다르다.
+CAUSE_AWAY_FROM_ORIGIN = "away_from_origin"      # 원점을 잡을 자리가 아님(QR 앞이 아님 · 주행 중 섬) — 장비를 옮긴다
+CAUSE_MOTION_BLOCKED = "motion_blocked"          # 외부 정지 · 자동 모드 아님 등 — 정지를 푼다
+
+
+def calibration_cause(detail: str) -> str | None:
+    """원점 잡기 실패 까닭 글 → error.cause(if-0.18). 모르면 None(칸을 뺀다)."""
+    text = str(detail or "").lower()
+    if any(key in text for key in ("external stop", "dm031", "automatic", "auto mode", "manual mode",
+                                   "e-stop", "estop", "비상정지", "외부 정지", "자동 모드", "수동 모드")):
+        return CAUSE_MOTION_BLOCKED
+    if any(key in text for key in ("marker", "qr", "observation", "마커")):
+        return CAUSE_AWAY_FROM_ORIGIN
+    return None
+
 
 #: 좌표계가 무효가 되는 순간 내는 장애 (탭2 10행).
 E_CALIBRATION_LOST = ("E1003", "CALIBRATION_LOST")
@@ -368,6 +387,8 @@ class ErutSession(QObject):
         self.position_state: Callable[[], dict] = dict
         # 로봇이 동작 중인가 (RCS 작업·로봇 태스크 실행)
         self.robot_busy: Callable[[], bool] = lambda: False
+        #: 차량이 구역 사이를 옮겨 가는 중이면 그 자리(모재 x [mm]), 아니면 None — evt/progress pos.x(Q-68).
+        self.vehicle_surface_x: Callable[[], float | None] = lambda: None
         #: 이미 처음 자리(팔 받침대 위 · 리프트 0 · 아웃트리거 올림)인가 — initialize 가 200 으로 끝난다(if-0.17).
         self.at_initial_position: Callable[[], bool] = lambda: False
         # 로봇이 한 번에 훑을 수 있는 최대 구간 가로(호 길이)·세로 [mm]. 0 이면
@@ -973,7 +994,7 @@ class ErutSession(QObject):
         self.activity.emit("준비해 둔 구간을 버리고 새 요청을 받습니다.")
         self.job_dropped.emit()
 
-    def invalidate_calibration(self, reason: str = "") -> None:
+    def invalidate_calibration(self, reason: str = "", cause: str | None = CAUSE_AWAY_FROM_ORIGIN) -> None:
         """좌표계를 무효로 돌린다 (탭2 중요사항 23행).
 
         자리를 벗어나거나 옮겨져 좌표계를 더는 믿을 수 없으면 calibrated=false
@@ -986,8 +1007,13 @@ class ErutSession(QObject):
         note = f" — {reason}" if reason else ""
         self.activity.emit(f"캘리브레이션을 무효로 표시했습니다{note}.")
         code, name = E_CALIBRATION_LOST
-        self.raise_error({"code": code, "name": name, "level": "stop",
-                          "recovery": "reset_required", "detail": reason or None})
+        # recovery 는 장비가 정한다(if-0.18) — RCS 는 차량이 QR 앞에 다시 놓였는지 알 수 없어 reset_required 다.
+        # E1003 이 풀려도 calibrated 는 false — 원점은 calibrate 200 으로만 돌아온다.
+        fields = {"code": code, "name": name, "level": "stop",
+                  "recovery": "reset_required", "detail": reason or None}
+        if cause:
+            fields["cause"] = cause
+        self.raise_error(fields)
         self.refresh_info()          # 지름이 무효 — area_limit 을 뺀다
 
     # ---- query --------------------------------------------------------------
@@ -1093,7 +1119,7 @@ class ErutSession(QObject):
             code, name = E_CALIBRATION_FAILED
             self.client.publish_event(
                 "complete", req_id, "calibrate", 500,
-                self._fault_error() or make_error(code, name, detail))
+                self._fault_error() or make_error(code, name, detail, cause=calibration_cause(detail)))
             self._record_last(req_id, "calibrate", 500)
             self.activity.emit(f"ERUT 캘리브레이션 실패를 알렸습니다 — {detail}")
             self.refresh_status()
@@ -1424,6 +1450,10 @@ class ErutSession(QObject):
         plan = self._plan
         ox, oy = (plan.origin_x, plan.origin_y) if plan else (0.0, 0.0)
         x = ox + arc
+        moving_x = self.vehicle_surface_x()
+        if moving_x is not None:
+            # 구역 사이를 옮겨 가는 중 — 팔은 접혀 있어 위치가 그대로다. 차량 자리(모재 x)를 싣는다(if-0.18 Q-68).
+            x, row = float(moving_x), 0.0
         circumference = self._circumference()
         if circumference > 0:
             # 이음매를 넘은 자리는 감긴 자리(0 이상 둘레 미만)로 낸다(탭10 32번).

@@ -252,6 +252,6 @@ def test_sim_initialize_is_taken_by_rcs(session):
     assert s.activity_state() == "initializing"
 
 
-def test_sim_is_if_0_17_and_compares_versions_field_by_field():
-    assert sim.INTERFACE_VERSION == "0.17"
+def test_sim_is_if_0_18_and_compares_versions_field_by_field():
+    assert sim.INTERFACE_VERSION == "0.18"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()

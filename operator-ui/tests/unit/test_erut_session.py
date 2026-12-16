@@ -842,7 +842,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.17"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.18"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1524,7 +1524,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.17"
+    assert infos[-1]["interface_version"] == "0.18"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -2073,7 +2073,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.17"
+    assert content["interface_version"] == "0.18"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}
@@ -2175,3 +2175,32 @@ def test_initialize_forgets_the_calibration_and_the_last_job(session):
                            diameter=2500))
     assert client.res[-1]["status_code"] == 409 and client.res[-1]["error"]["code"] == "E6104", \
         "원점이 없어 calibrate 부터"
+
+
+def test_calibration_errors_carry_a_cause(session):
+    """if-0.18 error.cause — QR 앞이 아님 · 주행 중 섬은 away_from_origin, 외부 정지 · 모드는 motion_blocked."""
+    from smr_operator_ui.services.erut_session import STOP_LATENCY_MS, calibration_cause
+    s, client, _seq = session
+    assert STOP_LATENCY_MS == 120_000
+    assert calibration_cause("ALIGN requires a fresh filtered marker observation") == "away_from_origin"
+    assert calibration_cause("external STOP active (DM031=0)") == "motion_blocked"
+    assert calibration_cause("뭔가 다른 일") is None
+    s.handle_request(*_req("calibrate", diameter=2500, height=6000, req_id="c1"))
+    s.finish_calibration(False, detail="차량이 QR 정렬 명령을 거절했습니다 — external STOP active (DM031=0)")
+    evt = client.events[-1][1]
+    assert evt["error"]["code"] == "E1004" and evt["error"]["cause"] == "motion_blocked"
+    s._calibrated = True
+    s.invalidate_calibration("차량이 주행 중에 서서 위치를 잃었습니다")
+    err = client.errors[-1]
+    assert (err["code"], err["cause"], err["recovery"]) == ("E1003", "away_from_origin", "reset_required")
+
+
+def test_progress_carries_the_vehicle_position_while_it_drives(session):
+    """if-0.18 Q-68 — 구역 사이를 옮겨 가는 동안 evt/progress pos.x 는 차량 자리(모재 x)다."""
+    s, _client, _seq = session
+    s.vehicle_surface_x = lambda: 2875.4
+    pos, _location = s._position({"arc_mm": 0.0, "row_mm": 0.0})
+    assert pos["x"] == 2875
+    s.vehicle_surface_x = lambda: None
+    pos, _location = s._position({"arc_mm": 120.0, "row_mm": 0.0})
+    assert pos["x"] == 120

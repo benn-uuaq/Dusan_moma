@@ -993,6 +993,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.max_area_height = lambda: float(MAX_AREA_HEIGHT_MM)
         self.erut_session.home_within_ms = self._home_within_ms
         self.erut_session.estimate_timings = self._estimate_timings
+        self.erut_session.vehicle_surface_x = self._vehicle_surface_x
         self.erut_session.calibrate_within_ms = (
             lambda: int(self.screens["vehicle"].calibration_time_s() * 1000))
         # 차량 배터리 · 충전 — 차량이 알려 줄 때만 ERUT 에 싣는다(2026-11-17).
@@ -3714,10 +3715,9 @@ class OperatorWindow(QMainWindow):
             return False
         if any(m.moving for m in (self.lift, self.outrigger, self.retractor)):
             return False
-        # ERUT 정지 뒤 로봇 홈을 기다리는 동작(리프트 0)이 남아 있으면 아직 다 선 것이 아니다(2026-11-24).
-        # 일시정지 때 미뤄 둔 것은 재개 때 하므로 세지 않는다.
-        if self._pending_motions and self.erut_session.stopping:
-            return False
+        # ERUT 정지(abort) 뒤의 거두기(로봇 홈 → 리프트 0)는 세지 않는다(2026-12-16, if-0.18 Q-74) — 다 서는 순간
+        # idle 이고, 거두는 동안은 evt/home deployed 로만 알린다(쉬는 동안 스스로 거둔다). 예전에는 거두기까지
+        # 마쳐야 idle 이라 29 초 걸려 브릿지가 E7203 을 냈다.
         if self.amr.active == "vehicle":
             state = (self.vehicle.last_status or {}).get("state")
             if self.amr.moving and state not in self._VEHICLE_STOPPED:
@@ -4697,11 +4697,14 @@ class OperatorWindow(QMainWindow):
     #: 시험 기록 최대 약 17초(2026-10-02·06)에 여유를 둔 값.
     HOME_WITHIN_MS_AT_FULL_SPEED = 20_000
     #: 예상 검사 시간 계산값(if-0.14 evt/info timings, 노트북 어림용 대표값 — 실측 전 대략값, 2026-11-30).
-    #: 속도 100 % 기준이며 속도 비율로 늘린다.
-    #:   줄 바꿈 한 번: 줄 끝에서 서고(TPAC 신호 대기 0.25 s × 2) 다음 줄 높이로 올라 다시 출발 · 바닥 근처는 물러섰다 붙음
-    LINE_SHIFT_MS_AT_FULL_SPEED = 2_000
-    #:   구역 시작 전 준비: 거치 풀기 · 아웃트리거 고정 · 리프트 · 대기 위치 → 시작 자세 · 3점 측정 · 원점 · 적심
-    AREA_APPROACH_MS_AT_FULL_SPEED = 90_000
+    #: 대표값 — 속도 막대로 바꾸지 않는다(2026-12-16 사용자, if-0.18 Q-71 · Q-76: 하루 93 번 바뀌어 예상 시간이
+    #: 흔들렸고 실제보다 짧았다). 예전 값(2000 · 90000)의 2 배.
+    #:   줄 바꿈 한 번: 줄 끝에서 서고(TPAC 신호 대기) 물러섰다 다음 줄 높이로 올라 다시 붙고 센서로 자리를 잡는다
+    LINE_SHIFT_MS = 4_000
+    #:   구역 시작 전 준비: 거치 풀기 · 아웃트리거 고정 · 리프트 · 대기 위치 → 시작 자세 · 3점 측정 · 원점
+    AREA_APPROACH_MS = 180_000
+    #:   구역 사이 이동 속도 = 차량 설정 주행 속도(속도 막대 무시)의 1/2 — 정렬 · 고정까지 넣은 대표값
+    TRAVEL_SPEED_FACTOR = 0.5
 
     def _estimate_timings(self) -> dict:
         """evt/info 의 line_shift_ms · travel_speed_mm_s · area_approach_ms (if-0.14, 대표값).
@@ -4709,16 +4712,28 @@ class OperatorWindow(QMainWindow):
         travel_speed_mm_s 는 모재 x(바깥면) 기준 — 차량은 모재에서 떨어진 바깥 궤적을 돌아 같은 시간에 모재
         위로는 1 / 궤적 배율(_travel_scale)만큼만 간다. 정렬 동작 때문에 실제로는 거의 늘 더 걸린다(최소값).
         """
-        percent = int(getattr(self, "_speed_scale_percent", 0) or 100)
-        percent = max(SPEED_MIN, min(SPEED_MAX, percent))
-        factor = 100.0 / percent
-        out = {"line_shift_ms": int(self.LINE_SHIFT_MS_AT_FULL_SPEED * factor),
-               "area_approach_ms": int(self.AREA_APPROACH_MS_AT_FULL_SPEED * factor)}
+        out = {"line_shift_ms": self.LINE_SHIFT_MS, "area_approach_ms": self.AREA_APPROACH_MS}
         amr = getattr(self, "_vehicle_amr", None)
-        if amr is not None and amr.effective_speed_mps > 0:
+        if amr is not None and amr.speed_mps > 0:
             scale = self._travel_scale()
-            out["travel_speed_mm_s"] = round(amr.effective_speed_mps * 1000.0 / (scale if scale > 0 else 1.0), 1)
+            out["travel_speed_mm_s"] = round(amr.speed_mps * 1000.0 * self.TRAVEL_SPEED_FACTOR
+                                             / (scale if scale > 0 else 1.0), 1)
         return out
+
+    def _vehicle_surface_x(self) -> float | None:
+        """차량이 구역 사이를 옮겨 가는 중이면 그 자리(모재 x [mm], QR 영점에서), 아니면 None(if-0.18 Q-68).
+
+        차량 위치는 로봇 중심(호 가운데)의 주행 거리다 — 궤적 배율로 나눠 모재 위 거리로, 원통은 둘레 안으로 접는다.
+        """
+        if not self.amr.moving:
+            return None
+        scale = self._travel_scale()
+        x = float(self.amr.position) / (scale if scale > 0 else 1.0)
+        lap = math.pi * self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
+        shape, _width = self.main_screen.orbit_view.target_shape()
+        if shape != SHAPE_PLATE and lap > 0:
+            x %= lap
+        return x
 
     def _home_within_ms(self) -> int:
         """지금 속도 비율에서 home 으로 접는 데 가장 오래 걸리는 시간 [ms].

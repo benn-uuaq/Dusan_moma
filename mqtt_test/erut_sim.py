@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.17, 2026-11-24 다시 만듦 · 12-16 0.17).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.18, 2026-11-24 다시 만듦 · 12-17 0.18).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -80,7 +80,7 @@ SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 #: if-0.15 부터 탐촉자(홀더) 중심이 검사면을 지나는 속도(호 길이 기준)다 — 팔 끝 속도가 아니다.
 SCAN_SPEED_MAX_DEFAULT = 100.0
 #: 이 시뮬레이터가 따르는 규격 판 — 장비 evt/info interface_version 과 견주어 로그에 보인다.
-INTERFACE_VERSION = "0.17"
+INTERFACE_VERSION = "0.18"
 
 
 def job_stamp(seconds: float | None = None) -> str:
@@ -1019,6 +1019,8 @@ class ErutSimApp:
         text = f"{tail} {status if status is not None else ''}"
         if error:
             text += f" {error.get('code', '')} {error.get('name', '')} — {error.get('detail', '')}"
+            if error.get("cause"):
+                text += f" · cause {error['cause']}"            # if-0.18 E1003 · E1004
         if tail == "res" and action == "start" and content.get("contact_mode") == "none":
             # if-0.16 — 비접촉(허공 시험) 구역: 브릿지는 밀착 없이 기록하고 물은 attached 일 때만 켠다.
             text += " · 비접촉(contact_mode none)"

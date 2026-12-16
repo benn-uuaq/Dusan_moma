@@ -47,15 +47,17 @@ def test_drive_speed_never_drops_below_the_agv_minimum(qtbot) -> None:
     window.close()
 
 
-def test_estimate_timings_follow_the_speed_and_vehicle(qtbot) -> None:
-    """if-0.14 예상 시간 값 — 줄 바꿈 · 준비 시간은 속도 비율로 늘고, 이동 속도는 모재 x 기준(궤적 배율로 나눔)."""
+def test_estimate_timings_are_fixed_representative_values(qtbot) -> None:
+    """if-0.18 Q-71 · Q-76 (2026-12-16 사용자) — 예상 시간 값은 속도 막대로 바꾸지 않는 대표값이고 예전 값의 2 배다.
+    이동 속도는 차량 설정 속도의 1/2 을 모재 x 기준(궤적 배율로 나눔)으로."""
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     window._vehicle_amr.speed_mps = 0.1
     window._apply_global_speed(100)
-    window._speed_scale_percent = 50
-    out = window._estimate_timings()
-    assert out["line_shift_ms"] == 2 * window.LINE_SHIFT_MS_AT_FULL_SPEED
-    assert out["area_approach_ms"] == 2 * window.AREA_APPROACH_MS_AT_FULL_SPEED
-    assert out["travel_speed_mm_s"] == round(100.0 / window._travel_scale(), 1)
+    first = window._estimate_timings()
+    window._apply_global_speed(30)
+    window._speed_scale_percent = 30
+    assert window._estimate_timings() == first, "속도 막대를 바꿔도 그대로"
+    assert (first["line_shift_ms"], first["area_approach_ms"]) == (4000, 180000)
+    assert first["travel_speed_mm_s"] == round(100.0 * 0.5 / window._travel_scale(), 1)
     window.close()

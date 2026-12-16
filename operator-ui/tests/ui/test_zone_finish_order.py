@@ -57,13 +57,12 @@ def test_last_height_zone_lowers_the_lift_before_complete(qtbot):
 def test_erut_abort_sends_the_lift_to_zero_after_the_robot_is_home(qtbot):
     window, _events = _window(qtbot, zone_top_mm=1180, target_height_mm=6000)
     window.lift.reset(900.0)
+    window._robot_still = lambda: True
     window.erut_session.handle_request("abort", {"req_id": "ab-1"})
     assert not window.lift.moving, "로봇이 홈에 들어가기 전에는 리프트를 움직이지 않는다"
-    assert window.erut_session.activity_state() != "idle"
+    # if-0.18 Q-74 (2026-12-16) — 다 서면 바로 idle 이다. 거두기(홈 → 리프트 0)는 그 뒤에 하고 evt/home 으로만 알린다.
+    assert window.erut_session.activity_state() == "idle"
     window._on_robot_at_home(True)
-    assert window.lift.moving and window.lift.target == 0.0
-    assert window.erut_session.activity_state() != "idle", "리프트가 0 에 닿기 전에는 idle 이 아니다"
+    assert window.lift.moving and window.lift.target == 0.0, "홈에 들어간 뒤 리프트를 0 으로"
     qtbot.waitUntil(lambda: not window.lift.moving, timeout=15000)
-    window._robot_still = lambda: True
-    qtbot.waitUntil(lambda: window.erut_session.activity_state() == "idle", timeout=3000)
     window.close()
