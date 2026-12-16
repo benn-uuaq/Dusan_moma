@@ -86,9 +86,12 @@ class MarkRunner(QObject):
         #: 차량을 다른 자리로 옮기기 전 준비(리프트 내리기·아웃트리거 풀기)를
         #: 하고 나서 넘긴 함수를 부르는 훅. 앱이 넣는다. 없으면 바로 옮긴다.
         self.prepare_drive: Callable[[Callable[[], object]], object] | None = None
-        # 검사면 x → 차량 주행 거리. 차량 위치는 로봇 중심(호 가운데)의 x 다.
-        # app.py 가 궤적 배율 · 이음매 감기를 넣은 환산을 물려 준다.
+        # 검사면 x → 차량 목표 위치. 차량 위치는 로봇 중심(호 가운데)의 x 다.
+        # app.py 가 궤적 배율 · 이음매 감기 · 반시계(앞) 방향만 도는 환산을 물려 준다(2026-12-16).
         self.vehicle_x: Callable[[float], float] = float
+        #: 리프트를 점 높이로 — 앱이 넣는다(팔이 받침대 위면 먼저 되돌리고, v7 은 리프트 · 플랜지 Z 를 함께
+        #: 정한다, 2026-12-16). 받은 뒤 리프트가 도착(arrived)하면 다음 단계로 간다. 없으면 y 를 그대로 리프트로.
+        self.move_lift: Callable[[dict], object] | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
@@ -250,7 +253,10 @@ class MarkRunner(QObject):
             self._outrigger.move_to(1, " 고정")
         elif arrived == "secure":
             self._step = "lift"
-            self._lift.move_to(float(pt["lift_mm"] if "lift_mm" in pt else pt["y"]), " mm")
+            if self.move_lift is not None and "lift_mm" not in pt:
+                self.move_lift(pt)
+            else:
+                self._lift.move_to(float(pt["lift_mm"] if "lift_mm" in pt else pt["y"]), " mm")
         elif arrived == "lift":
             self._step = "robot"
             self._saw_busy = False

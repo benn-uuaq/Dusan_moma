@@ -1054,8 +1054,11 @@ class OperatorWindow(QMainWindow):
             release_hold=lambda: self.ros_status.send_value("mark_go", 1),
             parent=self,
         )
-        # 점이 로봇 중심(호 가운데)에 오게 차량을 세운다 — 구역과 같은 환산.
-        self.mark_runner.vehicle_x = self._vehicle_x
+        # 점이 로봇 중심(호 가운데)에 오게 차량을 세운다 — 구역과 같은 환산, 반시계(앞) 방향으로만 간다.
+        self.mark_runner.vehicle_x = self._mark_vehicle_target
+        # 점 높이 — 팔이 받침대 위면 먼저 되돌리고(언파킹), v7 은 리프트 · 플랜지 Z 를 스캔처럼 정한다(2026-12-16).
+        self.mark_runner.move_lift = self._move_lift_for_mark
+        self.mark_runner.finished.connect(lambda *_args: self._wrap_vehicle_position())
         self.mark_runner.activity.connect(self.main_screen.show_activity)
         self.mark_runner.finished.connect(self.erut_session.finish_mark)
         # 마커는 ERUT 것이다: 자리에 붙으면 evt/mark_ready, mark_next 가 오면 다음 점.
@@ -1436,6 +1439,72 @@ class OperatorWindow(QMainWindow):
             if circumference > 0:
                 x %= circumference
         return x * self._travel_scale()
+
+    def _vehicle_lap_mm(self) -> float:
+        """원통 한 바퀴의 차량 주행 거리 [mm](주행 배율 포함). 곡판 · 모를 때 0."""
+        shape, _width = self.main_screen.orbit_view.target_shape()
+        if shape == SHAPE_PLATE:
+            return 0.0
+        circumference = math.pi * self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
+        return circumference * self._travel_scale() if circumference > 0 else 0.0
+
+    def _wrap_vehicle_position(self) -> None:
+        """차량 위치를 한 바퀴 안(0 ~ 한 바퀴)으로 접는다 — QR 을 넘어 간 뒤. 움직이는 중이면 두지 않는다."""
+        lap = self._vehicle_lap_mm()
+        position = float(self.amr.position)
+        if lap <= 0 or self.amr.moving or 0.0 <= position < lap:
+            return
+        self.amr.reset(position % lap)
+
+    #: 이만큼 [mm] 안이면 그 자리로 본다 — 한 바퀴를 다시 돌지 않는다.
+    MARK_SAME_PLACE_MM = 1.0
+
+    def _mark_vehicle_target(self, surface_x: float) -> float:
+        """마킹 점 x → 차량 목표 위치. 차량은 스캔처럼 반시계(앞) 방향으로만 돈다(2026-12-16 사용자).
+
+        마지막 구역은 구역 가운데에 맞추느라 QR(위치 0)보다 뒤에 서 있다. 점이 그보다 앞(작은 x)이면 뒤로 가지
+        않고 QR 을 지나 「지금 위치 → QR 가운데 + QR → 점 가운데」만큼 간다. 곡판은 감기지 않아 그대로다.
+        """
+        self._wrap_vehicle_position()
+        target = self._vehicle_x(surface_x)
+        lap = self._vehicle_lap_mm()
+        if lap <= 0:
+            return target
+        position = float(self.amr.position)
+        forward = (target - position) % lap
+        if forward > lap - self.MARK_SAME_PLACE_MM:
+            forward = 0.0
+        return position + forward
+
+    def _move_lift_for_mark(self, point: dict) -> None:
+        """마킹 점 높이로 리프트를 — 팔이 홈에 선 뒤에만(받침대 위면 먼저 되돌린다, 2026-12-16).
+
+        v7 은 스캔과 같은 셈이다: 점 높이 = 스캔 시작 높이(ERUT 거치 높이) + y 를 EOAT 중심으로 두고, 리프트 높이와
+        플랜지 Z(361)를 함께 정한다 — 마킹 태스크가 그 높이에서 3점을 재고 원점 높이(v = 0)에 붙는다. 예전에는 y 를
+        그대로 리프트 높이로 써서 마지막 스캔 구역의 플랜지 Z 가 남은 엉뚱한 높이에 붙었다.
+        """
+        y = float(point.get("y", 0.0))
+
+        def move() -> None:
+            if not self.mark_runner.running:
+                return
+            if self._uses_start_z():
+                floor = self._zone_floor_mm(y)
+                plan = plan_start_height(floor, 0.0, self._height_limits())
+                reason = plan.reason or self._start_z_blocker()
+                if reason:
+                    self._on_vehicle_problem(f"마킹 높이: {reason}")
+                    return
+                self._start_z_zone = (floor, 0.0)
+                self._send_start_z(plan.start_z_mm)
+                self.main_screen.show_activity(
+                    f"마킹 {point.get('id', '')}: 높이 {floor:,.0f} mm (바닥 기준) — 리프트 {plan.lift_mm:,.0f} mm, "
+                    f"플랜지 Z {plan.start_z_mm:,.0f} mm.")
+                self.lift.move_to(plan.lift_mm, " mm", label=f"마킹 {point.get('id', '')}")
+                return
+            self.lift.move_to(y, " mm", label=f"마킹 {point.get('id', '')}")
+
+        self._defer_until_robot_idle(f"마킹 {point.get('id', '')} 리프트", move)
 
     def _prepare_to_drive(self, drive, guard=None) -> None:
         """차량이 달리기 전에 리프트를 내리고 아웃트리거를 푼 뒤 drive() 한다.
@@ -3213,6 +3282,9 @@ class OperatorWindow(QMainWindow):
             return
         if self._arm_on_park_path():
             self._defer_until_robot_idle("마킹 시작", self._start_mark_task, kind="robot")
+            return
+        # v7 — 리프트가 실제로 선 높이에서 플랜지 Z 를 다시 셈해 보낸다(스캔과 같다). 못 닿으면 틀지 않는다.
+        if self._uses_start_z() and getattr(self, "_start_z_zone", None) and not self._confirm_start_z():
             return
         self.ros_status.call_command("remote_control_on")
         self.ros_status.call_command("stop")
