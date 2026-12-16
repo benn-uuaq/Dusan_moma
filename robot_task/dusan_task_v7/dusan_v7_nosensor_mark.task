@@ -1038,23 +1038,65 @@ set_tcp([0, 0, 0, 0, 0, 0])
         <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_move_start.script"/>
       </ScriptNode>
     </FolderNode>
-    <FolderNode display="4 [스크립트파일] dus7_probe_l.script" isHideSubtree="false" typeName="폴더">
+    <FolderNode display="4 [스크립트파일] dus7_probe_r.script" isHideSubtree="false" typeName="폴더">
       <ScriptNode scriptType="FILE_TYPE" typeName="스크립트">
         <cachedFileContents># =============================================================================
-#  dus7_probe_l.script — dusan_v7
-#  Y-(왼쪽) 로 너비/2 이동해 측정한다. 이 점이 원점이 된다
+#  dus7_probe_r.script — dusan_v7 (논센서)
+#  호의 양 끝을 계산해 두고 Y+(오른쪽) 끝으로 이동해 측정한다
 #
-#  펜던트에서 "4_probe_left" 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
+#  펜던트에서 probe_c 다음 move_start 뒤 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
 #
 #  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
 #  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
 #  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  측정 순서(2026-12-16): 중앙 → **오른쪽(이 노드)** → 왼쪽 · 원점(dus7_probe_l) → goto_zero. 원점에서
+#  측정을 끝내고 그 자리에서 바로 스캔에 들어가 이동이 짧다(예전: 중앙 → 왼쪽 → 오른쪽 → 다시 왼쪽).
+#  왼쪽 끝 계산값은 설치 변수 zero_pose 에 남긴다(zero_ok 는 False 그대로) — 노드끼리는 설치 변수로만
+#  값이 이어진다.
 # =============================================================================
 
+def pr_w1(a, v):
+  if (v &gt; 32000):
+    v = 32000
+  end
+  if (v &lt; -32000):
+    v = -32000
+  end
+  write_port_register(a, floor(v + 0.5))
+end
 
-def nl_arc(mid, th):
+
+# 로봇 자체 레지스터 384~389 와 같은 단위.  길이 0.1mm, 회전 mRad
+def pr_w6(a, p):
+  pr_w1(a, p[0] * 10000)
+  pr_w1(a + 1, p[1] * 10000)
+  pr_w1(a + 2, p[2] * 10000)
+  pr_w1(a + 3, p[3] * 1000)
+  pr_w1(a + 4, p[4] * 1000)
+  pr_w1(a + 5, p[5] * 1000)
+end
+
+
+def pr_tip_movel(target, blend):
+  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
+  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
+  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
+  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
+  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
+  # 앞 노드(dus7_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
+  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
+  if (pose_dist(get_tcp_offset(), eoat_ofs) &gt; 0.000001):
+    set_tcp(eoat_ofs)
+  end
+  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
+end
+
+
+
+def pr_arc(mid, th):
   # 중앙 접점 mid 에서 호를 따라 th [rad] 만큼 돌아간 점(자세 포함).
-  # 센서판(dus7_probe_l)과 같은 계산이다.
+  # 센서판(dus7_probe_r)과 같은 계산이다.
   #
   # 원통은 세워져 있으므로 호는 **수평면** 안에 있다. 그래서
   #   (1) 곡률 중심 O 는 접점에서 '전진 방향(TCP +Z)의 **수평 성분**'으로 R.
@@ -1082,27 +1124,13 @@ def nl_arc(mid, th):
 end
 
 
-def nl_tip_movel(target, blend):
-  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
-  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
-  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
-  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
-  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
-  # 앞 노드(dus7_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
-  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
-  if (pose_dist(get_tcp_offset(), eoat_ofs) &gt; 0.000001):
-    set_tcp(eoat_ofs)
-  end
-  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
-end
-
 
 write_port_register(290, 3)
 
 # 양 끝을 계산해 베이스 Y 가 작은 쪽을 Y-(원점), 큰 쪽을 Y+ 로 나눈다.
 # 손이 어느 방향을 보느냐에 따라 +t 가 어느 쪽으로 갈지 달라지므로
 # 부호를 미리 못 박지 않고 실제 좌표로 가른다.
-# 호가 0 이면(반지름 0 또는 arc_run 0) nl_arc 가 중앙점을 그대로 돌려줘
+# 호가 0 이면(반지름 0 또는 arc_run 0) pr_arc 가 중앙점을 그대로 돌려줘
 # 양 끝이 중앙과 겹친다. 그 상태로 진행하면 나중에 dus7_pass_r 의 servoj 호가
 # "Target pose ... coincident with auxiliary pose" 로 죽는데, 그 문구만
 # 보고는 원인을 알 수 없다. 여기서 값을 짚어 멈춘다.
@@ -1115,13 +1143,14 @@ if (scan_radius &lt;= 0 or arc_half == 0):
   halt()
 end
 
-end_a = nl_arc(p_c_pose, arc_half)
-end_b = nl_arc(p_c_pose, -arc_half)
+end_a = pr_arc(p_c_pose, arc_half)
+end_b = pr_arc(p_c_pose, -arc_half)
 # 원점은 로봇이 벽을 마주 볼 때 **왼쪽** 끝이다 — 차량이 원통을 반시계 방향으로 돌아
 # 다음 구역이 오른쪽이라, 왼쪽 끝에서 시작해 오른쪽으로 훑는다(ERUT +x 가 오른쪽).
 # v6 은 로봇을 반대로 설치해 벽이 베이스 -X 쪽이므로 왼쪽은 베이스 Y 가 **작은**
 # 쪽(-Y)이고(v5 는 벽이 +X 라 Y 가 큰 쪽이었다), 한 줄은 Y 가 늘어나는 쪽(+Y)으로
 # 지난다. 그래서 발행 좌표(dus7_init 의 pub_rel)는 뒤집지 않아도 Y 가 + 로 커진다.
+# 왼쪽 끝(원점) 계산값은 zero_pose 에 남긴다 — 다음 노드(dus7_probe_l)가 원점으로 쓰고 호 중심을 잡는다.
 if (end_a[1] &lt;= end_b[1]):
   zero_pose = end_a
   p_r_pose = end_b
@@ -1130,62 +1159,33 @@ else:
   p_r_pose = end_a
 end
 
-# 이 자리가 원점이자 호의 시작점이다 (회전값 포함)
-p_lx = zero_pose[0]
-write_port_register(301, floor(p_lx * 10000 + 0.5))
-zero_inv = pose_inv(zero_pose)
-zero_ok = True
+p_rx = p_r_pose[0]
+write_port_register(302, floor(p_rx * 10000 + 0.5))
+pr_w6(340, p_r_pose)
 
-# ---- 호 위 위치를 실시간으로 내보내기 위한 기준 ---------------------------
-# TPAC 은 스캔 축 위치로 **호 길이**를 받아야 한다. 좌표를 그대로 주면
-# 현(1031.8)으로 7% 눌리고, 게다가 호 위치에 비례하지 않아 1/4·3/4 지점에서
-# 14.6mm 씩 어긋난다(C-scan 이 앞뒤로 밀려 찍힌다).
-# 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
-#   s = R * |현재각 - 원점각|
-# 으로 호 위 실제 거리를 계산할 수 있다.
-if (scan_radius &gt; 0):
-  fwd0 = pose_trans(p_c_pose, [0, 0, 1.0, 0, 0, 0])
-  d0x = fwd0[0] - p_c_pose[0]
-  d0y = fwd0[1] - p_c_pose[1]
-  n0 = sqrt(d0x * d0x + d0y * d0y)
-  if (n0 &gt; 0.0001):
-    # 곡률 중심·원점 방위각도 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
-    # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
-    c_tip = pose_trans(p_c_pose, eoat_ofs)
-    z_tip = pose_trans(zero_pose, eoat_ofs)
-    arc_ox = c_tip[0] + d0x / n0 * scan_radius * 0.001
-    arc_oy = c_tip[1] + d0y / n0 * scan_radius * 0.001
-    arc_phi0 = atan2(z_tip[1] - arc_oy, z_tip[0] - arc_ox)
-    arc_ok = True
-  end
-end
-
-# 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러
-# 충돌한다. 목표 자세(zero_pose 의 회전) 그대로 뒤로 물러난 지점까지
-# 먼저 이동한 뒤, 그 자세로 곧장 전진해 들어간다.
-#
-# 여기 오기 전 위치(중앙, p_c_pose)에서 l_stand 까지는 호의 절반 가까이
-# 자세가 크게 돌아간다. 한때 movej(get_inverse_kin(...))로 바꿨었는데,
-# 좌우 이동은 movel(직선)로 가도록 되돌린다.
-l_stand = pose_trans(zero_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
-nl_tip_movel(l_stand, 0)
+# 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러 충돌한다 — 뒤로 물러난 지점을
+# 거쳐 목표 자세 그대로 전진한다. 앞 노드(move_start)의 가운데 대기 자세에서 r_stand 까지는 호의 절반
+# 가까이 자세가 돌아간다. 좌우 이동은 movel(직선)로 간다.
+r_stand = pose_trans(p_r_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+pr_tip_movel(r_stand, 0)
 # 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
 set_tcp([0, 0, 0, 0, 0, 0])
-# l_stand -&gt; zero_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
+# r_stand -&gt; p_r_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
 # 막 큰 자세 변화(movej)를 거친 직후라 그 근처는 여전히 movel 의 직선
-# 경로 역기구학이 빡빡할 수 있다(실제로 dus7_probe_r.script 에서 발생).
-# 센서판과 달리 접촉을 눌림으로 찾는 게 아니라 계산값으로 바로 들어가는
-# 것뿐이라 직선일 필요가 없다 — 여기도 movej 로 바꾼다.
-movej(get_inverse_kin(zero_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
+# 경로 역기구학이 빡빡할 수 있다 — 실제로 여기서 "요청된 포즈에 도달할
+# 수 없음" 이 발생했다. 센서판과 달리 접촉을 눌림으로 찾는 게 아니라
+# 계산값으로 바로 들어가는 것뿐이라 직선일 필요가 없다 — movej 로 바꾼다.
+movej(get_inverse_kin(p_r_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
 
 n_probe = n_probe + 1
 write_port_register(304, n_probe)
 write_port_register(305, n_hit)
 
-# 다음 동작(probe_r)으로 넘어가기 전에 다시 물러난다 — 좌우 이동은
-# movel(직선)로 간다.
-movel(l_stand, a = a_move, v = v_move)</cachedFileContents>
-        <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_probe_l.script"/>
+# 다음 동작으로 넘어가기 전에 다시 물러난다 — 다음 move_start_waypoint 가 가운데 대기 자세를 지나
+# 왼쪽(dus7_probe_l)으로 보낸다. 두 끝을 직선으로 이으면 볼록면 쪽으로 파고든다.
+movel(r_stand, a = a_move, v = v_move)
+</cachedFileContents>
+        <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_probe_r.script"/>
       </ScriptNode>
     </FolderNode>
     <FolderNode display="2-1 move_start_waypoint" isHideSubtree="false" typeName="Folder">
@@ -1240,42 +1240,25 @@ mw_tip_movel(start_pose, r_l)
         <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_move_start_waypoint.script"/>
       </ScriptNode>
     </FolderNode>
-    <FolderNode display="5 [스크립트파일] dus7_probe_r.script" isHideSubtree="false" typeName="폴더">
+    <FolderNode display="5 [스크립트파일] dus7_probe_l.script" isHideSubtree="false" typeName="폴더">
       <ScriptNode scriptType="FILE_TYPE" typeName="스크립트">
         <cachedFileContents># =============================================================================
-#  dus7_probe_r.script — dusan_v7
-#  Y+(오른쪽) 끝으로 이동해 측정한다. 3점이 호의 시작/중앙/끝이 된다
+#  dus7_probe_l.script — dusan_v7 (논센서)
+#  Y-(왼쪽) 끝으로 이동해 측정한다. 이 점이 원점이 된다 — 곡률 중심 · 원점 방위각도 여기서 잡는다
 #
-#  펜던트에서 "5_probe_right" 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
+#  펜던트에서 probe_r 다음 move_start_waypoint 뒤 자리(마지막 측정)에 스크립트 노드를 파일(File) 모드로
+#  넣고 지정한다.
 #
 #  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
 #  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
 #  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  측정 순서(2026-12-16): 중앙 → 오른쪽(dus7_probe_r) → **왼쪽 · 원점(이 노드)**. 계산 목표(zero_pose)는
+#  probe_r 이 남겨 두었다. 원점 앞에서 끝나므로 스캔 태스크는 바로 goto_zero 로 원점에 붙는다.
 # =============================================================================
 
-def pr_w1(a, v):
-  if (v &gt; 32000):
-    v = 32000
-  end
-  if (v &lt; -32000):
-    v = -32000
-  end
-  write_port_register(a, floor(v + 0.5))
-end
 
-
-# 로봇 자체 레지스터 384~389 와 같은 단위.  길이 0.1mm, 회전 mRad
-def pr_w6(a, p):
-  pr_w1(a, p[0] * 10000)
-  pr_w1(a + 1, p[1] * 10000)
-  pr_w1(a + 2, p[2] * 10000)
-  pr_w1(a + 3, p[3] * 1000)
-  pr_w1(a + 4, p[4] * 1000)
-  pr_w1(a + 5, p[5] * 1000)
-end
-
-
-def pr_tip_movel(target, blend):
+def nl_tip_movel(target, blend):
   # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
   # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
   # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
@@ -1290,40 +1273,68 @@ def pr_tip_movel(target, blend):
 end
 
 
-p_rx = p_r_pose[0]
-write_port_register(302, floor(p_rx * 10000 + 0.5))
-pr_w6(340, p_r_pose)
+write_port_register(290, 3)
 
-# probe_l 과 같은 이유로, 뒤로 물러난 지점을 거쳐 목표 자세 그대로 전진한다.
+# probe_r 이 남겨 둔 왼쪽 끝 계산값(zero_pose)이 원점이자 호의 시작점이다 (회전값 포함)
+p_lx = zero_pose[0]
+write_port_register(301, floor(p_lx * 10000 + 0.5))
+zero_inv = pose_inv(zero_pose)
+zero_ok = True
+
+# ---- 호 위 위치를 실시간으로 내보내기 위한 기준 ---------------------------
+# TPAC 은 스캔 축 위치로 **호 길이**를 받아야 한다. 좌표를 그대로 주면
+# 현(1031.8)으로 7% 눌리고, 게다가 호 위치에 비례하지 않아 1/4·3/4 지점에서
+# 14.6mm 씩 어긋난다(C-scan 이 앞뒤로 밀려 찍힌다).
+# 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
+#   s = R * |현재각 - 원점각|
+# 으로 호 위 실제 거리를 계산할 수 있다.
+if (scan_radius &gt; 0):
+  fwd0 = pose_trans(p_c_pose, [0, 0, 1.0, 0, 0, 0])
+  d0x = fwd0[0] - p_c_pose[0]
+  d0y = fwd0[1] - p_c_pose[1]
+  n0 = sqrt(d0x * d0x + d0y * d0y)
+  if (n0 &gt; 0.0001):
+    # 곡률 중심·원점 방위각도 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
+    # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
+    c_tip = pose_trans(p_c_pose, eoat_ofs)
+    z_tip = pose_trans(zero_pose, eoat_ofs)
+    arc_ox = c_tip[0] + d0x / n0 * scan_radius * 0.001
+    arc_oy = c_tip[1] + d0y / n0 * scan_radius * 0.001
+    arc_phi0 = atan2(z_tip[1] - arc_oy, z_tip[0] - arc_ox)
+    arc_ok = True
+  end
+end
+
+# 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러
+# 충돌한다. 목표 자세(zero_pose 의 회전) 그대로 뒤로 물러난 지점까지
+# 먼저 이동한 뒤, 그 자세로 곧장 전진해 들어간다.
 #
-# 지금 로봇은 dus7_probe_l 이 끝낸 자리(Y- 끝 · 원점)에 있고 r_stand 는 호 반대쪽
-# (Y+ 끝) 이라, 호 전체 폭만큼 자세가 크게 돌아간다. 한때
-# movej(get_inverse_kin(...))로 바꿨었는데, 좌우 이동은 movel(직선)로
-# 가도록 되돌린다.
-r_stand = pose_trans(p_r_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
-pr_tip_movel(r_stand, 0)
+# 앞 노드(move_start_waypoint)가 가운데 대기 자세를 블렌드로 지나 왔다. 좌우 이동은 movel(직선)로 간다.
+l_stand = pose_trans(zero_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+nl_tip_movel(l_stand, 0)
 # 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
 set_tcp([0, 0, 0, 0, 0, 0])
-# r_stand -&gt; p_r_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
+# l_stand -&gt; zero_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
 # 막 큰 자세 변화(movej)를 거친 직후라 그 근처는 여전히 movel 의 직선
-# 경로 역기구학이 빡빡할 수 있다 — 실제로 여기서 "요청된 포즈에 도달할
-# 수 없음" 이 발생했다. 센서판과 달리 접촉을 눌림으로 찾는 게 아니라
-# 계산값으로 바로 들어가는 것뿐이라 직선일 필요가 없다 — movej 로 바꾼다.
-movej(get_inverse_kin(p_r_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
+# 경로 역기구학이 빡빡할 수 있다(실제로 dus7_probe_r.script 에서 발생).
+# 센서판과 달리 접촉을 눌림으로 찾는 게 아니라 계산값으로 바로 들어가는
+# 것뿐이라 직선일 필요가 없다 — 여기도 movej 로 바꾼다.
+movej(get_inverse_kin(zero_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
 
 n_probe = n_probe + 1
 write_port_register(304, n_probe)
 write_port_register(305, n_hit)
 
-# goto_zero 로 넘어가기 전에 다시 물러난다 — 좌우 이동은 movel(직선)로 간다.
-movel(r_stand, a = a_move, v = v_move)
+# 원점 앞(l_stand)으로 물러난다 — 스캔은 goto_zero 가 여기서 바로 원점에 붙고, 마킹은
+# move_start_waypoint 로 가운데 대기 자세를 지나 mark_point 로 간다.
+movel(l_stand, a = a_move, v = v_move)
 
 # 세 점이 그대로 호의 시작(원점) / 중앙 / 끝(Y+) 이 된다.
 write_port_register(346, arc_mode)</cachedFileContents>
-        <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_probe_r.script"/>
+        <scriptFile pathRootType="TASK_PATH" path="Dusan/dusan_v7/scripts_nosensor/dus7_probe_l.script"/>
       </ScriptNode>
     </FolderNode>
-    <FolderNode display="2-1 move_start_waypoint" isHideSubtree="false" typeName="Folder">
+    <FolderNode display="9 move_start_waypoint" isHideSubtree="false" typeName="Folder">
       <ScriptNode scriptType="FILE_TYPE" typeName="Script">
         <cachedFileContents># =============================================================================
 #  dus7_move_start_waypoint.script — dusan_v7

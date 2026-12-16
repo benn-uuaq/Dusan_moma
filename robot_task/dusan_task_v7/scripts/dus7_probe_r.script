@@ -1,17 +1,28 @@
 # =============================================================================
 #  dus7_probe_r.script — dusan_v7
-#  Y+ 끝점을 실제 벽 접촉으로 보정한다. 계산 목표는 dus7_probe_l 이 이미
-#  해 두었다(p_r_pose, 아직 계산값).
+#  호의 양 끝점을 반지름·호각으로 **먼저 계산**하고, **오른쪽 끝(Y+, p_r_pose)** 을 그 계산값으로
+#  접근해 실제 벽 접촉으로 보정한다.
 #
-#  펜던트에서 "5_probe_right" 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
+#  펜던트에서 probe_c 다음 move_start 뒤 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
 #
 #  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
 #  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
 #  ※ if / while 은 반드시 end 로 닫을 것
 #
-#  probe_l 과 같은 이유: 계산값만으로는 도면 반지름과 실제 벽의 오차가
-#  그대로 남는다. probe_l이 계산해 둔 목표(p_r_pose)로 접근해 중앙과
-#  똑같이 눌림 센서로 다시 찾는다(probe_c 의 pc_press() 와 같은 방식).
+#  측정 순서(2026-12-16): 중앙(probe_c) → move_start → **오른쪽(이 노드)** → move_start_waypoint →
+#  왼쪽 · 원점(probe_l) → goto_zero. 원점에서 측정을 끝내고 그 자리에서 바로 스캔에 들어가 이동이 짧다
+#  (예전: 중앙 → 왼쪽 → 오른쪽 → 다시 왼쪽). 왼쪽 끝 계산값은 설치 변수 zero_pose 에 남겨 둔다
+#  (zero_ok 는 False 그대로 — 아직 계산값) — 노드끼리는 설치 변수로만 값이 이어진다.
+#
+#  센서가 중앙 하나뿐이라 계산만으로 끝내면, 도면 반지름이 실제 벽과 조금만
+#  달라도(또는 벽이 완전한 원통이 아니어도) 끝점이 벽에서 뜨거나 파고든다.
+#  그래서 계산값은 "여기쯤일 것이다"라는 접근 목표로만 쓰고, 그 자리에 가서
+#  중앙과 똑같이 눌림 센서로 다시 찾는다 — probe_c 의 pc_press() 와 같은 방식이다.
+#
+#  기하: 중앙 접점 P 에서 TCP +Z 로 R 만큼 간 곳이 곡률 중심 O 다
+#  (바깥 볼록면을 훑으므로 중심은 벽 뒤에 있다). O 를 베이스 Z 로 t 만큼 돌린 뒤
+#  다시 로컬 -Z 로 R 만큼 나오면 호 위의 점이 되고, **손 방향도 그 점의
+#  법선으로 같이 돌아간다** — servoj 호에 그대로 쓸 수 있는 자세다.
 # =============================================================================
 
 def pr_w1(a, v):
@@ -32,6 +43,38 @@ def pr_w6(a, p):
   pr_w1(a + 3, p[3] * 1000)
   pr_w1(a + 4, p[4] * 1000)
   pr_w1(a + 5, p[5] * 1000)
+end
+
+
+def pr_arc(mid, th):
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 만큼 돌아간 점(자세 포함).
+  #
+  # 원통은 세워져 있으므로 호는 **수평면** 안에 있다. 그래서
+  #   (1) 곡률 중심 O 는 접점에서 '전진 방향(TCP +Z)의 **수평 성분**'으로 R.
+  #       TCP +Z 가 조금 기울어 있어도 수평 성분만 써야 반지름이 맞는다.
+  #   (2) 회전은 O 를 지나는 **수직축(베이스 Z)** 으로 한다.
+  #       툴 로컬 Z 로 돌리면 호가 수평면을 벗어나 현이 짧아진다.
+  # 자세도 같이 돌아가므로 각 점에서 손이 그 자리의 법선을 본다.
+  if (scan_radius <= 0):
+    return mid
+  end
+  fwd = pose_trans(mid, [0, 0, 1.0, 0, 0, 0])
+  dx = fwd[0] - mid[0]
+  dy = fwd[1] - mid[1]
+  n = sqrt(dx * dx + dy * dy)
+  if (n < 0.0001):
+    # 전진 방향이 거의 수직이다 = 벽을 보고 있지 않다. 그대로 둔다.
+    return mid
+  end
+  r = scan_radius * 0.001
+  # 곡률 중심은 **프로브 중심**(툴 플랜지 + EOAT 오프셋 eoat_ofs)에서 R 이다.
+  # 플랜지에서 잡으면 오프셋 z 만큼 중심이 어긋나, 벽 위로 훑는 호가 L*(R-z)/R 로
+  # 짧아지고 양 끝이 벽을 파고든다. 플랜지 pose 를 이 중심으로 돌리면 프로브
+  # 중심도 같이 돌아 벽(반지름 R) 위에 그대로 남는다.
+  tip = pose_trans(mid, eoat_ofs)
+  o_t = [tip[0] + dx / n * r, tip[1] + dy / n * r, 0, 0, 0, 0]
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, th],
+                   pose_trans(pose_inv(o_t), mid)))
 end
 
 
@@ -63,8 +106,9 @@ end
 
 def pr_press(target):
   # target 자세(계산값) 그대로, 그 지점의 로컬 +Z 로 전진해 실제 벽
-  # 접촉을 찾는다. 반환: 실제로 닿은 pose. 못 찾으면 계산값으로 조용히
-  # 넘어가지 않는다 — 아래에서 멈춘다.
+  # 접촉을 찾는다 — probe_c 의 pc_press() 와 같은 방식이다.
+  # 반환: 실제로 닿은 pose(자세는 target 유지, 위치만 실측으로 보정됨).
+  # 못 찾으면 계산값으로 조용히 넘어가지 않는다 — 아래에서 멈춘다.
   global n_hit
   far = pose_trans(target, [0, 0, seek_limit * 0.001, 0, 0, 0])
   mv_h = start_thread(pr_rush, (far,), detach_mode = False)
@@ -101,7 +145,8 @@ def pr_press(target):
     pr_push()
     return get_actual_tcp_pose()
   end
-  # 계산값 대신 쓸 값이 없다 — 실패는 반드시 멈춰서 알려야 한다.
+  # 계산값 대신 쓸 값이 없다 — 원점이 실측 없이 계산값으로 넘어가면
+  # 스캔 전체가 잘못된 좌표로 돌게 되므로, 실패는 반드시 멈춰서 알려야 한다.
   # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
   write_port_register(299, 3)
   write_port_register(290, 9)
@@ -126,13 +171,45 @@ def pr_tip_movel(target, blend):
 end
 
 
-# probe_l이 남겨 둔 계산 목표. 대기 지점(TCP -Z 로 물러난 곳)까지 안전하게
+write_port_register(290, 3)
+
+# 양 끝을 다 계산해 놓고, 베이스 Y 가 작은 쪽을 Y-(원점), 큰 쪽을 Y+ 로 나눈다.
+# 손이 어느 방향을 보고 있느냐에 따라 +t 가 어느 쪽으로 갈지 달라지므로
+# 부호를 미리 못 박지 않고 실제 좌표로 가른다.
+# 호가 0 이면(반지름 0 또는 arc_run 0) pr_arc 가 중앙점을 그대로 돌려줘
+# 양 끝이 중앙과 겹친다. 그 상태로 진행하면 나중에 dus7_pass_r 의 servoj 호가
+# "Target pose ... coincident with auxiliary pose" 로 죽는데, 그 문구만
+# 보고는 원인을 알 수 없다. 여기서 값을 짚어 멈춘다.
+if (scan_radius <= 0 or arc_half == 0):
+  # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
+  write_port_register(299, 4)
+  write_port_register(290, 9)
+  popup(s = "ARC IS ZERO: check arc length(256)",
+        title = "dusan_v7", blocking = True)
+  halt()
+end
+
+end_a = pr_arc(p_c_pose, arc_half)
+end_b = pr_arc(p_c_pose, -arc_half)
+# 원점은 로봇이 벽을 마주 볼 때 **왼쪽** 끝이다 — 차량이 원통을 반시계 방향으로 돌아
+# 다음 구역이 오른쪽이라, 왼쪽 끝에서 시작해 오른쪽으로 훑는다(ERUT +x 가 오른쪽).
+# v6 은 로봇을 반대로 설치해 벽이 베이스 -X 쪽이므로 왼쪽은 베이스 Y 가 **작은**
+# 쪽(-Y)이고(v5 는 벽이 +X 라 Y 가 큰 쪽이었다), 한 줄은 Y 가 늘어나는 쪽(+Y)으로
+# 지난다. 그래서 발행 좌표(dus7_init 의 pub_rel)는 뒤집지 않아도 Y 가 + 로 커진다.
+# 왼쪽 끝(원점) 계산값은 zero_pose 에 남긴다 — 다음 노드(dus7_probe_r)가 실측해 덮어쓴다.
+if (end_a[1] <= end_b[1]):
+  zero_pose = end_a
+  p_r_pose = end_b
+else:
+  zero_pose = end_b
+  p_r_pose = end_a
+end
+
+# 계산한 오른쪽 끝(p_r_pose)의 대기 지점(TCP -Z 로 물러난 곳)까지 안전하게
 # 이동한 뒤, 그 자세 그대로 전진해 실제 벽 접촉으로 보정한다.
 #
-# 지금 로봇은 dus7_probe_l 이 끝낸 자리(Y- 끝 · 원점)에 있고 r_stand 는 호 반대쪽
-# (Y+ 끝) 이라, 호 전체 폭만큼 자세가 크게 돌아간다. 한때
-# movej(get_inverse_kin(...))로 바꿨었는데, 좌우 이동은 movel(직선)로
-# 가도록 되돌린다.
+# 여기 오기 전 위치(가운데 대기 자세)에서 r_stand 까지는 호의 절반 가까이
+# 자세가 크게 돌아간다. 좌우 이동은 movel(직선)로 간다.
 p_r_est = p_r_pose
 r_stand = pose_trans(p_r_est, [0, 0, -probe_dist * 0.001, 0, 0, 0])
 pr_tip_movel(r_stand, 0)
@@ -148,9 +225,6 @@ n_probe = n_probe + 1
 write_port_register(304, n_probe)
 write_port_register(305, n_hit)
 
-# 벽에서 물러난다 (다음 동작에서 곡면을 가로지르지 않도록) — 좌우 이동은
-# movel(직선)로 간다.
+# 벽에서 물러난다 (다음 동작에서 곡면을 가로지르지 않도록) — 다음 dus7_move_start_waypoint 가
+# 가운데 대기 자세를 지나 왼쪽(dus7_probe_l)으로 보낸다. 두 끝을 직선으로 이으면 볼록면 쪽으로 파고든다.
 movel(r_stand, a = a_move, v = v_move)
-
-# 세 점이 그대로 호의 시작(원점) / 중앙 / 끝(Y+) 이 된다.
-write_port_register(346, arc_mode)
