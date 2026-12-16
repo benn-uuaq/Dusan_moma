@@ -771,6 +771,7 @@ class OperatorWindow(QMainWindow):
         # 로봇 자세는 robot_control_node가 Modbus에서 읽어 발행한다. 화면은
         # ROS 실행기 스레드가 아닌 GUI 스레드에서 시그널로 값을 받는다.
         self.ros_status = RosStatusClient(parent=self)
+        self.ros_status.command_sent.connect(self._robot_command_sent)
         self._setup_vehicle()
         self.ros_status.tcp_pose_changed.connect(self._show_tcp_pose)
         self.ros_status.tcp_pose_zero_changed.connect(self._show_tcp_pose_zero)
@@ -1019,6 +1020,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.home_requested.connect(self._send_home_for_erut)
         # 처음 자리로 거두기(ERUT initialize, if-0.17) — 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림.
         self.erut_session.initialize_requested.connect(self._start_wrapup_for_erut)
+        self.erut_session.work_forgotten.connect(self._forget_erut_work)
         self.erut_session.initialize_pause_requested.connect(self._pause_wrapup)
         self.erut_session.initialize_resume_requested.connect(self._resume_wrapup)
         self.erut_session.at_initial_position = self._at_initial_position
@@ -2634,6 +2636,7 @@ class OperatorWindow(QMainWindow):
 
     def _on_robot_task_state(self, state: int) -> None:
         self._robot_task_state = int(state)
+        self._enforce_robot_stop()
         # 태스크가 돌면 팔은 홈이 아니다 — ERUT evt/home 을 바로 맞춘다.
         self.erut_session.refresh_status()
         self._watch_scan_task(self._robot_task_state)
@@ -2649,6 +2652,28 @@ class OperatorWindow(QMainWindow):
                                                f"알 수 없음({self._robot_task_state})"),
         })
         self._retry_pending_work_area()
+
+    #: 태스크 상태(500) — 정지됨.
+    _TASK_STATE_STOPPED = 3
+
+    def _enforce_robot_stop(self) -> None:
+        """RCS 가 세운 태스크가 정지되지 않은 채 다시 돌면(리셋 · 세이프가드 재설정으로 이어 돌기) 다시 세운다."""
+        if not getattr(self, "_robot_stop_wanted", False):
+            return
+        state = getattr(self, "_robot_task_state", 0)
+        if state == self._TASK_STATE_STOPPED:
+            self._robot_stop_wanted = False      # 정지가 먹었다
+            return
+        if state == self._TASK_STATE_RUNNING:
+            self.main_screen.show_activity("정지했던 로봇 태스크가 리셋 뒤 이어서 돌아 다시 세웁니다 — 이전 작업은 "
+                                           "이어 하지 않습니다.")
+            self.ros_status.call_command("remote_control_on")
+            self.ros_status.call_command("stop")
+
+    def _robot_command_sent(self, name: str) -> None:
+        """RCS 가 로봇에 새 동작을 시켰다 — 정지 확인 대기를 푼다(새 일은 다시 세우지 않는다)."""
+        if name in self.ROBOT_MOTION_COMMANDS:
+            self._robot_stop_wanted = False
 
     def _start_robot_scan(self) -> None:
         """로봇 태스크를 멈췄다가 제로점에서 다시 재생한다.
@@ -2850,8 +2875,9 @@ class OperatorWindow(QMainWindow):
         return None
 
     def _on_scan_arc(self, values: list) -> None:
+        # 288(눌림 상태)은 RCS 가 시간을 재지 않는다(2026-12-16 사용자) — 접촉을 못 잡으면 로봇 태스크가 스스로
+        # 멈추고 팝업 · 299 = 6 으로 알린다(_handle_probe_error → E3002).
         self._scan_arc = [int(v) for v in values]
-        self._watch_press(self._scan_arc)
 
     # ---- ERUT 이동 방향 알림 (evt/motion · if-0.11) -------------------------------
     def _on_scan_segment(self, segment: int) -> None:
@@ -2911,53 +2937,6 @@ class OperatorWindow(QMainWindow):
         self.erut_session.notify(*MSG_HOLDER_MISMATCH, text,
                                  channel_count=channels, eoat_type=probes)
 
-    # ---- 스캔 중 눌림 유지 (E3002) ---------------------------------------------------
-    #: scan_arc(286~289)의 3번째 값 = 레지스터 288 — 스캔 중 눌림 상태.
-    #: 0 감시 안 함 · 1 적정 · 2 덜 눌림(눌림 센서가 떨어짐) · 3 너무 눌림.
-    _PRESS_STATE_INDEX = 2
-    _PRESS_LOST = 2
-    #: 스캔 중 눌림 센서가 이만큼 넘게 **계속** 떨어져 있으면 E3002 PROBE_CONTACT_LOST [ms]
-    #: (2026-10-19). 잠깐 떨어지면 로봇 태스크가 TCP +Z 로 다시 눌러 잡는다
-    #: (dus5_pass_r/l) — 그건 장애가 아니다.
-    PRESS_LOST_MS = 1000
-
-    def _watch_press(self, values: list) -> None:
-        """눌림 센서가 떨어지면 시간을 잰다. 다시 붙으면 처음부터 다시 잰다.
-
-        scan_arc 는 값이 바뀔 때만 오므로(떨어진 채 로봇이 서 있으면 더 안 온다)
-        타이머로 잰다.
-        """
-        timer = getattr(self, "_press_timer", None)
-        if timer is None:
-            timer = self._press_timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.setInterval(self.PRESS_LOST_MS)
-            timer.timeout.connect(self._press_lost_too_long)
-        state = values[self._PRESS_STATE_INDEX] if len(values) > self._PRESS_STATE_INDEX else 0
-        if state == self._PRESS_LOST:
-            if not timer.isActive() and not getattr(self, "_press_lost_reported", False):
-                timer.start()
-            return
-        timer.stop()
-        self._press_lost_reported = False
-
-    def _press_lost_too_long(self) -> None:
-        """눌림 센서가 PRESS_LOST_MS 넘게 떨어져 있다 — E3002 로 세운다."""
-        arc = getattr(self, "_scan_arc", None) or []
-        if len(arc) <= self._PRESS_STATE_INDEX or arc[self._PRESS_STATE_INDEX] != self._PRESS_LOST:
-            return
-        self._press_lost_reported = True
-        if "E3002" in self.erut_session.error_codes():
-            return                      # 로봇 태스크가 먼저 알렸다(299 = 6)
-        text = (f"스캔 중 눌림 센서가 {self.PRESS_LOST_MS / 1000:g}초 넘게 떨어져 멈췄습니다"
-                " — 탐촉자가 벽에서 떨어졌습니다")
-        self.main_screen.show_activity(text)
-        self._add_alarm("E3002", text)
-        self.erut_session.raise_error({
-            "code": "E3002", "name": "PROBE_CONTACT_LOST",
-            "level": "stop", "recovery": "manual", "probe": "center", "detail": text,
-        })
-
     def _row_pitch_01mm(self, state: list) -> int:
         """줄 간격(296)을 0.1 mm 로. 옛 태스크(정수 mm)가 올라가 있어도 맞게 읽는다.
 
@@ -3014,6 +2993,12 @@ class OperatorWindow(QMainWindow):
 
     #: 이번 play 에서 로봇이 3점 측정·원점 복귀를 시작했다는 표시(290 = 2, 3).
     _CONTACT_ARM_STATES = frozenset({2, 3})
+    #: 3점 측정 중 상태(290) — 측정 · 원점으로 붙는 중 3, 차량 고정 기다림 14.
+    _PROBE_PHASE_STATES = frozenset({3, 14})
+    #: probe_result(300~305)의 측정 횟수(304) 자리.
+    _PROBE_COUNT_INDEX = 4
+    #: 이만큼 잰 뒤부터 물을 켠다 — 측정 순서가 가운데 → 오른쪽 → 왼쪽이라 2 = 오른쪽을 눌러 잡은 때(2026-12-16 사용자).
+    WATER_FROM_PROBE_COUNT = 2
 
     def _track_erut_contact(self, values: list) -> None:
         """탐촉자 접촉을 ERUT 에 알린다 — ERUT 가 이것으로 물을 켜고 끈다.
@@ -3031,7 +3016,13 @@ class OperatorWindow(QMainWindow):
         if (state in self._CONTACT_ARM_STATES
                 and getattr(self, "_robot_task_state", 0) == self._TASK_STATE_RUNNING):
             self._contact_armed = True
-        attached = getattr(self, "_contact_armed", False) and state in self._CONTACT_STATES
+        # 물은 3점 측정의 오른쪽(두 번째)부터 켠다(2026-12-16) — 왼쪽(원점) 측정 · 원점으로 붙는 동안에도 켜 두어
+        # 원점에 붙으면 물을 기다리지 않고 바로 스캔한다. 마킹 태스크도 3점을 재지만 물은 켜지 않는다.
+        probes = list(getattr(self, "_probe_result", None) or [])
+        count = int(probes[self._PROBE_COUNT_INDEX]) if len(probes) > self._PROBE_COUNT_INDEX else 0
+        probing_wet = (state in self._PROBE_PHASE_STATES and count >= self.WATER_FROM_PROBE_COUNT
+                       and not self.mark_runner.running)
+        attached = getattr(self, "_contact_armed", False) and (state in self._CONTACT_STATES or probing_wet)
         self.erut_session.set_contact(attached)
 
     def _drop_erut_job(self) -> None:
@@ -3161,6 +3152,13 @@ class OperatorWindow(QMainWindow):
         self._send_home()
 
     # ---- 작업 끝 정리 (ERUT initialize, 2026-12-16) ---------------------------------------------------
+    def _forget_erut_work(self) -> None:
+        """ERUT initialize — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다, 2026-12-16)."""
+        self._erut_done_sections = set()
+        self._erut_layout_plan = None
+        self.sequencer.label_override = None
+        self.main_screen.orbit_view.clear_sections()
+
     def _wrapup_active(self) -> bool:
         wrapup = getattr(self, "wrapup", None)
         return bool(wrapup is not None and wrapup.active)
@@ -3872,6 +3870,10 @@ class OperatorWindow(QMainWindow):
         """
         self.ros_status.call_command("remote_control_on")
         self.ros_status.call_command("stop")
+        # 정지가 실제로 먹었는지 본다(2026-12-16) — 세이프가드 · 보호정지 중이면 정지가 안 먹고 태스크가 일시정지로
+        # 남았다가, 리셋으로 풀리는 순간 이어서 돌았다. 정지됨(3)을 볼 때까지, RCS 가 새로 시키지 않은 실행은 다시 세운다.
+        if self._robot_task_running():
+            self._robot_stop_wanted = True
         # 멈춘 로봇의 290 은 옛 값이다 — 다음 출발 전까지 접촉으로 치지 않는다.
         self._contact_armed = False
         self.erut_session.set_contact(False)
@@ -5055,8 +5057,7 @@ class OperatorWindow(QMainWindow):
         self.main_screen.show_activity(f"{text} (레지스터 299={code})")
         self._add_alarm(err_code, text)
         if err_code in self.erut_session.error_codes():
-            # 같은 장애를 이미 알렸다 — 예: 눌림이 1초 넘게 떨어져 RCS 가 E3002 를
-            # 낸 뒤 로봇 태스크도 보정 한계로 멈췄다(299 = 6). 두 번 내지 않는다.
+            # 같은 장애를 이미 알렸다(예: 같은 코드가 다른 경로로 먼저 올라왔다) — 두 번 내지 않는다.
             return
         self.erut_session.raise_error({
             "code": err_code, "name": err_name,
@@ -5095,8 +5096,11 @@ class OperatorWindow(QMainWindow):
     _PROBE_ERROR_INDEX = 9
 
     def _on_probe_result(self, values: list) -> None:
-        """3점 측정 결과(300~305)를 들고 있는다."""
+        """3점 측정 결과(300~305)를 들고 있는다. 측정 횟수(304)가 늘면 물(접촉)을 다시 본다 — 290 은 그대로 3 이다."""
         self._probe_result = [int(v) for v in values]
+        last = getattr(self, "_last_scan_state", None)
+        if last:
+            self._track_erut_contact(last)
 
     def _on_probe_poses(self, values: list) -> None:
         """접촉 자세(330~355)를 들고 있는다."""

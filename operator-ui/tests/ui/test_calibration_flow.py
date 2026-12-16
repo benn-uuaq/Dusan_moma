@@ -593,30 +593,18 @@ def test_scan_errors_use_the_standard_probe_codes() -> None:
     assert messages[5][3]["probe"] == messages[6][3]["probe"] == "center"
 
 
-def test_short_press_loss_is_ignored_but_a_long_one_raises_e3002(qtbot):
-    """스캔 중 눌림 센서가 잠깐 떨어지면 로봇이 다시 눌러 잡는다 — 장애가 아니다.
-
-    1초(PRESS_LOST_MS) 넘게 계속 떨어져 있을 때만 E3002 PROBE_CONTACT_LOST 를 낸다
-    (2026-10-19). 288 은 scan_arc(286~289)의 3번째 값이다.
-    """
+def test_rcs_does_not_time_the_press_sensor_the_robot_task_reports_it(qtbot):
+    """스캔 중 눌림 센서(288 = 2)가 떨어져 있어도 RCS 는 시간을 재 멈추지 않는다(2026-12-16 사용자) — 로봇 태스크가
+    접촉을 못 잡으면 스스로 멈추고 팝업 · 299 = 6 으로 알린다. 그때만 E3002 PROBE_CONTACT_LOST 다."""
     window = _window(qtbot)
-    window.PRESS_LOST_MS = 150
     raised: list[dict] = []
     window.erut_session.raise_error = lambda fields: raised.append(dict(fields))
-
     window.ros_status.scan_arc_changed.emit([100, 0, 2, 0])      # 떨어짐
-    qtbot.wait(60)
-    window.ros_status.scan_arc_changed.emit([120, 0, 1, 0])      # 다시 붙음
-    qtbot.wait(250)
-    assert raised == [], "잠깐 떨어진 것은 장애가 아니다"
-
-    window.ros_status.scan_arc_changed.emit([140, 0, 2, 0])      # 다시 떨어져
-    qtbot.waitUntil(lambda: bool(raised), timeout=2000)          # 오래 이어지면
+    qtbot.wait(1500)
+    assert raised == [], "RCS 는 시간으로 멈추지 않는다"
+    window._handle_probe_error([0, 0, 0, 0, 0, 0, 0, 0, 0, 6])  # 로봇 태스크가 멈췄다(299 = 6)
     error = raised[-1]
     assert (error["code"], error["name"], error["level"]) == ("E3002", "PROBE_CONTACT_LOST", "stop")
-    assert error["probe"] == "center"
-    qtbot.wait(300)
-    assert len(raised) == 1, "떨어진 채로 있으면 한 번만 낸다"
     window.close()
 
 

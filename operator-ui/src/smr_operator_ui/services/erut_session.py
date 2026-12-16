@@ -292,6 +292,8 @@ class ErutSession(QObject):
     home_requested = pyqtSignal()
     # 처음 자리로 거두기(ERUT initialize, if-0.17) — 시작 · 일시정지 · 재개. abort 는 abort_requested 로 함께 멈춘다.
     initialize_requested = pyqtSignal()
+    # initialize 를 받았다 — 원점 · 끝낸 구역 등 이번 검사의 정보를 비운다(2026-12-16 사용자). 앱이 화면을 비운다.
+    work_forgotten = pyqtSignal()
     initialize_pause_requested = pyqtSignal()
     initialize_resume_requested = pyqtSignal()
     # 구역 마감(스캔은 끝났고 로봇이 홈으로 접는 중 · 마지막 높이면 리프트 0) 중 일시정지 · 재개(Q-62, 2026-12-16).
@@ -624,6 +626,8 @@ class ErutSession(QObject):
         if attached == self._contact:
             return
         self._contact = attached
+        # 언제부터 붙었다고 알렸나 — 원점 대기에서 물을 얼마나 더 기다릴지 정한다(notify_at_origin).
+        self._contact_since = time.monotonic() if attached else None
         self._publish_contact()
         self.refresh_home()          # 붙어 있는 동안은 home 이 아니다
 
@@ -1381,8 +1385,15 @@ class ErutSession(QObject):
         req_id = self._start_req_id
         if not req_id:
             return
-        self.activity.emit(
-            f"시작점에 붙었습니다 — 물 공급을 기다렸다가 {CONTACT_LEAD_MS / 1000:g}초 뒤 적심을 시작합니다.")
+        # 물은 3점 측정 오른쪽부터 켜 둔다(2026-12-16) — 이미 CONTACT_LEAD_MS 넘게 붙었다고 알렸으면 기다리지 않는다.
+        since = getattr(self, "_contact_since", None)
+        flowing_ms = (time.monotonic() - since) * 1000.0 if (self._contact and since is not None) else 0.0
+        wait_ms = max(0, int(CONTACT_LEAD_MS - flowing_ms))
+        if wait_ms:
+            self.activity.emit(
+                f"시작점에 붙었습니다 — 물 공급을 기다렸다가 {wait_ms / 1000:.1f}초 뒤 스캔을 시작합니다.")
+        else:
+            self.activity.emit("시작점에 붙었습니다 — 물이 이미 나오고 있어 바로 스캔을 시작합니다.")
 
         def release() -> None:
             # 그 사이 abort·장애로 작업이 바뀌었거나 일시정지했으면 풀지 않는다.
@@ -1391,7 +1402,7 @@ class ErutSession(QObject):
                     and self.sequencer.state is not SequencerState.PAUSED):
                 self.scan_go_requested.emit()
 
-        self._after(CONTACT_LEAD_MS, release)
+        self._after(wait_ms, release)
 
     def clear_at_origin(self) -> None:
         """로봇이 대기에서 풀렸다. 다음 도착까지 초기화한다."""
@@ -1693,6 +1704,9 @@ class ErutSession(QObject):
             self._ready_sent = False
             self._prepared = False
             self._at_origin = False
+        # 검사를 끝낸다 — 원점(calibrated) · 끝낸 구역 · 마지막 작업 정보를 비운다(2026-12-16 사용자). 다음 작업은
+        # calibrate 부터다. 규격: 원점이 무효가 되면 calibrated=false 로 알린다(if-0.17 req/initialize 5).
+        self.forget_work()
         if self.at_initial_position():
             self._answer(req_id, "initialize", 200)
             self.activity.emit("ERUT 초기화(initialize) — 이미 거둬 있습니다(팔 받침대 위 · 리프트 0 · 아웃트리거 올림).")
@@ -1701,6 +1715,23 @@ class ErutSession(QObject):
         self._init_req_id = req_id
         self.activity.emit("ERUT 초기화(initialize) — 처음 자리로 거둡니다.")
         self.initialize_requested.emit()
+
+    def forget_work(self) -> None:
+        """이번 검사의 정보를 비운다 — 원점(calibrated) · 캘리브레이션 모재 · 마지막 작업 · 진행률 · 구역 계획.
+
+        장애(E1003)는 내지 않는다 — 작업자가 검사를 끝낸 것이다. evt/status · evt/info 로 바로 알린다.
+        """
+        self._calibrated = False
+        self._calibrated_geometry = {}
+        self._calibrate_target = {}
+        self._last_job = None
+        self._progress = 0
+        self._plan = None
+        self._job_id = ""
+        self.activity.emit("검사 정보를 비웠습니다 — 원점 · 끝낸 구역 · 마지막 작업(다음은 캘리브레이션부터).")
+        self.work_forgotten.emit()
+        self.refresh_info()
+        self.refresh_status()
 
     def finish_initialize(self, ok: bool, reason: str = "", code: str = "E2001") -> None:
         """작업 끝 정리가 끝났다 — evt/complete(action=initialize). 기다리는 요청이 없으면 아무것도 안 한다."""

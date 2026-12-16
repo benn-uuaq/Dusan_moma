@@ -157,6 +157,8 @@ class RosStatusClient(QObject):
     #: 「끊김 30001(Primary): 까닭」 · 「다시 연결됨 30001(Primary)」 · 「연결됨」(2026-11-24).
     link_detail_changed = pyqtSignal(str)
     command_result = pyqtSignal(str, bool, str)
+    #: 명령을 보내기 시작했다(이름) — 앱이 「RCS 가 새로 시킨 동작」을 안다(2026-12-16, 정지 뒤 이어 돌기 막기).
+    command_sent = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
     # 로봇 태스크의 스캔 진행 상태(레지스터 290~299)를 정수 그대로 전달한다.
     # (state, row_idx, rows, alive, zero_ok, finished, pitch, ..., probe_error)
@@ -651,6 +653,7 @@ class RosStatusClient(QObject):
         응답은 기다리지 않고 콜백에서 `command_result`로 전달한다. GUI
         스레드를 막지 않기 위해서다.
         """
+        self.command_sent.emit(name)
         entry = self.COMMAND_SERVICES.get(name)
         client = self._clients.get(name)
         if entry is None or client is None:

@@ -1338,7 +1338,7 @@ def test_initialize_is_accepted_and_completes_when_the_wrapup_ends(session):
     name, evt = client.events[-1]
     assert (name, evt["req_id"], evt["action"], evt["status_code"]) == ("complete", "i1", "initialize", 200)
     assert s.activity_state() == "idle" and not s.initializing
-    assert s._calibrated, "원점은 그대로"
+    assert not s._calibrated, "initialize 로 원점을 비운다(2026-12-16) — 다음은 calibrate 부터"
 
 
 def test_initialize_is_200_when_already_stowed(session):
@@ -2152,3 +2152,26 @@ def test_automatic_mode_lets_work_through(session):
     s.system_mode_blocker = lambda: ""
     _prepare(s, req_id="p-auto")
     assert _codes(client, "prepare")[-1] == 202
+
+
+def test_initialize_forgets_the_calibration_and_the_last_job(session):
+    """initialize 를 받으면 원점 · 캘리브레이션 모재 · 마지막 작업을 비운다(2026-12-16 사용자) — 장애 없이,
+    calibrated=false 로 알리고 다음 작업은 calibrate 부터다. 이미 거둬 있어 200 으로 끝나도 같다."""
+    s, client, _seq = session
+    s._calibrated_geometry = {"shape": "cylinder", "diameter": 2500}
+    s._last_job = {"job_id": "jb1", "action": "start", "status_code": 200, "progress": 100}
+    forgot: list[int] = []
+    s.work_forgotten.connect(lambda: forgot.append(1))
+    s.at_initial_position = lambda: True
+    s.handle_request(*_req("initialize", req_id="i1"))
+    assert client.res[-1]["status_code"] == 200 and forgot == [1]
+    assert not s._calibrated and s._calibrated_geometry == {} and s._last_job is None
+    assert client.status[-1].get("calibrated") in (False, None)
+    assert client.errors == [], "장애(E1003)는 내지 않는다"
+    s.handle_request(*_req("query", req_id="q1"))
+    q = client.res[-1]
+    assert q["calibrated"] is False and "last_job" not in q
+    s.handle_request(*_req("start", req_id="s1", job_id="jb2", surface="outer", area=AREA, scan=SCAN,
+                           diameter=2500))
+    assert client.res[-1]["status_code"] == 409 and client.res[-1]["error"]["code"] == "E6104", \
+        "원점이 없어 calibrate 부터"
