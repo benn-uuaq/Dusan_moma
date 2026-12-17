@@ -48,16 +48,17 @@ def test_speed_mm_s_is_matched_at_the_probe_centre(window) -> None:
     assert abs(_probe_mm_s(pct, 1669) - 51) < 0.5, "탐촉자가 51 mm/s 로 돈다(예전 51 % → 38.8 mm/s)"
 
 
-def test_speed_pct_is_the_overall_speed_bar_not_the_scan(window, qtbot) -> None:
-    """speed_pct = 메인 화면 오른쪽 전체 속도(스캔 밖 이동) — 스캔 줄 속도에 쓰지 않는다(2026-12-15)."""
+def test_speed_pct_does_not_move_the_overall_speed_bar(window, qtbot) -> None:
+    """speed_pct 는 받기만 하고 전체 속도 막대 · 29999 speed 에 걸지 않는다(2026-12-17 사용자)."""
     sent: list[tuple] = []
     window.ros_status.send_value = lambda name, value: sent.append((name, value)) or True
     scans: list[int] = []
     window.erut_session.speed_requested.connect(scans.append)
+    bar = window.main_screen.speed_bar.value()
     window.erut_session._apply_speed({"scan": {"speed_pct": 30, "speed_mm_s": 40},
                                       "geometry": {"shape": "cylinder", "diameter": 1669, "height": 2000}})
-    assert ("speed_ratio", 30) in sent, "speed_pct 는 전체 속도(29999 speed -v)로"
-    assert window.main_screen.speed_bar.value() == 30
+    assert not [v for name, v in sent if name == "speed_ratio"], "전체 속도를 보내지 않는다"
+    assert window.main_screen.speed_bar.value() == bar
     assert scans == [round(40 * 1099.5 / 834.5)], "스캔 줄은 speed_mm_s(탐촉자 40 mm/s)로"
 
 

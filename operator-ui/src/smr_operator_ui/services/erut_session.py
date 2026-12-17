@@ -2284,9 +2284,13 @@ class ErutSession(QObject):
                           f"(받은 값 {scan['speed_pct']!r})"), {"max_speed_pct": 100}
         return max(SPEED_PCT_MIN, min(100, math.floor(percent + 0.5))), "", {}
 
+    #: scan.speed_pct 를 전체 속도 막대에 거는가 — 받기는 받고(값 검사 · 응답은 그대로) 걸지는 않는다(2026-12-17
+    #: 사용자 — 전체 속도는 작업자가 정한다). 12-15 ~ 12-16 에는 걸었다.
+    APPLY_SPEED_PCT = False
+
     def _apply_speed(self, content: dict) -> None:
-        """요청의 속도를 건다 — speed_mm_s 는 스캔 줄(307, 탐촉자 중심 환산), speed_pct 는 전체 속도(속도 막대).
-        값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다."""
+        """요청의 속도를 건다 — speed_mm_s 는 스캔 줄(307, 탐촉자 중심 환산). speed_pct 는 받기만 하고 걸지 않는다
+        (APPLY_SPEED_PCT, 2026-12-17). 값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다."""
         scan = content.get("scan")
         if not isinstance(scan, dict):
             return
@@ -2299,7 +2303,7 @@ class ErutSession(QObject):
                     break
             self.speed_requested.emit(percent)
         overall, _reason, _fields = self._read_global_speed(scan)
-        if overall is not None:
+        if overall is not None and self.APPLY_SPEED_PCT:
             self.global_speed_requested.emit(overall)
 
     @staticmethod

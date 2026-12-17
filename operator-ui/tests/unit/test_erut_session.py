@@ -281,8 +281,8 @@ def _ratios(s):
     return ratios
 
 
-def test_speed_mm_s_is_the_scan_and_speed_pct_the_overall_speed(session):
-    """speed_mm_s = 스캔 속도(탐촉자 중심 mm/s → 307), speed_pct = 전체 속도(메인 화면 속도 막대) — 2026-12-15."""
+def test_speed_mm_s_is_the_scan_and_speed_pct_is_not_applied(session):
+    """speed_mm_s = 스캔 속도(탐촉자 중심 mm/s → 307). speed_pct 는 받기만 하고 전체 속도에 걸지 않는다(2026-12-17)."""
     s, client, _seq = session
     ratios = _ratios(s)
     overall: list[int] = []
@@ -290,7 +290,7 @@ def test_speed_mm_s_is_the_scan_and_speed_pct_the_overall_speed(session):
 
     _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 40, "speed_pct": 70, "overlap": 20})
 
-    assert client.res[-1]["status_code"] == 202 and ratios == [40] and overall == [70]
+    assert client.res[-1]["status_code"] == 202 and ratios == [40] and overall == []
 
 
 @pytest.mark.parametrize("scan, ratio, speed", [
@@ -300,8 +300,9 @@ def test_speed_mm_s_is_the_scan_and_speed_pct_the_overall_speed(session):
     ({"speed_pct": 60, "speed": 10}, 10, 60),  # 옛 칸 mm/s 는 스캔, 비율은 전체 속도
     ({"speed_pct": 1}, None, 2),             # 전체 속도는 막대 최저 2 % 로
 ])
-def test_one_speed_field_is_enough(session, scan, ratio, speed):
+def test_one_speed_field_is_enough(session, scan, ratio, speed, monkeypatch):
     s, client, _seq = session
+    monkeypatch.setattr(ErutSession, "APPLY_SPEED_PCT", True)      # 거는 경우의 환산(되살릴 때를 위해 남긴다)
     ratios = _ratios(s)
     overall: list[int] = []
     s.global_speed_requested.connect(overall.append)
