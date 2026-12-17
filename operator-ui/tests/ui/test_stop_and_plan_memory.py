@@ -250,3 +250,22 @@ def test_input_safeguard_never_gets_a_safety_reset(qtbot, monkeypatch, safety) -
     assert "safety_reset" not in calls and "unlock_protective_stop" not in calls
     assert not r.active
     window.close()
+
+
+def test_a_stopped_drive_preparation_does_not_drive_later(qtbot, tmp_path) -> None:
+    """주행 준비(리프트 0 mm 등) 중에 정지하면, 다음 작업의 준비가 이어질 때 옛 주행이 같이 나가지 않는다
+    (2026-12-17 — 옛 목표 · 새 목표 두 번 보냈다)."""
+    from smr_operator_ui.app import OperatorWindow
+    from smr_operator_ui.services.access_control import AccessStore
+    window = OperatorWindow(start_ros=False, start_erut=False, access_store=AccessStore(tmp_path / "a.json"))
+    qtbot.addWidget(window)
+    window._rest_before_drive = lambda then: then()
+    calls: list[str] = []
+    window.lift.reset(500.0)
+    window._prepare_to_drive(lambda: calls.append("old"), guard=lambda: "go")
+    window._stop_job_locally()
+    window._prepare_to_drive(lambda: calls.append("new"), guard=lambda: "go")
+    qtbot.waitUntil(lambda: bool(calls), timeout=15000)
+    qtbot.wait(200)
+    assert calls == ["new"]
+    window.close()

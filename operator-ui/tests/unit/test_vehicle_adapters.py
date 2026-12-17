@@ -292,10 +292,12 @@ def test_amr_sends_the_target_radius_each_time(car) -> None:
     assert car.radius == 0.0, "모르면 0"
     radius = {"m": 2.5}
     amr.radius_source = lambda: radius["m"]
+    car.command_result.emit("set_job", True, "accepted")      # 답을 받은 뒤에야 다음 작업을 보낸다(2026-12-17)
     amr.reset(0.0)
     amr.move_to(100.0)
     assert car.radius == 2.5
     radius["m"] = 3.0                      # 검사 대상 지름이 바뀌면 다음 이동부터
+    car.command_result.emit("set_job", True, "accepted")
     amr.reset(0.0)
     amr.move_to(100.0)
     assert car.radius == 3.0
@@ -654,3 +656,71 @@ def test_amr_never_sends_a_backward_distance(car, qtbot) -> None:
     assert not [c for c in car.calls if c[0] == "set_job"], "SetJob 을 보내지 않는다"
     assert not amr.moving and got["arrived"] == 0
     assert len(got["problem"]) == 1 and "뒤로 600 mm" in got["problem"][0]
+
+
+# ---- 2026-12-17 — 같은 job_id 로 좌표가 여러 번 와 차량이 거듭 움직인 일 ---------------------------------------
+def test_amr_ignores_the_same_target_while_driving(car, qtbot) -> None:
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    got = _spy(amr)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    car.command_result.emit("set_job", True, "accepted")
+    amr.move_to(700.0, " mm")                                  # 같은 목표 — 또 보내지 않는다
+    assert sum(1 for c in car.calls if c[0] == "set_job") == 1
+    assert amr.moving and got["problem"] == []
+
+
+def test_amr_stops_when_another_target_comes_while_driving(car, qtbot) -> None:
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    got = _spy(amr)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    car.command_result.emit("set_job", True, "accepted")
+    car.status(state="RUNNING", job_id="RCS-0001", set_dist=0.7, mv_dist=0.1)
+    amr.move_to(1400.0, " mm")                                 # 다른 목표 — 겹쳐 보내지 않고 세운다
+    assert sum(1 for c in car.calls if c[0] == "set_job") == 1
+    assert ("control", "STOP", False, True) in car.calls
+    assert not amr.moving and got["problem"] and got["arrived"] == 0
+
+
+def test_amr_waits_for_the_answer_before_a_new_job(car, qtbot) -> None:
+    """set_job 답이 오기 전에 정지 → 새 이동이면 새 작업을 보내지 않는다 — 늦게 온 옛 답을 새 작업 것으로 알고
+    RUNNING 을 보내 옛 거리로 달릴 수 있었다."""
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    got = _spy(amr)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    amr.cancel()                                               # 답이 오기 전에 접었다
+    amr.move_to(700.0, " mm")
+    assert sum(1 for c in car.calls if c[0] == "set_job") == 1
+    assert got["problem"] and "답" in got["problem"][-1]
+    car.command_result.emit("set_job", True, "accepted")       # 옛 답 — 받아들여지면 바로 버린다
+    assert car.calls[-1] == ("control", "STOP", False, True)
+    amr.move_to(700.0, " mm")                                  # 이제 보낸다
+    assert sum(1 for c in car.calls if c[0] == "set_job") == 2
+
+
+def test_amr_keeps_counting_the_distance_after_a_pause(car, qtbot) -> None:
+    """일시정지로 세운 뒤에도 차량이 감속하며 더 간 거리를 위치에 넣는다 — 굳혀 두면 다음 이동이 그만큼 더 갔다."""
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    car.command_result.emit("set_job", True, "accepted")
+    car.status(state="RUNNING", job_id="RCS-0001", set_dist=0.7, mv_dist=0.30)
+    amr.pause()
+    car.status(state="PAUSE", job_id="RCS-0001", set_dist=0.7, mv_dist=0.34)
+    assert amr.position == pytest.approx(340.0)
+    car.status(state="STOP", job_id="RCS-0002", set_dist=0.0, mv_dist=0.0)   # 다른 작업 값은 보지 않는다
+    assert amr.position == pytest.approx(340.0)
+
+
+def test_amr_does_not_follow_a_finished_job_afterwards(car, qtbot) -> None:
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    car.command_result.emit("set_job", True, "accepted")
+    car.status(state="RUNNING", job_id="RCS-0001", set_dist=0.7, mv_dist=0.3)
+    car.status(state="HOLD", job_id="RCS-0001", set_dist=0.7, mv_dist=0.696)
+    assert amr.position == 700.0
+    car.status(state="HOLD", job_id="RCS-0001", set_dist=0.7, mv_dist=0.695)
+    assert amr.position == 700.0, "도착하면 목표 그대로 — 오차를 다시 넣지 않는다"

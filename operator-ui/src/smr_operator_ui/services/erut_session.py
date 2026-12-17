@@ -338,6 +338,9 @@ class ErutSession(QObject):
         self.sequencer = sequencer
         self._calibrated = False
         self._job_id = ""
+        #: 검사를 마친(complete 200) job_id — 같은 job_id 의 prepare · start 를 다시 받지 않는다(2026-12-17 현장:
+        #: 같은 job_id 로 좌표가 여러 번 와 차량이 거듭 움직였다). 켠 동안만 기억한다.
+        self._done_job_ids: dict[str, None] = {}
         self._plan: GridPlan | None = None
         # 요청별로 살아 있는 req_id. 완료·준비 통보는 **처음 받은 요청**의
         # 번호로 낸다(resume 의 번호가 아니라 — 탭2 7·8행).
@@ -1156,6 +1159,8 @@ class ErutSession(QObject):
         if parsed is None:
             return
         plan, geometry = parsed
+        if self._refuse_done_job(req_id, "prepare", content):
+            return
         if self._refuse_by_state(req_id, "prepare"):
             return
         if self._refuse_low_battery(req_id, "prepare"):
@@ -1188,6 +1193,8 @@ class ErutSession(QObject):
         prepare 없이 온 start 도 같다(「prepare 가 없으면 query 다음에 바로 start」).
         """
         job_id = str(content.get("job_id", "")).strip()
+        if self._refuse_done_job(req_id, "start", content):
+            return
         same = self._prepared and (not job_id or job_id == self._job_id)
         reuse = same and not content.get("area")
         geometry = None
@@ -1229,6 +1236,32 @@ class ErutSession(QObject):
             self._answer(req_id, "start", 202)
         self.activity.emit(f"ERUT 구간 검사 시작 ({self._job_id}) — 차량 이동부터")
         self.job_requested.emit(plan, False)
+
+    #: 기억해 두는 끝낸 job_id 수 — 넘으면 오래된 것부터 잊는다.
+    DONE_JOB_MEMORY = 500
+
+    def _remember_done_job(self, job_id: str) -> None:
+        if not job_id:
+            return
+        self._done_job_ids.pop(job_id, None)
+        self._done_job_ids[job_id] = None
+        while len(self._done_job_ids) > self.DONE_JOB_MEMORY:
+            self._done_job_ids.pop(next(iter(self._done_job_ids)))
+
+    def _refuse_done_job(self, req_id: str, action: str, content: dict) -> bool:
+        """이미 검사를 마친 job_id 면 400 E6001 로 거절하고 True (2026-12-17).
+
+        job_id 하나 = 구역 하나다. 끝낸 job_id 로 다시 오면(좌표가 같든 다르든) 브릿지가 같은 요청을 거듭 보낸
+        것으로 보고 움직이지 않는다 — 같은 구역을 다시 검사하려면 새 job_id 로 보낸다. 실패 · 중단으로 끝난
+        job_id 는 기억하지 않는다(브릿지가 같은 job_id 로 다시 시작할 수 있다).
+        """
+        job_id = str(content.get("job_id", "")).strip()
+        if not job_id or job_id not in self._done_job_ids:
+            return False
+        self._refuse(req_id, action, E.BAD_REQUEST,
+                     f"이미 검사를 마친 job_id 입니다({job_id}) — 같은 구역을 다시 하려면 새 job_id 로 보내세요")
+        self.activity.emit(f"ERUT {action} 거절 — 이미 끝낸 작업({job_id})이 다시 왔습니다. 차량은 움직이지 않습니다.")
+        return True
 
     def _begin_job(self, content: dict, plan: GridPlan, geometry: dict | None = None) -> None:
         self._job_id = str(content.get("job_id", "")).strip()
@@ -1524,6 +1557,7 @@ class ErutSession(QObject):
             **{k: v for k, v in self.battery_state().items() if k == "battery"},
         )
         self._record_last(req_id, "start", 200, job_id=self._job_id)
+        self._remember_done_job(self._job_id)
         self._prepare_req_id = ""
         self._ready_sent = False
         self._prepared = False

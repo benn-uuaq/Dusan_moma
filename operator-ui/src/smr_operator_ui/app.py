@@ -1302,6 +1302,7 @@ class OperatorWindow(QMainWindow):
         self._stop_wrapup(robot=False)      # 작업 끝 정리도 멈춘다(로봇은 세션이 robot_stop_requested 로 세운다)
         self._pending_motions.clear()       # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []           # 일시정지로 세워 둔 이동의 목표도 버린다
+        self._new_drive_generation()        # 걸어 둔 주행 준비(리프트 0 · FINISH · 파킹 뒤 주행)도 버린다
         self._auto_home_sent = False
         self._forget_rest()                 # 파킹을 기다리던 표시도 — 다음 주행 때 다시 보낸다
         self._motion_wait_timer.stop()
@@ -1608,6 +1609,10 @@ class OperatorWindow(QMainWindow):
         `guard()` 는 단계마다 "go"/"wait"/"drop" 을 돌려준다 — 그 사이 작업이
         일시정지되면 기다렸다 재개 때 잇고, 정지되면 버린다.
         """
+        # 세대 번호(2026-12-17) — 준비 단계는 「도착하면 다음 단계」로 걸어 두는데, 정지 · abort 로 장비가 도착 없이
+        # 서도 걸어 둔 것은 남는다. 다음 작업이 같은 준비를 다시 걸면 도착 때 옛 것과 새 것이 둘 다 이어져 차량에
+        # 주행을 두 번 보냈다(옛 목표 · 새 목표). 새 준비 · 정지 · abort 가 번호를 올리고, 옛 번호는 잇지 않는다.
+        generation = self._new_drive_generation()
         steps = []
         if self.lift.position > self.DRIVE_TOLERANCE_MM:
             steps.append((self.lift, "주행 전에 리프트를 내립니다.",
@@ -1623,6 +1628,8 @@ class OperatorWindow(QMainWindow):
                           lambda: self.outrigger.move_to(0, " 해제")))
 
         def run(index: int) -> None:
+            if generation != self._drive_generation:
+                return                              # 정지 · 다음 작업으로 버린 준비 — 잇지 않는다
             state = guard() if guard else "go"
             if state == "drop":
                 return
@@ -1641,6 +1648,12 @@ class OperatorWindow(QMainWindow):
             start()
 
         run(0)
+
+    def _new_drive_generation(self) -> int:
+        """주행 준비 세대 번호를 올린다 — 앞서 걸어 둔 주행 준비는 더 잇지 않는다."""
+        self._drive_generation = getattr(self, "_drive_generation", 0) + 1
+        self._drive_waiting = None
+        return self._drive_generation
 
     def _rest_before_drive(self, then) -> None:
         """주행 전에 팔을 받침대에 올린 뒤 then() — 로봇이 있는 장비면 **언제나**(2026-11-26).
@@ -3434,6 +3447,7 @@ class OperatorWindow(QMainWindow):
         self._stop_wrapup(robot=False)         # 작업 끝 정리 — ERUT 에는 아래 interrupt_active_job 이 실패로 알린다
         self._pending_motions.clear()          # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []              # 일시정지로 세워 둔 이동의 목표도 버린다
+        self._new_drive_generation()           # 걸어 둔 주행 준비(리프트 0 · FINISH · 파킹 뒤 주행)도 버린다
         self._auto_home_sent = False
         self._forget_rest()                    # 파킹을 기다리던 표시도 — 다음 주행 때 다시 보낸다
         self._motion_wait_timer.stop()

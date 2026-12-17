@@ -2204,3 +2204,39 @@ def test_progress_carries_the_vehicle_position_while_it_drives(session):
     s.vehicle_surface_x = lambda: None
     pos, _location = s._position({"arc_mm": 120.0, "row_mm": 0.0})
     assert pos["x"] == 120
+
+
+# ---- 끝낸 job_id 다시 받지 않기 (2026-12-17 현장 — 같은 job_id 로 좌표가 여러 번 와 차량이 거듭 움직였다) ------
+def test_a_finished_job_id_is_not_started_again(session):
+    s, client, seq = session
+    _start(s, req_id="s1", job_id="jb1")
+    s.on_job_complete()
+    jobs = []
+    s.job_requested.connect(lambda plan, _p: jobs.append(plan))
+    _start(s, req_id="s2", job_id="jb1")                                        # 같은 구역
+    _start(s, req_id="s3", job_id="jb1", area={"start": {"x": 600, "y": 0}, "end": {"x": 1200, "y": 800}})
+    _prepare(s, req_id="p4", job_id="jb1")
+    assert jobs == [], "차량을 다시 움직이지 않는다"
+    refused = [r for r in client.res if r["req_id"] in ("s2", "s3", "p4")]
+    assert [(r["status_code"], r["error"]["code"]) for r in refused] == [(400, "E6001")] * 3
+    _start(s, req_id="s5", job_id="jb2")                                        # 새 job_id 는 받는다
+    assert len(jobs) == 1
+
+
+def test_a_retransmitted_start_after_complete_gets_the_old_answer(session):
+    """같은 req_id 재전송은 거절이 아니라 앞 답(202)을 되풀이한다 — 다시 실행하지 않는다."""
+    s, client, _seq = session
+    _start(s, req_id="s1", job_id="jb1")
+    s.on_job_complete()
+    _start(s, req_id="s1", job_id="jb1")
+    assert _codes(client, "start") == [202, 202]
+
+
+def test_a_failed_job_id_may_start_again(session):
+    """실패 · 중단으로 끝난 job_id 는 기억하지 않는다 — 브릿지가 같은 job_id 로 처음부터 다시 할 수 있다."""
+    s, client, _seq = session
+    _start(s, req_id="s1", job_id="jb1")
+    s.handle_request(*_req("abort", req_id="a1"))
+    s.sequencer.stop()
+    _start(s, req_id="s2", job_id="jb1")
+    assert _codes(client, "start")[-1] == 202

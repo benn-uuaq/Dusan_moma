@@ -33,6 +33,8 @@ vehicle_sim 도 같은 규칙으로 돈다.
 
 from __future__ import annotations
 
+import time
+
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from .vehicle_client import FINISH_RESULT
@@ -174,11 +176,28 @@ class _JobStep(_VehicleStep):
         self._running_seen = False
         self._job_accepted = False    # 보낸 set_job 을 차량이 받아들였다(차량에 작업이 등록됐다)
         self._drop_when_accepted = False   # 답이 오기 전에 접었다 — 받아들여지면 바로 버린다
+        self._answer_since: float | None = None   # 보낸 set_job 의 답을 기다리기 시작한 때(monotonic)
         #: 이동 작업 값(속도 m/s, 거리 유지 m, 모재 반지름 m)을 주는 함수. 앱이 넣는다.
         self.job_values = lambda: (0.1, 0.0, 0.0)
 
     def _watched_commands(self) -> tuple[str, ...]:
         return ("set_job", "robot_control")
+
+    #: set_job 답을 이만큼 넘게 못 받으면 잃은 것으로 본다 [s].
+    ANSWER_WAIT_S = 5.0
+
+    def answer_pending(self) -> bool:
+        """보낸 set_job 의 답을 아직 못 받았는가 — 그 사이 새 작업을 보내면 어느 답이 어느 작업 것인지 가릴 수 없다.
+
+        답이 늦게 와 옛 작업이 받아들여지면 RCS 는 새 작업으로 알고 RUNNING 을 보내 옛 거리로 달렸다(2026-12-17 검토).
+        """
+        since = self._answer_since
+        if since is None:
+            return False
+        if time.monotonic() - since > self.ANSWER_WAIT_S:
+            self._answer_since = None
+            return False
+        return True
 
     def _send_job(self, set_dist_m: float) -> bool:
         speed, standoff, radius = self.job_values()
@@ -187,10 +206,16 @@ class _JobStep(_VehicleStep):
         self._running_seen = False
         self._job_accepted = False
         self._drop_when_accepted = False
-        return bool(self._client.set_job(self._job_id, set_dist_m, speed,
+        self._answer_since = time.monotonic()
+        sent = bool(self._client.set_job(self._job_id, set_dist_m, speed,
                                          standoff=standoff, radius=max(float(radius), 0.0)))
+        if not sent:
+            self._answer_since = None
+        return sent
 
     def _on_command_result(self, name: str, ok: bool, message: str) -> None:
+        if name == "set_job":
+            self._answer_since = None
         if name == "set_job" and self._job_id:
             if not ok:
                 self._job_id = ""                     # 등록되지 않았다 — 버릴 것도 없다
@@ -271,6 +296,10 @@ class VehicleAmrAdapter(_JobStep):
         self._base = 0.0          # 이번 이동을 시작한 위치 [mm]
         self._set_dist = 0.0      # 이번 이동 거리 [m]
         self._paused = False      # PAUSE 로 세워 둔 작업이 있다 — 같은 목표로 move_to 하면 RUNNING 으로 잇는다
+        #: 도착하지 않고 세운(정지 · 일시정지 · 실패) 주행의 job_id — 차량이 감속하며 더 간 거리도 위치에 넣는다.
+        self._coast_job = ""
+        #: 이번 move_to 로 차량에 보낸 작업(없으면 "") — 세울 때 이것만 따라간다(지난 이동의 작업은 아니다).
+        self._live_job = ""
 
     #: AGV 노드가 받는 가장 느린 주행 속도 [m/s](agv_math.MIN_DRIVE_SPEED_MPS, 2026-11-30) — 더 느리면
     #: SetJob · ALIGN 을 거절한다. 전체 속도 비율을 낮춰도 이 아래로는 보내지 않는다.
@@ -304,6 +333,18 @@ class VehicleAmrAdapter(_JobStep):
                 timeout_ms: int | None = None) -> None:
         """`timeout_ms` 를 주면 그 시간을 쓴다(캘리브레이션 한 바퀴 — 차량 설정의 최대 시간)."""
         target = float(target)
+        if self._moving:
+            # 가는 중에 또 이동 명령이 왔다(2026-12-17) — 같은 목표면 그대로 둔다. 다른 목표면 두 작업이 겹쳐 RCS 가
+            # 든 위치가 어긋나므로 지금 주행도 세우고 알린다(앞서 걸린 주행 준비가 남은 경우 등).
+            if abs(target - self._target) < 0.5:
+                return
+            previous = self._target
+            self._fail(f"{previous:,.0f} mm 로 가는 중에 {target:,.0f} mm 이동이 또 와서 주행을 멈췄습니다")
+            return
+        if self.answer_pending():
+            self._begin(label or f"{target:g}{unit}")
+            self._fail("앞 이동 명령의 답을 아직 못 받아 새 이동을 보내지 않았습니다 — 잠시 뒤 다시 하세요")
+            return
         if self._paused and abs(target - self._target) < 0.5:
             self._resume(label or f"{target:g}{unit}")
             return
@@ -331,7 +372,10 @@ class VehicleAmrAdapter(_JobStep):
             return
         self._base = self._position
         self._set_dist = delta_mm / 1000.0
-        if not self._send_job(self._set_dist):
+        self._coast_job = self._live_job = ""
+        if self._send_job(self._set_dist):
+            self._live_job = self._job_id
+        else:
             self._fail("차량에 이동 명령을 보내지 못했습니다")
 
     def pause(self) -> None:
@@ -343,6 +387,7 @@ class VehicleAmrAdapter(_JobStep):
         self._timer.stop()
         self._paused = True
         self._run_pending = False
+        self._coast_job = self._live_job
         self._client.control("PAUSE")
 
     def _resume(self, label: str) -> None:
@@ -360,6 +405,7 @@ class VehicleAmrAdapter(_JobStep):
         """정지 — 차량에 STOP + job_cancel(작업을 버린다). 세워 둔(PAUSE) 작업도 버린다.
         set_job 답이 아직이면 받아들여지는 즉시 버린다(_drop_job)."""
         if self._moving or self._paused:
+            self._coast_job = self._live_job
             self._finish(False)
             self._paused = False
             self._run_pending = False
@@ -367,12 +413,27 @@ class VehicleAmrAdapter(_JobStep):
 
     def reset(self, position: float = 0.0) -> None:
         self._paused = False
+        self._coast_job = self._live_job = ""
         super().reset(position)
+
+    def _fail(self, why: str) -> None:
+        if self._moving:
+            self._coast_job = self._live_job
+        super()._fail(why)
 
     def _track(self, status: dict) -> None:
         if self._moving:
             self._try_run(status)
-        if not self._moving or status.get("job_id") != self._job_id:
+        if not self._moving:
+            # 세운 주행 — 차량이 그 작업으로 감속하며 더 간 거리도 위치에 넣는다(2026-12-17). 예전에는 세우는 순간
+            # 위치를 굳혀, 다음 이동이 더 간 만큼 또 갔다.
+            if self._coast_job and status.get("job_id") == self._coast_job:
+                position = self._base + float(status.get("mv_dist", 0.0)) * 1000.0
+                if abs(position - self._position) > 0.05:
+                    self._position = position
+                    self.position_changed.emit(self._position)
+            return
+        if status.get("job_id") != self._job_id:
             return
         mv_m = float(status.get("mv_dist", 0.0))
         self._position = self._base + mv_m * 1000.0
@@ -384,6 +445,7 @@ class VehicleAmrAdapter(_JobStep):
         elif (self._running_seen and state == "HOLD"
               and abs(mv_m - self._set_dist) <= self.TOLERANCE_M):
             self._position = self._target
+            self._coast_job = self._live_job = ""
             self.position_changed.emit(self._position)
             self._finish(True)
 
