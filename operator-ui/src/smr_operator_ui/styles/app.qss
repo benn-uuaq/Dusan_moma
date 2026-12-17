@@ -11,6 +11,8 @@ QLabel#BottomMeta { color: #3A4856; font-size: 18px; }
 QLabel#SystemMode { font-size: 18px; font-weight: 700; border-radius: 6px; padding: 1px 12px; color: white; background: #8A97A5; }
 QLabel#SystemMode[mode="auto"] { background: #198754; }
 QLabel#SystemMode[mode="manual"] { background: #F5A000; color: #17212B; }
+QLabel#SystemMode[mode="operator"] { background: #0070C0; }
+QLabel#SystemMode[mode="admin"] { background: #C62828; }
 QFrame#Surface { background: #FFFFFF; border: 1px solid #D4DCE5; border-radius: 8px; }
 QFrame#RightRail {
     background: #F7FAFD;
@@ -132,3 +134,15 @@ QPushButton#ModeSlotButton:checked { background: #E6F1FA; border: 2px solid #007
 QPushButton#ModeLoadButton { background: #0070C0; color: #FFFFFF; border: 0; }
 QPushButton#ModeLoadButton:hover { background: #00599A; }
 QPushButton#ModeLoadButton:disabled { background: #B8C7D6; color: #FFFFFF; }
+/* 작업자 · 관리자 권한(2026-12-17) — 작업자 모드에서 막힌 칸 · 버튼은 흐리게, 관리자 모드는 상단에 표시 */
+*[accessLocked="true"] { color: #9AA4AE; background: #F1F3F5; }
+QLabel#AdminBadge { background: #C62828; color: white; font-size: 14px; font-weight: 700; padding: 4px 10px; border-radius: 6px; }
+QPushButton#AccessModeButton { font-size: 20px; font-weight: 700; }
+QPushButton#AccessModeButton:checked { background: #E6F1FA; border: 3px solid #0070C0; color: #0070C0; }
+QComboBox#ZoneChoice { min-height: 40px; font-size: 16px; font-weight: 600; padding: 0 8px; }
+QPushButton#PrimarySettingsButton[accessLocked="true"], QPushButton#DangerButton[accessLocked="true"],
+QPushButton#ModeLoadButton[accessLocked="true"], QPushButton#SettingsButton[accessLocked="true"] {
+    background: #E3E7EB; color: #9AA4AE; border: 1px solid #CDD3D8;
+}
+QWidget#SettingsScreen QPushButton#PrimarySettingsButton[accessLocked="true"] { background: #E3E7EB; color: #9AA4AE; }
+QPushButton[accessLocked="true"] { background: #E3E7EB; color: #9AA4AE; border: 1px solid #CDD3D8; }

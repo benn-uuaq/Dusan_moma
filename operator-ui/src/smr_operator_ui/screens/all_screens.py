@@ -942,6 +942,8 @@ class FormScreen(BaseScreen):
         # 문구 길이가 달라도 두 버튼이 같은 크기로 보이도록 폭을 맞춘다.
         for button in (cancel,save):
             button.setMinimumWidth(140); row.addWidget(button)
+        # 권한(2026-12-17) — 저장 · 변경 취소는 관리자 모드에서만(app 이 adminOnly 를 단다).
+        self.cancel_button, self.save_button = cancel, save
         layout.addLayout(row)
         self.save_status = QLabel("저장된 설정을 불러오는 중입니다.")
         self.save_status.setObjectName("Muted")

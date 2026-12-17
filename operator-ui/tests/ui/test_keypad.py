@@ -210,6 +210,7 @@ def test_data_folder_opens_a_folder_picker_not_the_keyboard(qtbot) -> None:
     from smr_operator_ui.folder_picker import FolderPathEdit
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
+    window.set_access_mode("admin")                          # 설정 칸은 관리자 모드에서만 바꾼다
     field = window.screens["system"].field("데이터 저장 위치")
     assert isinstance(field, FolderPathEdit)
     assert field.isReadOnly()

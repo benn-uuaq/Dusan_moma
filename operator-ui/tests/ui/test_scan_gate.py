@@ -620,9 +620,9 @@ def test_side_pitch_needs_the_v6_task_and_a_node_that_knows_356(qtbot) -> None:
     window.close()
 
 
-def test_water_starts_at_the_right_probe_not_at_the_origin(qtbot) -> None:
-    """물(evt/contact attached)은 3점 측정의 오른쪽(두 번째, 304 = 2)부터 켠다(2026-12-16 사용자) — 측정 순서가
-    가운데 → 오른쪽 → 왼쪽이다. 가운데만 잰 때는 아직 끈다. 마킹 태스크의 3점 측정에는 켜지 않는다."""
+def test_water_starts_after_the_left_probe(qtbot) -> None:
+    """물(evt/contact attached)은 3점 측정의 왼쪽(세 번째, 304 = 3)을 잰 뒤부터 켠다(2026-12-17 사용자) — 측정 순서가
+    가운데 → 오른쪽 → 왼쪽이고, 왼쪽을 잰 뒤 물러섰다 원점에 다시 붙는다. 마킹 태스크의 3점 측정에는 켜지 않는다."""
     window, _commands = _scanning_window(qtbot)
     window.erut_session._start_req_id = "s1"
     window._on_robot_task_state(1)
@@ -631,8 +631,9 @@ def test_water_starts_at_the_right_probe_not_at_the_origin(qtbot) -> None:
     window._on_probe_result([0, 0, 0, 0, 1, 1])                       # 가운데만 쟀다
     assert window.erut_session._contact is not True
     window._on_probe_result([0, 0, 0, 0, 2, 2])                       # 오른쪽까지 쟀다
-    assert window.erut_session._contact is True, "오른쪽부터 물을 켠다"
-    window._on_probe_result([0, 0, 0, 0, 3, 3])
+    assert window.erut_session._contact is not True, "오른쪽에서는 아직 켜지 않는다"
+    window._on_probe_result([0, 0, 0, 0, 3, 3])                       # 왼쪽(원점)까지 쟀다 — 물러서며 켠다
+    assert window.erut_session._contact is True
     window._track_erut_contact([7, 0, 0, 0, 0, 0, 0, 0, 0, 0])       # 원점에 붙음 — 계속 켜 둔다
     assert window.erut_session._contact is True
     window._stop_robot_scan()
@@ -641,8 +642,28 @@ def test_water_starts_at_the_right_probe_not_at_the_origin(qtbot) -> None:
     window.mark_runner._points, window.mark_runner._index = [{"id": "p1", "x": 0, "y": 0}], 0
     window._on_robot_task_state(1)
     window._track_erut_contact([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-    window._on_probe_result([0, 0, 0, 0, 2, 2])
+    window._on_probe_result([0, 0, 0, 0, 3, 3])
     assert window.erut_session._contact is not True, "마킹 중에는 켜지 않는다"
+    window.close()
+
+
+def test_water_pauses_while_the_arm_backs_off_for_the_next_row(qtbot) -> None:
+    """줄 바꿈으로 벽에서 물러선 동안(290 = 6 · 288 = 4) 물을 끄고, 0 으로 돌아오면 다시 켠다(2026-12-17 사용자)."""
+    window, _commands = _scanning_window(qtbot)
+    window.erut_session._start_req_id = "s1"
+    window._on_robot_task_state(1)
+    window._start_robot_scan()
+    window._track_erut_contact([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    window._track_erut_contact([6, 1, 6, 0, 1, 0, 300, 0, 16, 0])    # 스캔 중
+    window._on_scan_arc([0, 0, 1, 0])
+    assert window.erut_session._contact is True
+    window._on_scan_arc([0, 0, 4, 0])                                 # 물러서서 오른다 — 물 끔
+    assert window.erut_session._contact is False
+    window._on_scan_arc([0, 0, 0, 0])                                 # 다 올랐다 — 다시 붙으며 물 켬
+    assert window.erut_session._contact is True
+    window._track_erut_contact([7, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    window._on_scan_arc([0, 0, 4, 0])                                 # 스캔 밖에 남은 4 는 보지 않는다
+    assert window.erut_session._contact is True
     window.close()
 
 

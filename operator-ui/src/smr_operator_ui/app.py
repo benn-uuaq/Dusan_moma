@@ -16,7 +16,7 @@ from importlib.resources import files
 from types import SimpleNamespace
 from typing import Any
 
-from PyQt6.QtCore import QObject, QTimer, Qt
+from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication,
@@ -239,6 +239,17 @@ def _call_later(owner: QObject, delay_ms: int, slot) -> None:
     timer.start(int(delay_ms))
 
 
+class LogoLabel(QLabel):
+    """로고 — 누를 때마다 tapped (2026-12-17 — 다섯 번 연달아 누르면 권한 설정)."""
+
+    tapped = pyqtSignal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.tapped.emit()
+        super().mousePressEvent(event)
+
+
 class TopBar(QFrame):
     """제품 정보와 시스템 요약 상태를 항상 표시하는 상단 바.
 
@@ -251,6 +262,12 @@ class TopBar(QFrame):
     """
 
     _MIN_FONT_SCALE = 0.55
+    #: 로고를 이만큼 연달아 누르면 비밀번호 창 — 누름 사이가 LOGO_TAP_GAP_S 보다 길면 처음부터 센다.
+    LOGO_TAPS = 5
+    LOGO_TAP_GAP_S = 1.2
+
+    #: 로고를 LOGO_TAPS 번 연달아 눌렀다.
+    unlock_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -264,9 +281,16 @@ class TopBar(QFrame):
         layout.setSpacing(14)
         # (라벨, 기본 폭(px)) — resizeEvent에서 이 기본값에 배율을 곱해 되돌린다.
         self._scalable_labels: list[tuple[QLabel, int]] = []
-        brand = QLabel("3S-Robotics")
+        brand = LogoLabel("3S-Robotics")
         brand.setObjectName("Brand")
+        brand.tapped.connect(self._on_logo_tap)
+        self._logo_taps: list[float] = []
         layout.addWidget(brand)
+        # 관리자 모드일 때만 보인다(2026-12-17).
+        self.admin_badge = QLabel("관리자 모드")
+        self.admin_badge.setObjectName("AdminBadge")
+        self.admin_badge.setVisible(False)
+        layout.addWidget(self.admin_badge)
         # 날짜 · 시간은 맨 아래 줄(BottomBar)로 옮겼다(2026-12-03). 남는 폭은 로고 쪽 2 : 배터리 쪽 1 로
         # 나눈다 — 연결 배지를 로고 쪽으로 조금 당기고 배터리 앞에 여유를 둔다.
         layout.addStretch(2)
@@ -317,6 +341,18 @@ class TopBar(QFrame):
         # 이벤트 루프가 레이아웃/스타일 적용을 마친 다음 한 번 더
         # 재보정해 첫 화면부터 정확히 맞게 한다.
         _call_later(self, 0, self._rescale_to_fit)
+
+    def _on_logo_tap(self) -> None:
+        now = time.monotonic()
+        if self._logo_taps and now - self._logo_taps[-1] > self.LOGO_TAP_GAP_S:
+            self._logo_taps = []
+        self._logo_taps.append(now)
+        if len(self._logo_taps) >= self.LOGO_TAPS:
+            self._logo_taps = []
+            self.unlock_requested.emit()
+
+    def set_admin(self, admin: bool) -> None:
+        self.admin_badge.setVisible(bool(admin))
 
     #: 배터리 칸이 늘 확보해 두는 폭의 기준 글 — 값이 바뀌어도(「-」 ↔ 「100%」) 칸이 들썩이지 않는다.
     _BATTERY_WIDTH_TEXT = "배터리  100%"
@@ -460,12 +496,21 @@ class BottomBar(QFrame):
         self.ready_label = QLabel()
         self.ready_label.setObjectName("SystemMode")
         layout.addWidget(self.ready_label)
+        # 시스템 권한 — 작업자(파랑) · 관리자(빨강)(2026-12-17). RCS 는 늘 작업자로 켠다.
+        access_title = QLabel("시스템 권한")
+        access_title.setObjectName("BottomMeta")
+        layout.addSpacing(14)
+        layout.addWidget(access_title)
+        self.access_label = QLabel()
+        self.access_label.setObjectName("SystemMode")
+        layout.addWidget(self.access_label)
         layout.addStretch()
         self.clock = QLabel()
         self.clock.setObjectName("BottomMeta")
         layout.addWidget(self.clock)
         self.set_mode(-1)
         self.set_auto_ready(-1)
+        self.set_access(False)
         timer = QTimer(self)
         timer.timeout.connect(self._update_clock)
         timer.start(1000)
@@ -499,6 +544,17 @@ class BottomBar(QFrame):
             self.ready_label.setProperty("mode", kind)
             self.ready_label.style().unpolish(self.ready_label)
             self.ready_label.style().polish(self.ready_label)
+
+    def set_access(self, admin: bool) -> None:
+        """시스템 권한 — 작업자(파랑) · 관리자(빨강)."""
+        kind = "admin" if admin else "operator"
+        self.access_label.setText("● 관리자" if admin else "● 작업자")
+        self.access_label.setToolTip("관리자 모드 — 설정 값을 바꿀 수 있습니다." if admin
+                                     else "작업자 모드 — 버튼 동작만 됩니다. 설정 값은 관리자 모드에서 바꿉니다.")
+        if self.access_label.property("mode") != kind:
+            self.access_label.setProperty("mode", kind)
+            self.access_label.style().unpolish(self.access_label)
+            self.access_label.style().polish(self.access_label)
 
     #: 요일 표시. strftime 의 %a 는 PC 지역 설정마다 다르게 나와 고정해 둔다.
     _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -611,6 +667,7 @@ class OperatorWindow(QMainWindow):
         start_ros: bool = True,
         start_erut: bool = True,
         restore_mode: bool | None = None,
+        access_store=None,
     ) -> None:
         super().__init__()
         # 켤 때 마지막 운전 모드를 다시 불러오는가(2026-11-25). 기본은 실제 실행(ROS 켬)일 때만 —
@@ -893,6 +950,8 @@ class OperatorWindow(QMainWindow):
         self._setup_data_recorder()
         # 오류 로그·로그 파일·운전 모드 화면을 기록기와 설정에 잇는다.
         self._setup_record_screens()
+        # 작업자 · 관리자 권한(2026-12-17) — 늘 작업자 모드로 켠다.
+        self._setup_access(access_store)
         # 상단바·요약 칸은 QSS 가 아니라 스스로 글자 크기를 잡는다 — 기준 배율을
         # 처음부터 넘겨 둔다(창이 기준 크기면 _apply_ui_scale 이 다시 부르지 않는다).
         self._apply_widget_scale(self._current_ui_scale)
@@ -2874,7 +2933,11 @@ class OperatorWindow(QMainWindow):
     def _on_scan_arc(self, values: list) -> None:
         # 288(눌림 상태)은 RCS 가 시간을 재지 않는다(2026-12-16 사용자) — 접촉을 못 잡으면 로봇 태스크가 스스로
         # 멈추고 팝업 · 299 = 6 으로 알린다(_handle_probe_error → E3002).
+        before = self._water_off_for_row()
         self._scan_arc = [int(v) for v in values]
+        # 288 = 4(줄 바꿈으로 벽에서 물러섬)가 들고 나면 물을 다시 정한다 — 290 은 6 그대로라 그쪽으로는 안 온다.
+        if self._water_off_for_row() != before and getattr(self, "_last_scan_state", None):
+            self._track_erut_contact(self._last_scan_state)
 
     # ---- ERUT 이동 방향 알림 (evt/motion · if-0.11) -------------------------------
     def _on_scan_segment(self, segment: int) -> None:
@@ -2994,8 +3057,24 @@ class OperatorWindow(QMainWindow):
     _PROBE_PHASE_STATES = frozenset({3, 14})
     #: probe_result(300~305)의 측정 횟수(304) 자리.
     _PROBE_COUNT_INDEX = 4
-    #: 이만큼 잰 뒤부터 물을 켠다 — 측정 순서가 가운데 → 오른쪽 → 왼쪽이라 2 = 오른쪽을 눌러 잡은 때(2026-12-16 사용자).
-    WATER_FROM_PROBE_COUNT = 2
+    #: 이만큼 잰 뒤부터 물을 켠다 — 측정 순서가 가운데 → 오른쪽 → 왼쪽이라 3 = 왼쪽(원점)까지 잰 때다. 왼쪽을 잰
+    #: 바로 뒤 원점 앞으로 물러서며 물을 켜고, 원점에 다시 붙어 남은 리드 시간만 기다린다(2026-12-17 사용자 —
+    #: 12-16 에는 오른쪽 = 2 부터 켰다).
+    WATER_FROM_PROBE_COUNT = 3
+    #: scan_arc(286~289) 안의 눌림 상태(288) 자리와, 줄 바꿈으로 벽에서 물러선 동안의 값(dus7_up, 2026-12-17).
+    _PRESS_STATE_INDEX = 2
+    _PRESS_WATER_OFF = 4
+
+    def _water_off_for_row(self) -> bool:
+        """줄 바꿈으로 벽에서 물러서 있는가(290 = 6 · 288 = 4) — 그동안 물을 끈다(2026-12-17 사용자).
+
+        로봇은 물러서기 직전에 288 = 4, 오른 뒤 다시 붙기 직전에 0 을 쓴다. 다시 붙는 동안 물이 오고(관이 차 있어
+        리드 시간이 짧다 — ERUT), 줄 출발 전 눌림 자리 잡기를 마치면 스캔한다.
+        """
+        arc = getattr(self, "_scan_arc", None) or []
+        state = list(getattr(self, "_last_scan_state", None) or [0])
+        return (len(arc) > self._PRESS_STATE_INDEX and int(arc[self._PRESS_STATE_INDEX]) == self._PRESS_WATER_OFF
+                and int(state[0]) == self._SCAN_STATE_SCANNING)
 
     def _track_erut_contact(self, values: list) -> None:
         """탐촉자 접촉을 ERUT 에 알린다 — ERUT 가 이것으로 물을 켜고 끈다.
@@ -3013,13 +3092,15 @@ class OperatorWindow(QMainWindow):
         if (state in self._CONTACT_ARM_STATES
                 and getattr(self, "_robot_task_state", 0) == self._TASK_STATE_RUNNING):
             self._contact_armed = True
-        # 물은 3점 측정의 오른쪽(두 번째)부터 켠다(2026-12-16) — 왼쪽(원점) 측정 · 원점으로 붙는 동안에도 켜 두어
-        # 원점에 붙으면 물을 기다리지 않고 바로 스캔한다. 마킹 태스크도 3점을 재지만 물은 켜지 않는다.
+        # 물은 3점 측정의 왼쪽(세 번째 — 원점)을 잰 뒤 물러설 때부터 켠다(2026-12-17) — 원점에 다시 붙는 동안 물이
+        # 오고, 남은 리드 시간만 기다린다. 마킹 태스크도 3점을 재지만 물은 켜지 않는다. 줄 바꿈으로 벽에서
+        # 물러선 동안(288 = 4)은 끈다.
         probes = list(getattr(self, "_probe_result", None) or [])
         count = int(probes[self._PROBE_COUNT_INDEX]) if len(probes) > self._PROBE_COUNT_INDEX else 0
         probing_wet = (state in self._PROBE_PHASE_STATES and count >= self.WATER_FROM_PROBE_COUNT
                        and not self.mark_runner.running)
-        attached = getattr(self, "_contact_armed", False) and (state in self._CONTACT_STATES or probing_wet)
+        attached = (getattr(self, "_contact_armed", False) and (state in self._CONTACT_STATES or probing_wet)
+                    and not self._water_off_for_row())
         self.erut_session.set_contact(attached)
 
     def _drop_erut_job(self) -> None:
@@ -3152,6 +3233,7 @@ class OperatorWindow(QMainWindow):
     def _forget_erut_work(self) -> None:
         """ERUT initialize — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다, 2026-12-16)."""
         self._erut_done_sections = set()
+        self._local_origin_known = False
         self._erut_layout_plan = None
         self.sequencer.label_override = None
         self.main_screen.orbit_view.clear_sections()
@@ -4421,21 +4503,59 @@ class OperatorWindow(QMainWindow):
             self.main_screen.show_activity(f"설정 저장소 오류: {message}")
 
     def _begin_grid_job(self, grid, scan_h_mm: float, source: str = "RCS",
-                        job_id: str = "") -> None:
+                        job_id: str = "", drive: bool = False) -> None:
         """RCS '검사 시작'의 격자 순회를 시작한다(ERUT 구역은 _start_erut_job).
 
         체크한 판(센서/논센서)의 스캔 태스크 경로를 노드에 넘기고(불러오기는 스캔을 틀 때 노드가 한다 —
         _start_erut_job 참고), 화면 진행 표시는 시퀀서가 주도하게 한다(데모 타이머로 혼자 앞서 나가지 않게).
+        `drive` 면 고른 열(grid.origin_x)로 차량부터 옮긴다 — ERUT 구역처럼 구역 가운데에 선다(2026-12-17).
+        리프트는 grid.origin_y(고른 층의 아래 끝)에서 시작한다.
         """
         grid = self._fill_from_local_setup(grid)
-        # RCS 격자는 열 수로 똑같이 나눠 그린다.
-        self._erut_layout_plan = None
-        self.sequencer.label_override = None
-        self.main_screen.orbit_view.clear_sections()
+        if drive:
+            # 모재 전체 배치의 한 구역 — ERUT 구역과 같게 이름(3B 등) · 차량 자리 · 끝낸 구역 표시를 쓴다.
+            self._erut_layout_plan = grid
+            self.sequencer.label_override = self._erut_cell_name
+        else:
+            # RCS 격자는 열 수로 똑같이 나눠 그린다.
+            self._erut_layout_plan = None
+            self.sequencer.label_override = None
+            self.main_screen.orbit_view.clear_sections()
         self.simulator.begin_external(grid.column_count)
         self._push_task_paths()
         self._record_job(source, job_id, grid)
-        self.sequencer.start(grid, scan_h_mm)
+        self.sequencer.start(grid, scan_h_mm, base_lift_mm=grid.origin_y, move_first=drive)
+
+    # ---- 시작 구역 (2026-12-17) ------------------------------------------------------------
+    def _zone_height_blocker(self, bottom_mm: float, height_mm: float) -> str:
+        """구역 [아래 끝, 아래 끝 + 세로] 을 리프트 · 로봇이 닿지 못하면 그 까닭. 닿으면 ""."""
+        try:
+            if self._uses_start_z():
+                return plan_start_height(self._zone_floor_mm(bottom_mm), height_mm, self._height_limits()).reason
+            return self._plan_lift(bottom_mm, height_mm)[2]
+        except Exception as exc:              # noqa: BLE001 — 셈이 안 되면 그 층은 고르지 않는다
+            return str(exc) or "높이를 셈하지 못했습니다"
+
+    def _zone_choice_counts(self) -> tuple[int, int]:
+        """메인 화면 「시작 구역」에서 고를 수 있는 (열 수, 층 수).
+
+        열 = 둘레(곡판은 판 가로) / (작업 영역 가로 - 겹침), 층 = 검사 대상 높이 / (작업 영역 세로 - 겹침) — 둘 다
+        올림(ERUT 배치와 같다). 층은 리프트 · 로봇이 닿는 데까지만 — 맨 위부터 못 닿는 층을 뺀다.
+        """
+        width, height, _scan_h, overlap = self.main_screen.rect_view.work_area()
+        column_pitch = max(width - overlap, 1.0)
+        lift_pitch = max(height - overlap, 1.0)
+        length = self._target_length_mm()
+        columns = math.ceil(length / column_pitch - 1e-6) if length > 0 and width > 0 else 0
+        target_h = self.main_screen.orbit_view.target_dimensions()[1] * 1000.0
+        rows = max(1, math.ceil(target_h / lift_pitch - 1e-6)) if target_h > 0 and height > 0 else 1
+        while rows > 1 and self._zone_height_blocker((rows - 1) * lift_pitch, height):
+            rows -= 1
+        return columns, rows
+
+    def _origin_known(self) -> bool:
+        """차량이 QR 원점을 알고 있는가 — ERUT 캘리브레이션이나 RCS 「계측 시작」이 끝났다."""
+        return bool(self.erut_session._calibrated or getattr(self, "_local_origin_known", False))
 
     def _start_inspection(self) -> None:
         """RCS '검사 시작' — **지금 차량 자리에서 한 구역**만 스캔한다(2026-12-10 사용자).
@@ -4482,15 +4602,31 @@ class OperatorWindow(QMainWindow):
                 self.main_screen.show_activity(text)
                 self._add_alarm("E9404", text)
                 return
-        # 한 구역(1열 × 1행) — 차량은 지금 자리 그대로, 리프트만 구역 높이로 맞춘다.
-        columns = rows = 1
+        # 한 구역(1열 × 1행) — 메인 화면 「시작 구역」에서 고른 차량 열 · 높이 층(2026-12-17).
+        # 열이 「현재 자리」면 차량은 그대로, 고른 열이면 QR 원점에서 그 구역 가운데로 간다(앞으로만).
+        column, row = self.main_screen.selected_zone()
+        column_pitch = max(width - overlap, 1.0)
+        lift_pitch = max(height - overlap, 1.0)
+        origin_x = (column - 1) * column_pitch if column else 0.0
+        origin_y = (row - 1) * lift_pitch
+        if column and not self._origin_known():
+            self.main_screen.show_activity(
+                "검사 시작 거절 — 차량 열을 고르려면 먼저 「계측 시작」으로 원점(QR)을 잡으세요. "
+                "지금 자리에서 하려면 「현재 자리」를 고르세요.")
+            return
+        if row > 1:
+            reason = self._zone_height_blocker(origin_y, height)
+            if reason:
+                self.main_screen.show_activity(f"검사 시작 거절 — {row}층은 닿지 않습니다: {reason}")
+                return
         extra = self._work_area_extra
         grid = GridPlan(
-            column_count=columns, row_count=rows,
+            column_count=1, row_count=1,
             cell_width=width, cell_height=height,
             scan_overlap=0.0, pitch_x=overlap, pitch_y=overlap,
             radius=self._outer_radius_mm(),
             eoat_probes=int(float(extra.get("eoat_type", 0) or 0)),
+            origin_x=origin_x, origin_y=origin_y,
             # 줄 높이도 마지막 작업 계획(ERUT 에서 받았거나 화면에서 넣은 좌 · 우 끝 상승) 그대로.
             pitch_left=self._side_pitch[0] if self._side_pitch else None,
             pitch_right=self._side_pitch[1] if self._side_pitch else None,
@@ -4498,11 +4634,11 @@ class OperatorWindow(QMainWindow):
         side = (f", 좌·우 끝 상승 {self._side_pitch[0]:g}·{self._side_pitch[1]:g} mm"
                 if self._side_pitch else "")
         scan, scan_source = self._scan_ratio_now()
+        where = (f"{column}열 · {row}층 — 차량이 그 구역으로 갑니다" if column
+                 else f"지금 자리 · {row}층 — 차량은 주행하지 않습니다")
         self.main_screen.show_activity(
-            f"RCS 검사 시작: 지금 자리에서 한 구역 — 아웃트리거 고정 → 리프트 → 스캔 (셀 {width:.0f} x "
-            f"{height:.0f} mm{side}, 스캔 속도 {scan} % · {scan_source}). 차량은 주행하지 않습니다 — 차량 정렬은 "
-            "「계측 시작」.")
-        self._begin_grid_job(grid, self._scan_band_mm(grid), source="RCS")
+            f"검사 시작: {where} (구역 {width:.0f} x {height:.0f} mm{side}, 스캔 속도 {scan} %).")
+        self._begin_grid_job(grid, self._scan_band_mm(grid), source="RCS", drive=bool(column))
 
     def _toggle_pause(self) -> None:
         """RCS '일시정지' — 실제 순회·로봇도 같이 멈추고 다시 이어간다.
@@ -5795,6 +5931,8 @@ class OperatorWindow(QMainWindow):
         self.main_screen.set_pause_override(None)
         if getattr(self, "_local_calibration", False):
             self._end_local_calibration()
+            # 메인 화면 「시작 구역」에서 차량 열을 고를 수 있다(2026-12-17).
+            self._local_origin_known = bool(ok)
             text = f"계측 {'완료' if ok else '실패'} — {detail}"
             self.main_screen.show_activity(text)
             if not ok:
@@ -6200,9 +6338,76 @@ class OperatorWindow(QMainWindow):
 
         self._current_screen_key = key
         self.stack.setCurrentWidget(screen)
+        self._refresh_access_visuals()
         # 기록을 보여 주는 화면은 열 때마다 파일을 다시 읽는다.
         if key in ("errors", "logs"):
             screen.refresh()
+
+    # ------------------------------------------------------------ 작업자 · 관리자 권한 (2026-12-17)
+    def _setup_access(self, store=None) -> None:
+        """작업자 모드는 버튼 동작만 — 값 입력 · 모드 선택 · 설정 저장은 관리자 모드에서만(access_guard).
+
+        늘 작업자 모드로 켠다. 로고를 다섯 번 연달아 누르면 비밀번호 → 권한 설정 창.
+        """
+        from smr_operator_ui.access_guard import AccessGuard, mark_admin_only, mark_operator_allowed
+        from smr_operator_ui.screens.all_screens import FormScreen
+        from smr_operator_ui.services.access_control import OPERATOR, AccessStore
+
+        self.access_store = store if store is not None else AccessStore()
+        self.access_mode = OPERATOR
+        self._access_guard = AccessGuard(self, self.is_admin, parent=self)
+        self._access_guard.install()
+        self.top_bar.unlock_requested.connect(self._open_access_settings)
+        for screen in self.screens.values():
+            if isinstance(screen, FormScreen):
+                mark_admin_only(screen.save_button, screen.cancel_button)
+        modes = self.screens["modes"]
+        mark_admin_only(modes.load_button, modes.save_button, modes.clear_button)
+        mark_admin_only(self.screens["logs"].delete_button, self.screens["manual"].pose_button)
+        # 기록 화면 거르개는 작업자도 쓴다.
+        mark_operator_allowed(self.screens["errors"].day_combo, self.screens["errors"].kind_combo,
+                              self.screens["logs"].kind_combo)
+        # 메인 화면 검사 대상 · 작업 영역 창 — 작업자는 시작 열 · 층만 고른다(치수 칸은 잠근다).
+        self.main_screen.edit_allowed = self.is_admin
+        self.main_screen.zone_counts = self._zone_choice_counts
+        self._apply_access_mode()
+
+    def is_admin(self) -> bool:
+        from smr_operator_ui.services.access_control import ADMIN
+        return getattr(self, "access_mode", "") == ADMIN
+
+    def set_access_mode(self, mode: str) -> None:
+        from smr_operator_ui.services.access_control import ADMIN, MODE_NAMES, OPERATOR
+        mode = ADMIN if mode == ADMIN else OPERATOR
+        if mode == self.access_mode:
+            return
+        self.access_mode = mode
+        self._apply_access_mode()
+        self.main_screen.show_activity(f"{MODE_NAMES[mode]} 모드로 바꿨습니다.")
+        recorder = getattr(self, "data_recorder", None)
+        if recorder is not None:
+            recorder.log_event("권한", f"{MODE_NAMES[mode]} 모드로 바꿈")
+
+    def _apply_access_mode(self) -> None:
+        self.top_bar.set_admin(self.is_admin())
+        self.bottom_bar.set_access(self.is_admin())
+        self._refresh_access_visuals()
+
+    def _refresh_access_visuals(self) -> None:
+        if getattr(self, "_access_guard", None) is None:
+            return
+        from smr_operator_ui.access_guard import refresh_visuals
+        refresh_visuals(self, self.is_admin())
+
+    def _open_access_settings(self) -> None:
+        """로고 다섯 번 — 비밀번호가 맞으면 권한 설정 창(작업자 / 관리자 · 비밀번호 재설정 · 확인)."""
+        from smr_operator_ui.screens.access_dialogs import AccessSettingsDialog, PasswordDialog
+
+        if PasswordDialog(self.access_store, parent=self).exec() != PasswordDialog.DialogCode.Accepted:
+            return
+        dialog = AccessSettingsDialog(self.access_store, self.access_mode, parent=self)
+        if dialog.exec() == AccessSettingsDialog.DialogCode.Accepted:
+            self.set_access_mode(dialog.chosen_mode)
 
     def navigate_back(self) -> None:
         """탐색 기록이 있으면 가장 최근에 방문한 화면으로 돌아간다."""
@@ -6216,6 +6421,7 @@ class OperatorWindow(QMainWindow):
                 self._navigation_history.clear()
             self._current_screen_key = key
             self.stack.setCurrentWidget(screen)
+            self._refresh_access_visuals()
 
     # ------------------------------------------------------------ 운영 기록
     # 시스템 설정의 두 항목 이름. 저장 위치 아래에 기록을 남기고, 보존
@@ -7611,6 +7817,7 @@ class OperatorWindow(QMainWindow):
         """
         if not self._vehicle_amr.may_have_moved:
             return
+        self._local_origin_known = False
         self.erut_session.invalidate_calibration(f"차량이 주행 중에 서서 위치를 잃었습니다 — {message}")
 
     def _record_job(self, source: str, job_id: str, plan) -> None:
@@ -7822,6 +8029,9 @@ class OperatorWindow(QMainWindow):
         # ERUT 도 닫는다 — offline 을 직접 남기고 paho 스레드를 거둔다. 안 하면
         # 창이 사라진 뒤에도 스레드가 신호를 쏴 프로세스가 죽는다.
         self.erut.stop()
+        guard = getattr(self, "_access_guard", None)
+        if guard is not None:
+            guard.remove()
         self.ros_status.stop()
         self.data_recorder.close()
         self.screens["tpac_bridge"].shutdown()

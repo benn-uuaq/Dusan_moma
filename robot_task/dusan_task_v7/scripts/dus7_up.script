@@ -89,12 +89,19 @@ if (up_rise > 0.0005):
   #   3) 툴 +Z 로 다시 붙는다(벽 접근 속도 v_l / 3) — 다음 줄은 붙은 자리에서 좌우로 훑는다.
   # 모재 높이 = scan_y_base(이번 구역 아래 끝, 레지스터 359) + 원점 기준 줄 높이(up_y0).
   # up_clear_d 나 up_clear_h 가 0 이면 예전처럼 붙은 채 오른다.
+  #
+  # 물러서 있는 동안은 물을 끈다(2026-12-17) — 288 = 4 를 보면 RCS 가 ERUT 에 「떨어짐」(evt/contact detached)을
+  # 보내 물을 끄고, 다 오른 뒤 0 으로 되돌리면 「붙음」으로 다시 켠다. 다시 붙는 동안 물이 오고(관이 차 있어
+  # 리드 시간이 짧다), 줄 출발 전 눌림 자리 잡기(dus7_pass_l · r)를 마치면 스캔한다. 물러서지 않는 줄 바꿈은
+  # 물을 그대로 둔다.
   if (up_clear_d > 0 and scan_y_base + up_y0 < up_clear_h):
+    write_port_register(288, 4)
     up_back = pose_trans(get_actual_tcp_pose(), [0, 0, -up_clear_d * 0.001, 0, 0, 0])
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
     up_back = [up_back[0] + up_ax[0] * up_m, up_back[1] + up_ax[1] * up_m, up_back[2] + up_ax[2] * up_m,
                up_back[3], up_back[4], up_back[5]]
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
+    write_port_register(288, 0)
     movel(tgt_pose, a = a_l, v = v_l / 3.0)
   else:
     movel(tgt_pose, a = a_scan, v = v_scan * up_ratio / 100.0)

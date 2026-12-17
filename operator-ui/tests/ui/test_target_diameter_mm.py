@@ -14,6 +14,7 @@ def test_target_dialog_keeps_the_erut_diameter_to_1_mm(qtbot, monkeypatch) -> No
     qtbot.addWidget(window)
     window._set_target_geometry({"shape": "cylinder", "diameter": 1669, "height": 6000})
     assert window._target_geometry()["diameter"] == pytest.approx(1669)
+    window.set_access_mode("admin")                          # 검사 대상은 관리자 모드에서만 바꾼다
     monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
     window.main_screen._edit_target_dimensions()            # 손대지 않고 확인
     assert window._target_geometry()["diameter"] == pytest.approx(1669)

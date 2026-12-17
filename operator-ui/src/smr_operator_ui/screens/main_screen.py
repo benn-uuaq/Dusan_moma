@@ -21,8 +21,19 @@ from PyQt6.QtWidgets import (
 from smr_operator_ui.components import (
     FitLabel, OrbitView, RectWorkView, SequenceStep, SpeedBar,
 )
-from smr_operator_ui.keypad import TouchDoubleSpinBox, TouchSpinBox
+from smr_operator_ui.keypad import TouchComboBox, TouchDoubleSpinBox, TouchSpinBox
 from smr_operator_ui.state import AppSnapshot, CyclePhase
+
+
+def _zone_combo(items: list[tuple[str, int]], current: int) -> TouchComboBox:
+    """시작 열 · 층 고르기 칸(검사 대상 · 작업 영역 창 안)."""
+    combo = TouchComboBox()
+    combo.setObjectName("ZoneChoice")
+    for text, value in items:
+        combo.addItem(text, value)
+    index = combo.findData(current)
+    combo.setCurrentIndex(index if index >= 0 else 0)
+    return combo
 
 
 class MainScreen(QWidget):
@@ -38,6 +49,12 @@ class MainScreen(QWidget):
     pause_requested = pyqtSignal()
     stop_requested = pyqtSignal()
     IDLE_NOTICE = "검사 시작을 기다리고 있습니다."
+    #: 작업자 모드의 검사 대상 · 작업 영역 창 — 시작 열 · 층만 고르고 치수는 잠근다(2026-12-17).
+    EDIT_LOCKED_TEXT = "치수는 관리자 모드에서만 바꿀 수 있습니다 — 시작 구역만 고르세요."
+    #: 검사 대상 · 작업 영역 치수를 바꿔도 되는가 — app 이 권한(관리자 모드)으로 바꿔 단다.
+    edit_allowed = staticmethod(lambda: True)
+    #: 시작 구역으로 고를 수 있는 (열 수, 층 수) — app 이 검사 대상 · 작업 영역 · 높이 한계로 셈해 바꿔 단다.
+    zone_counts = staticmethod(lambda: (0, 1))
 
     settings_requested = pyqtSignal()
     # 로봇을 홈 자세로 보낸다. 언제든 누를 수 있다(작업 중이면 확인 후).
@@ -153,6 +170,10 @@ class MainScreen(QWidget):
         self.measure_button.setToolTip("캘리브레이션만 합니다 — 차량이 모재를 한 바퀴 돌며 좌표계를 잡습니다.")
         self.measure_button.clicked.connect(self.measure_requested)
         rail_layout.addWidget(self.measure_button)
+        # 「검사 시작」이 훑을 구역 — 차량 열(현재 자리 · 1열 …)은 원주 그림, 층(1층 = 스캔 시작 높이, 2층 …)은
+        # 작업 영역 그림을 눌러 뜨는 창에서 고른다(2026-12-17 — 오른쪽에 두면 알림 칸이 좁아졌다).
+        self._zone_column = 0
+        self._zone_row = 1
         controls = QHBoxLayout()
         self.pause_button = QPushButton("일시정지")
         self.pause_button.setObjectName("PauseButton")
@@ -222,10 +243,46 @@ class MainScreen(QWidget):
     #: 검사 대상 모양 — (ERUT geometry.shape, 화면 이름). 곡판은 판 가로도 받는다(2026-11-18).
     TARGET_SHAPES = (("cylinder", "원통"), ("curved_plate", "곡판"))
 
+    # ---- 시작 구역 (2026-12-17) ----------------------------------------------
+    CURRENT_SPOT = "현재 자리"
+
+    def _zone_limits(self) -> tuple[int, int]:
+        """지금 고를 수 있는 (열 수, 층 수)."""
+        try:
+            columns, rows = self.zone_counts()
+        except Exception:                       # noqa: BLE001 — 셈이 안 되면 지금 자리 · 1층만
+            columns, rows = 0, 1
+        return max(int(columns), 0), max(int(rows), 1)
+
+    def set_start_zone(self, column: int | None = None, row: int | None = None) -> None:
+        """시작 구역을 정한다(None 은 그대로). 범위는 selected_zone 이 다시 본다."""
+        if column is not None:
+            self._zone_column = max(int(column), 0)
+        if row is not None:
+            self._zone_row = max(int(row), 1)
+
+    def selected_zone(self) -> tuple[int, int]:
+        """(열 — 0 이면 현재 자리, 층 — 1 부터). 검사 대상 · 작업 영역이 바뀌어 범위를 벗어났으면 당긴다."""
+        columns, rows = self._zone_limits()
+        if self._zone_column > columns:
+            self._zone_column = 0
+        self._zone_row = min(self._zone_row, rows)
+        return self._zone_column, self._zone_row
+
+    def zone_text(self) -> str:
+        column, row = self.selected_zone()
+        return f"{f'{column}열' if column else self.CURRENT_SPOT} · {row}층"
+
+    def _announce_zone(self, before: tuple[int, int]) -> None:
+        if self.selected_zone() != before:
+            self.show_activity(f"시작 구역: {self.zone_text()} — 「검사 시작」 때 이 구역을 검사합니다.")
+
     def _edit_target_dimensions(self) -> None:
         """터치 전용 숫자 필드로 검사 대상의 모양 · 지름 · 높이(곡판은 가로)를 입력받는다."""
+        locked = not self.edit_allowed()
+        before = self.selected_zone()
         dialog = QDialog(self)
-        dialog.setWindowTitle("검사 대상 설정")
+        dialog.setWindowTitle("검사 대상 · 시작 열")
         dialog.setModal(True)
         dialog.setMinimumWidth(360)
 
@@ -268,16 +325,33 @@ class MainScreen(QWidget):
         width_input.setValue(width_m if width_m > 0 else 1.00)
 
         def show_width() -> None:
-            width_input.setEnabled(shape_input.currentData() == "curved_plate")
+            width_input.setEnabled(not locked and shape_input.currentData() == "curved_plate")
 
         shape_input.currentIndexChanged.connect(lambda _i: show_width())
         show_width()
+        if locked:
+            for field in (shape_input, diameter_input, height_input):
+                field.setEnabled(False)
+        columns, _rows = self._zone_limits()
+        column_input = _zone_combo(
+            [(self.CURRENT_SPOT, 0)] + [(f"{i}열", i) for i in range(1, columns + 1)], before[0])
 
         form.addRow("모양", shape_input)
         form.addRow("지름 (곡판: 반경 × 2 · 0 = 평면)", diameter_input)
         form.addRow("높이", height_input)
         form.addRow("곡판 가로", width_input)
+        form.addRow("시작 열 (차량)", column_input)
         layout.addLayout(form)
+        column_note = QLabel("고른 열의 구역 가운데로 차량이 갑니다 — 원점(「계측 시작」)이 필요합니다. "
+                             "「현재 자리」는 차량이 움직이지 않습니다.")
+        column_note.setObjectName("Muted")
+        column_note.setWordWrap(True)
+        layout.addWidget(column_note)
+        if locked:
+            locked_note = QLabel(self.EDIT_LOCKED_TEXT)
+            locked_note.setObjectName("Muted")
+            locked_note.setWordWrap(True)
+            layout.addWidget(locked_note)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -287,6 +361,10 @@ class MainScreen(QWidget):
         layout.addWidget(buttons)
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_start_zone(column=int(column_input.currentData() or 0))
+            if locked:
+                self._announce_zone(before)
+                return
             # 화면에는 값을 즉시 반영하고, 같은 값의 비동기 저장은
             # 애플리케이션 계층에 요청한다.
             diameter_m = diameter_input.value()
@@ -297,6 +375,7 @@ class MainScreen(QWidget):
                 shape, width_input.value() if shape == "curved_plate" else 0.0)
             self.set_target_dimensions(diameter_m, height_m)
             self.target_dimensions_changed.emit(diameter_m, height_m)
+            self._announce_zone(before)
 
     def set_target_dimensions(self, diameter_m: float, height_m: float) -> None:
         """외부 설정 또는 사용자 입력으로 검사 대상 크기를 변경한다."""
@@ -304,8 +383,10 @@ class MainScreen(QWidget):
 
     def _edit_work_area(self) -> None:
         """터치 전용 숫자 필드로 작업 영역 치수를 입력받는다. 단위는 mm이다."""
+        locked = not self.edit_allowed()
+        before = self.selected_zone()
         dialog = QDialog(self)
-        dialog.setWindowTitle("작업 영역 설정")
+        dialog.setWindowTitle("작업 영역 · 시작 층")
         dialog.setModal(True)
         dialog.setMinimumWidth(360)
 
@@ -351,7 +432,21 @@ class MainScreen(QWidget):
         right_input = mm_field(pitch_right, "오른쪽 끝 상승 높이 입력 (0 = 자동)", minimum=0)
         form.addRow("왼쪽 끝 상승", left_input)
         form.addRow("오른쪽 끝 상승", right_input)
+        _columns, rows = self._zone_limits()
+        row_input = _zone_combo([(f"{i}층", i) for i in range(1, rows + 1)], before[1])
+        form.addRow("시작 층 (높이)", row_input)
         layout.addLayout(form)
+        row_note = QLabel("1층이 스캔 시작 높이입니다 — 리프트 · 로봇 팔이 닿는 층까지만 고를 수 있습니다.")
+        row_note.setObjectName("Muted")
+        row_note.setWordWrap(True)
+        layout.addWidget(row_note)
+        if locked:
+            for field in (width_input, height_input, scan_h_input, overlap_input, left_input, right_input):
+                field.setEnabled(False)
+            locked_note = QLabel(self.EDIT_LOCKED_TEXT)
+            locked_note.setObjectName("Muted")
+            locked_note.setWordWrap(True)
+            layout.addWidget(locked_note)
 
         def show_start_note() -> None:
             # 리프트 · 플랜지 Z 를 바로 보인다 — 계산은 app 이 준다(start_height_preview).
@@ -368,11 +463,16 @@ class MainScreen(QWidget):
         layout.addWidget(buttons)
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_start_zone(row=int(row_input.currentData() or 1))
+            if locked:
+                self._announce_zone(before)
+                return
             values = (width_input.value(), height_input.value(),
                       scan_h_input.value(), overlap_input.value())
             self.set_work_area(*values)
             self.work_area_changed.emit(*(float(v) for v in values),
                                         float(left_input.value()), float(right_input.value()))
+            self._announce_zone(before)
 
     #: 작업 영역 대화상자에 보일 시작 높이 계산 (시작 높이, 구역 세로) → 문구. app 이 바꿔 단다.
     start_height_preview = staticmethod(lambda _start_mm, _span_mm: "")

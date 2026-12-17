@@ -1410,7 +1410,7 @@ class ErutSession(QObject):
         req_id = self._start_req_id
         if not req_id:
             return
-        # 물은 3점 측정 오른쪽부터 켜 둔다(2026-12-16) — 이미 CONTACT_LEAD_MS 넘게 붙었다고 알렸으면 기다리지 않는다.
+        # 물은 3점 측정 왼쪽(원점)을 잰 뒤 물러설 때부터 켜 둔다(2026-12-17) — 이미 CONTACT_LEAD_MS 넘게 붙었다고 알렸으면 기다리지 않는다.
         since = getattr(self, "_contact_since", None)
         flowing_ms = (time.monotonic() - since) * 1000.0 if (self._contact and since is not None) else 0.0
         wait_ms = max(0, int(CONTACT_LEAD_MS - flowing_ms))

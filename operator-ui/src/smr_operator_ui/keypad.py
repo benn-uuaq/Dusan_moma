@@ -260,7 +260,8 @@ class NumericKeypadDialog(QDialog):
 class VirtualKeyboardDialog(QDialog):
     """텍스트 설정 입력에 사용하는 공통 화면 키보드."""
 
-    def __init__(self, value: str, title: str = "텍스트 입력", parent: QWidget | None = None) -> None:
+    def __init__(self, value: str, title: str = "텍스트 입력", parent: QWidget | None = None,
+                 masked: bool = False) -> None:
         super().__init__(parent)
         self.result_text = value
         self._uppercase = False
@@ -277,6 +278,9 @@ class VirtualKeyboardDialog(QDialog):
         # 받지 않게 한다.
         self.display.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.display.setObjectName("KeypadDisplay")
+        if masked:
+            # 비밀번호 칸 — 화면 키보드에서도 가린다(2026-12-17).
+            self.display.setEchoMode(QLineEdit.EchoMode.Password)
         root.addWidget(self.display)
 
         for characters in ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"):
@@ -531,14 +535,19 @@ class TouchLineEdit(QLineEdit):
     막지 않는다.
     """
 
+    #: 화면 키보드 창 제목.
+    dialog_title = "텍스트 입력"
+
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        """텍스트 입력 상자 전체를 가상 키보드 터치 영역으로 사용한다."""
+        """텍스트 입력 상자 전체를 가상 키보드 터치 영역으로 사용한다. 가린 칸(비밀번호)은 키보드에서도 가린다."""
         if event.button() == Qt.MouseButton.LeftButton:
-            dialog = VirtualKeyboardDialog(self.text(), parent=self)
+            dialog = VirtualKeyboardDialog(
+                self.text(), title=self.dialog_title, parent=self,
+                masked=self.echoMode() != QLineEdit.EchoMode.Normal)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.setText(dialog.result_text)
             event.accept()

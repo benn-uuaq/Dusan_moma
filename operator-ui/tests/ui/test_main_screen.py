@@ -1495,7 +1495,7 @@ def test_operation_records_follow_a_real_cell(qtbot, tmp_path, monkeypatch) -> N
     (scan,) = (tmp_path / dr.SCAN).rglob("*.txt")
     assert len(scan.read_text(encoding="utf-8").splitlines()) == 3 + 2
     events = next((tmp_path / dr.EVENTS).rglob("*.txt")).read_text(encoding="utf-8")
-    assert "RCS 검사 시작" in events and "작업을 정지했습니다" in events
+    assert "검사 시작: 지금 자리" in events and "작업을 정지했습니다" in events
     comms = next((tmp_path / dr.COMMS).rglob("*.txt")).read_text(encoding="utf-8")
     assert "doosan/robot/req/query" in comms
     window.close()
@@ -1686,7 +1686,7 @@ def test_rcs_start_scans_one_zone_in_place_without_driving(qtbot) -> None:
 
     window.main_screen.start_button.click()
     assert steps == ["고정"] and window.sequencer.state is SequencerState.SECURING
-    assert any("지금 자리에서 한 구역" in text and "차량은 주행하지 않습니다" in text for text in said)
+    assert any("지금 자리 · 1층" in text and "차량은 주행하지 않습니다" in text for text in said)
     window.sequencer.secured()
     assert steps == ["고정", "리프트"]
     window.sequencer.lift_arrived()

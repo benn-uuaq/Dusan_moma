@@ -91,7 +91,7 @@ def test_local_start_keeps_the_last_erut_plan(qtbot, monkeypatch) -> None:
 
     started = []
     monkeypatch.setattr(window, "_begin_grid_job",
-                        lambda grid, scan_h, source="RCS", job_id="": started.append(grid))
+                        lambda grid, scan_h, source="RCS", job_id="", **_k: started.append(grid))
     window._start_inspection()
 
     grid = started[-1]
