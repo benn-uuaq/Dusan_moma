@@ -45,7 +45,7 @@ class VehicleParmsSender(QObject):
         self._done: Callable[[bool, str], None] | None = None
         self._reply = QTimer(self)
         self._reply.setSingleShot(True)
-        self._reply.timeout.connect(lambda: self._finish(False, "차량 노드가 형상값(SetParms)에 답하지 않았습니다"))
+        self._reply.timeout.connect(lambda: self._finish(False, "차량이 형상값 설정에 답하지 않았습니다"))
         #: 노드가 마지막으로 받은 값(확인용).
         self.sent: Parms | None = None
         vehicle.command_result.connect(self._on_result)
@@ -60,7 +60,7 @@ class VehicleParmsSender(QObject):
         self._values, self._done = values, done
         self._reply.start(self.REPLY_TIMEOUT_MS)
         if not self.vehicle.set_parms(*values):
-            self._finish(False, "형상값(SetParms)을 보내지 못했습니다 — 차량 노드 연결을 확인하세요")
+            self._finish(False, "차량 형상값을 보내지 못했습니다 — 차량 연결을 확인하세요")
 
     def cancel(self) -> None:
         self._reply.stop()

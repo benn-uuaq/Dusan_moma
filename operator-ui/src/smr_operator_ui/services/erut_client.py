@@ -515,7 +515,7 @@ class ErutClient(QObject):
             # 들어왔다). 규격도 요청은 retain 하지 않고, retain 으로 온 요청은
             # 버린다(if-0.6 탭6).
             self.error_occurred.emit(
-                f"ERUT 에 남아 있던(retain) 요청을 버렸습니다: {msg.topic}"
+                f"이전에 남아 있던 ERUT 요청을 버렸습니다: {msg.topic}"
                 " — 요청은 retain 없이 보내야 합니다.")
             return
         action = msg.topic[len(REQ_PREFIX):]

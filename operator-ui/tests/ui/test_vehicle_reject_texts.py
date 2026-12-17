@@ -11,7 +11,7 @@ from smr_operator_ui.services.vehicle_client import explain_reject
 
 def test_known_rejections_are_explained_and_unknown_ones_kept():
     assert "수동 모드가 아닙니다" in explain_reject("manual mode required")
-    assert "「주행 수동」(1)" in explain_reject("drive requires DRIVE Manual mode and released outriggers")
+    assert "「주행 수동」 모드" in explain_reject("drive requires DRIVE Manual mode and released outriggers")
     assert "PLC 명령 쓰기" in explain_reject("PLC writes disabled")
     assert explain_reject("something new") == "something new"
 

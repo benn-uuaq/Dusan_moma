@@ -139,7 +139,7 @@ def test_init_must_be_seen_within_the_limit(qtbot, rig) -> None:
     qtbot.waitUntil(lambda: bool(rig.vehicle.sent), timeout=1000)
     rig.vehicle.command_result.emit("manual_command", True, "accepted")
     qtbot.waitUntil(lambda: bool(rig.done), timeout=2000)
-    assert not rig.done[0][0] and "INITIALIZE" in rig.done[0][1]
+    assert not rig.done[0][0] and "시작되지 않았습니다" in rig.done[0][1]
 
 
 def test_lift_problem_and_app_failures_end_the_sequence(qtbot, rig) -> None:

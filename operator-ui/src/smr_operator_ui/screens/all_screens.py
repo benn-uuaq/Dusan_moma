@@ -191,9 +191,7 @@ class ManualScreen(BaseScreen):
         self.init_button.setMinimumHeight(48)
         self.init_button.clicked.connect(self._init)
         l.addWidget(self.init_button)
-        note = QLabel("아웃트리거가 고정돼 있을 때만 움직입니다. 「정지」로 그 자리에 섭니다. 수동 속도는 PLC 가 "
-                      "정합니다(차량 설정 「리프트 속도」는 자동 작업용). 「리프트 초기화」는 로봇이 홈이고 차량이 "
-                      "정지 · HOLD 일 때 — 리프트를 0 mm 로 내린 뒤 하세요.")
+        note = QLabel("아웃트리거 고정 상태에서만 움직입니다. 초기화는 리프트를 0 mm 로 내린 뒤 하세요.")
         note.setObjectName("Muted"); note.setWordWrap(True)
         l.addWidget(note)
         l.addStretch()
@@ -218,7 +216,7 @@ class ManualScreen(BaseScreen):
         self._plc_mode = -1                  # PLC 모드(DM001) — 자동(2)이면 램프가 HOLD 까지 본다
         self._hold_status: dict | None = None
         self.set_hold_lamp(None)
-        out_note = QLabel("균형을 맞춰야 해서 세 개를 함께 내리고 올립니다(개별 조작 없음).")
+        out_note = QLabel("세 개를 함께 내리고 올립니다.")
         out_note.setObjectName("Muted"); out_note.setWordWrap(True)
         o.addWidget(out_note)
         grid.addWidget(out, 1, 0, 1, 2)
@@ -418,9 +416,8 @@ class ManualScreen(BaseScreen):
         state = (status or {}).get("state")
         tip = ""
         if hold == "SET" and state != "HOLD" and self._plc_mode == 2:
-            kind, text = "warn", f"아웃트리거만 내려감 — HOLD 아님({state or '?'})"
-            tip = ("아웃트리거가 내려가 있어 로봇 작업은 됩니다(차량 고정). 자동 리프트는 HOLD 에서만 움직여, 리프트를 "
-                   "옮겨야 할 때만 RCS 가 작업 끝(FINISH) 뒤 거리 0 작업으로 다시 고정합니다(리프트 0 mm 일 때). "
+            kind, text = "warn", f"아웃트리거 내려감 · 리프트 대기 아님({state or '?'})"
+            tip = ("로봇 작업은 됩니다. 리프트를 옮길 때는 RCS 가 차량을 다시 고정합니다(리프트 0 mm 일 때). "
                    "리프트가 올라가 있으면 차량 조작반을 수동으로 바꿔 리프트를 내린 뒤 자동으로 돌리세요.")
         elif hold == "SET":
             kind, text = "on", "고정됨" + (" — HOLD" if state == "HOLD" else "")
@@ -440,7 +437,7 @@ class ManualScreen(BaseScreen):
         if not self._allowed("init"):
             return
         height = self.lift_value.text()
-        if self.confirm(f"리프트 초기화를 보냅니다(PLC 초기화 DM105). 리프트가 짧게 오르내리며 기준을 다시 잡습니다.\n\n"
+        if self.confirm(f"리프트 초기화를 보냅니다. 리프트가 짧게 오르내리며 기준을 다시 잡습니다.\n\n"
                         f"지금 리프트 {height} — 0 mm 로 내린 뒤 하는 것이 좋습니다. 보낼까요?"):
             self._send({"cmd_init": 1})
 
@@ -1419,7 +1416,7 @@ class ScanSetupScreen(FormScreen):
     #: 스캔 시작 높이는 ERUT 가 정한다 — 받은 적이 없으면 0(거치 높이 칸이 없을 때와 같다).
     DEFAULTS = {START_FIELD: 0, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM)}
     DISPLAY_LABELS = {
-        START_FIELD: "스캔 시작 높이 (ERUT 거치 높이 mount_height — 받은 값, 보기만)",
+        START_FIELD: "스캔 시작 높이 (ERUT 거치 높이 — 보기만)",
         BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
         EOAT_FIELD: "EOAT 중심거리 (플랜지 축 → EOAT 중심, 툴 −Y 쪽 거리 · 양수)",
     }
@@ -1440,7 +1437,7 @@ class ScanSetupScreen(FormScreen):
         super().__init__(
             "scan_setup", "스캔 작업 설정",
             "스캔 시작 높이는 검사체(모재)를 올려 둔 받침대의 높이입니다 — 바닥에서 검사체 아래 끝(ERUT 구역 y 0)"
-            "까지. ERUT 가 calibrate · prepare · start 에 실어 보낸 거치 높이(mount_height)를 그대로 보이며, 칸이 "
+            "까지. ERUT 가 보낸 거치 높이를 그대로 보이며, 칸이 "
             "없으면 0 입니다 — 여기서 바꾸지 않습니다. "
             "구역의 y 는 EOAT 중심(ㄹ자 경로)이 지나는 높이이고, 플랜지 축은 그보다 EOAT 중심거리만큼 "
             "위입니다(5축 · 8축 홀더 같은 값, 노그리퍼는 0). 로봇 태스크 v7 은 펜던트에서 티칭한 그리퍼 부착 위치의 "

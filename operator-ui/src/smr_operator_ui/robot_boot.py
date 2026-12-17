@@ -274,16 +274,26 @@ class RobotRecovery(QObject):
     끊고, 고정되면 되살린 뒤 재설정(CI4 · CI5)으로 푼다. RCS 가 풀 수 없으니 알람 창만 닫고 PLC 에 넘긴다
     (held_by_plc — 실패가 아니다, 2026-12-14. 예전에는 unlockProtectiveStop 을 180 초 보내다 「리셋 실패」를 냈다).
     상태가 안 바뀌면 같은 명령을 RETRY_S 마다 다시 보내고, LIMIT_S 가 지나면 실패로 끝낸다.
+    충돌 정지(보호정지 3)는 팔 전원은 켜 둔 채 브레이크를 잠근다 — 보호정지를 풀면 안전 모드가 먼저 정상으로
+    돌아오고 로봇 모드는 그 뒤에 IDLE 로 떨어진다. 그래서 정상이 SETTLE_S 동안 이어져야 끝내고, 그 사이 IDLE 이
+    되면 브레이크 해제까지 한다(2026-12-17 — 예전에는 정상이 보이자마자 끝내 팔이 IDLE 에 남았다).
+    켜져 있던 팔의 브레이크를 풀어야 했으면(충돌 정지) 한 번 brakes_locked 를 낸다 — 사람이 끼었을 수 있으니
+    앱은 하던 작업을 정지하고 이어 가지 않는다(2026-12-17 사용자 결정). 팔 전원이 꺼진 오류를 되살리며 거치는
+    브레이크 해제(safety -r · 전원 ON 뒤)는 여기에 들지 않는다.
     """
 
     RETRY_S = 10.0
     LIMIT_S = 180.0
+    #: 정상(RUNNING · 안전 정상)이 이만큼 이어져야 리셋 완료로 본다 [s].
+    SETTLE_S = 3.0
 
     activity = pyqtSignal(str)
     #: (RUNNING · 정상까지 됐는가, 까닭)
     finished = pyqtSignal(bool, str)
     #: 세이프가드 정지(5 · 12)라 PLC 재설정에 넘기고 끝냈다 — finished 는 내지 않는다.
     held_by_plc = pyqtSignal()
+    #: 켜져 있던 팔의 브레이크가 잠겨 있어 풀었다(충돌 정지) — 리셋마다 한 번.
+    brakes_locked = pyqtSignal()
 
     def __init__(self, send: Callable[[str], object], parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -298,6 +308,8 @@ class RobotRecovery(QObject):
         self._operation: int | None = None
         self._sent: dict[str, float] = {}
         self._started = 0.0
+        self._healthy_since: float | None = None
+        self._brake_lock_seen = False
         self._said = ""
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -338,9 +350,14 @@ class RobotRecovery(QObject):
         if self._active and not ok and name in self.COMMAND_NAMES:
             self._say(f"로봇 리셋 — {self.COMMAND_NAMES[name]} 거절: {message} (다시 보냅니다)")
 
+    @property
+    def brake_lock_seen(self) -> bool:
+        """이번 리셋에서 켜져 있던 팔의 브레이크를 풀었는가(충돌 정지)."""
+        return self._brake_lock_seen
+
     COMMAND_NAMES = {"close_safety_dialog": "알람 창 닫기(closeSafetyDialog)",
                      "unlock_protective_stop": "보호정지 해제(unlockProtectiveStop)",
-                     "safety_reset": "안전 리셋(safety -r)", "power_on": "전원 ON",
+                     "safety_reset": "안전 리셋", "power_on": "전원 ON",
                      "brake_release": "브레이크 해제", "remote_control_on": "원격 모드 켜기"}
 
     # ---- 시작 · 끝 -------------------------------------------------------
@@ -365,6 +382,8 @@ class RobotRecovery(QObject):
         self._active = True
         self._started = time.monotonic()
         self._sent = {"close_safety_dialog": self._started}
+        self._healthy_since = None
+        self._brake_lock_seen = False
         self._said = ""
         self.activity.emit("로봇 리셋 — 로봇 알람을 풀고 RUNNING(정상)까지 되살립니다.")
         self._timer.start()
@@ -403,8 +422,13 @@ class RobotRecovery(QObject):
         if not self._active:
             return
         if self.healthy():
-            self._end(True, "")
+            now = time.monotonic()
+            if self._healthy_since is None:
+                self._healthy_since = now
+            if now - self._healthy_since >= self.SETTLE_S:
+                self._end(True, "")
             return
+        self._healthy_since = None
         if time.monotonic() - self._started > self.LIMIT_S:
             self._end(False, f"{int(self.LIMIT_S)}초 안에 RUNNING · 정상 모드가 되지 않았습니다 "
                              f"(로봇 모드 {self._mode} · 안전 모드 {self._safety})")
@@ -432,7 +456,7 @@ class RobotRecovery(QObject):
         if safety in SAFETY_POWER_FAULT_MODES or (
                 mode == MODE_POWER_OFF and safety is not None and safety not in SAFETY_NORMAL_MODES):
             # 팔 전원이 꺼진 오류 — 안전 시스템을 다시 띄운다(켜져 있던 팔도 꺼진다).
-            self._send_once("safety_reset", f"팔 전원이 꺼진 오류(안전 모드 {safety}) — 안전 리셋(safety -r)을 보냅니다.")
+            self._send_once("safety_reset", f"팔 전원이 꺼진 오류(안전 모드 {safety}) — 안전 리셋을 보냅니다.")
         elif safety in SAFETY_PROTECTIVE_MODES or (safety is None and self._safety_stop and powered):
             # 팔은 켜진 채 — 에러만 푼다.
             self._send_once("unlock_protective_stop", f"보호정지(안전 모드 {safety}) — 보호정지 해제를 보냅니다.")
@@ -443,6 +467,10 @@ class RobotRecovery(QObject):
         elif mode == MODE_POWER_OFF:
             self._send_once("power_on", "팔 전원을 켭니다(전원 ON).")
         elif mode == MODE_IDLE:
+            if not self._brake_lock_seen and not ({"power_on", "safety_reset"} & self._sent.keys()):
+                # 켜져 있던 팔이 브레이크를 잠갔다 — 충돌 정지. 브레이크를 풀기 전에 작업부터 정지시킨다.
+                self._brake_lock_seen = True
+                self.brakes_locked.emit()
             self._send_once("brake_release", "브레이크를 풉니다(브레이크 해제).")
         else:
             self._say(f"로봇 리셋 — 기다립니다(로봇 모드 {mode} · 안전 모드 {safety}).")

@@ -124,7 +124,7 @@ def test_amr_refuses_to_start_while_the_outriggers_hold(car, qtbot) -> None:
     car.status(state="HOLD", hold="SET")
     amr.move_to(300.0)
     car.command_result.emit("set_job", True, "accepted")
-    assert "FINISH" in got["problem"][0] and ("control", "RUNNING", False, False) not in car.calls
+    assert "아웃트리거가 고정돼 있어" in got["problem"][0] and ("control", "RUNNING", False, False) not in car.calls
 
 
 def test_amr_pause_keeps_the_job_and_resume_runs_it_again(car, qtbot) -> None:

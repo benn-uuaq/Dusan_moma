@@ -67,7 +67,7 @@ def test_it_is_refused_unless_the_vehicle_is_stopped_or_holding(window, state) -
     _home(window)
     window.screens["manual"].init_button.click()
     assert window.sent == []
-    assert "정지(STOP) · HOLD" in window._last_popup[1]
+    assert "서 있을 때만" in window._last_popup[1]
 
 
 def test_it_is_refused_while_the_lift_moves(window) -> None:

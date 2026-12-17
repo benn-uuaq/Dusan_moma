@@ -192,11 +192,11 @@ def test_external_stop_pauses_the_job_and_blocks_resume(qtbot, monkeypatch) -> N
     w.vehicle._set_auto_ready(0)
     assert w.sequencer.state is SequencerState.PAUSED
     text = w.main_screen.activity_label.text()
-    assert "외부 정지" in text and "일시정지했습니다" in text and "「스타트」" in text
-    assert "DM031" in w._system_mode_blocker(), "ERUT 새 일 · RCS 검사 시작도 같은 까닭으로 막는다"
+    assert "「스톱」" in text and "일시정지했습니다" in text and "「스타트」" in text
+    assert "스톱" in w._system_mode_blocker(), "ERUT 새 일 · RCS 검사 시작도 같은 까닭으로 막는다"
     w._toggle_pause()
     assert w.sequencer.state is SequencerState.PAUSED
-    assert "재개 거절" in w.main_screen.activity_label.text() and "DM031" in w.main_screen.activity_label.text()
+    assert "재개 거절" in w.main_screen.activity_label.text() and "스톱" in w.main_screen.activity_label.text()
     w.vehicle._set_auto_ready(1)                          # 차량 「스타트」 — 스스로 잇지 않는다
     assert w.sequencer.state is SequencerState.PAUSED
     assert w._system_mode_blocker() == ""
@@ -267,7 +267,7 @@ def test_outriggers_and_lift_are_open_in_cobot_manual_and_auto(window, plc) -> N
     _status(window, state="STOP", hold="RELEASE")
     assert window._manual_blocker("outrigger_set") == ""
     assert window._manual_blocker("outrigger_release") == ""
-    assert "아웃트리거가 고정(DM025)됐을 때만" in window._manual_blocker("lift")
+    assert "아웃트리거를 고정한 뒤에" in window._manual_blocker("lift")
     _status(window, state="STOP", hold="SET")
     assert window._manual_blocker("lift") == ""
     plc(2)
@@ -282,7 +282,7 @@ def test_drive_manual_refuses_outriggers_and_lift(window, plc) -> None:
     plc(1)
     _status(window, state="STOP", hold="SET")
     for kind in ("outrigger_set", "outrigger_release", "lift"):
-        assert "「코봇 수동」(0)에서만" in window._manual_blocker(kind), kind
+        assert "「코봇 수동」 모드에서만" in window._manual_blocker(kind), kind
     assert "아웃트리거가 고정돼 있어 주행하지 않습니다" in window._manual_blocker("drive") or \
         "받침대 위(파킹)" in window._manual_blocker("drive")
 
@@ -340,7 +340,7 @@ def test_drive_manual_does_not_send_outriggers(window, plc) -> None:
     window.vehicle.manual = lambda **fields: manual_calls.append(fields) or True
     window.screens["manual"].set_available(True)
     window.screens["manual"].outrigger_set_button.click()
-    assert manual_calls == [] and popups and "「코봇 수동」(0)에서만" in popups[-1][1]
+    assert manual_calls == [] and popups and "「코봇 수동」 모드에서만" in popups[-1][1]
 
 
 def test_drive_manual_mode_refuses_robot_motion_with_a_popup(window, plc) -> None:

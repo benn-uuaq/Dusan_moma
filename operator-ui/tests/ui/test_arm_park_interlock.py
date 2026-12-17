@@ -402,7 +402,7 @@ def test_slow_node_reply_is_not_a_failure(window, qtbot) -> None:
     said: list[str] = []
     window.main_screen.activity_shown.connect(said.append)
     window.ros_status.command_result.emit("rest", True, "[move_rest] 받침대 파킹 — 팔을 올립니다")
-    assert any("로봇 노드:" in t and "응답" in t for t in said), said
+    assert any("로봇:" in t and "응답" in t for t in said), said
     window._on_robot_task_state(1)
     window._on_robot_at_home(False)
     window._on_arm_park(1)

@@ -146,7 +146,50 @@ def test_erut_reset_unlocks_a_protective_stop_and_folds_after_running(qtbot, mon
     assert calls[:2] == ["close_safety_dialog", "unlock_protective_stop"] and "safety_reset" not in calls
     assert "home" not in calls, "보호정지가 풀리기 전에는 팔을 거두지 않는다"
     r.on_safety_mode(1)
+    assert "home" not in calls, "정상이 SETTLE_S 동안 이어진 뒤에 거둔다"
+    r.SETTLE_S = 0.0
+    r._step()
     assert not r.active and "home" in calls
+    window.close()
+
+
+@pytest.mark.parametrize("via", ["erut", "button"])
+def test_collision_stop_reset_stops_the_job_and_tells_erut(qtbot, monkeypatch, via) -> None:
+    """충돌 정지(보호정지 → 브레이크 잠김 IDLE) 뒤 리셋 — 로봇은 RUNNING 까지 되살리지만 사람이 끼었을 수 있어
+    작업은 정지하고 ERUT 에 실패(E9204)로 알린다. 리셋이 끝나도 홈 · 출발을 보내지 않는다(2026-12-17)."""
+    window, _sent = _window(qtbot, monkeypatch)
+    calls: list[str] = []
+    events: list = []
+    monkeypatch.setattr(window.ros_status, "call_command", lambda name, *a, **k: calls.append(name) or True)
+    window.erut.publish_event = lambda *a, **k: events.append((a, k)) or True
+    r = window.robot_recovery
+    for setter, value in ((r.on_connected, True), (r.on_control_method, 2), (r.on_operation_mode, 0),
+                          (r.on_mode, 5), (r.on_safety_mode, 1)):
+        setter(value)
+    window.ros_status.robot_mode_changed.emit(5, "IDLE")
+    window.erut_session._start_req_id = "s-col"
+    window.erut_session._job_id = "jb-col"
+    window.erut_session.home_state = lambda: "deployed"
+    window._play_after_safety = True                      # 재개 출발이 정상 모드를 기다리던 중
+    if via == "erut":
+        window.erut_session.raise_error({"code": "E9202", "level": "stop", "detail": "충돌로 태스크 멈춤"})
+        window.erut_session.handle_request("reset", {"req_id": "r-col"})
+    else:
+        window._reset_alarms()
+    assert "brake_release" in calls and r.brake_lock_seen
+    done = [(a, k) for a, k in events if a[:3] == ("complete", "s-col", "start")]
+    assert len(done) == 1 and done[0][0][3] >= 500, events
+    # 장애(stop)로 이미 실패를 알렸으면 그 번호, 아니면 리셋 때 충돌 정지(E9204)로 알린다.
+    assert done[0][0][4]["code"] == ("E9202" if via == "erut" else "E9204"), events
+    assert not window.erut_session._start_req_id
+    r.on_mode(7)
+    window.ros_status.robot_mode_changed.emit(7, "RUNNING")
+    r.SETTLE_S = 0.0
+    r._step()
+    assert not r.active
+    assert "home" not in calls and not any(c.startswith("start_") for c in calls), calls
+    assert not window._play_after_safety and not window._normal_waiters
+    assert "충돌 정지였으므로" in window.main_screen.activity_label.text()
     window.close()
 
 
@@ -185,7 +228,7 @@ def test_reset_during_the_plc_safeguard_stop_is_not_a_failure(qtbot, monkeypatch
     window.erut_session.handle_request("reset", {"req_id": "r-sg"})
     assert calls == ["close_safety_dialog"], "풀 명령도 팔 거두기도 아직 보내지 않는다"
     assert not r.active and "E9206" not in alarms
-    assert any("PLC 세이프가드 정지 중이라 RCS 가 풀지 않습니다" in text for text in said), said
+    assert any("차량 안전 정지(세이프가드) 중이라 알람 창만 닫았습니다" in text for text in said), said
     assert any("로봇 홈 대기" in text for text in said), said
     window.ros_status.safety_mode_changed.emit(1)            # PLC 가 재설정했다 — 정상 확인 뒤 홈
     window.ros_status.safety_stop_changed.emit(False)

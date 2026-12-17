@@ -52,7 +52,7 @@ def test_parms_go_only_on_start_and_save(qtbot) -> None:
     _link(window)                                     # RCS 시작 — 노드와 이어졌다
     assert calls == [(0.6, 0.85, 1.25)], "가이드 센서 600 · 모재 목표 거리 850 · 반지름 = 바깥 지름 ÷ 2"
     _accept(window)
-    assert "형상값을 AGV 노드에 넣었습니다" in window.main_screen.activity_label.text()
+    assert "차량 형상값을 넣었습니다" in window.main_screen.activity_label.text()
     window.vehicle.status_changed.emit(window.vehicle.last_status)
     assert len(calls) == 1, "이어진 뒤 상태가 와도 다시 보내지 않는다"
 
@@ -180,7 +180,7 @@ def test_parms_reach_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("estop") is True, timeout=5000)
         vehicle.field(vehicle.BODY_OFFSET_FIELD).setValue(750)
         vehicle.save_requested.emit("vehicle", vehicle.values())
-        qtbot.waitUntil(lambda: any("형상값을 AGV 노드가 받지 않았습니다" in t for t in said), timeout=5000)
+        qtbot.waitUntil(lambda: any("차량이 형상값을 받지 않았습니다" in t for t in said), timeout=5000)
         assert any("비상정지" in t for t in said if "형상값" in t)
         assert sim.parms["body_offset"] == pytest.approx(0.7)
         sim.set_parameters([Parameter("estop", value=False)])

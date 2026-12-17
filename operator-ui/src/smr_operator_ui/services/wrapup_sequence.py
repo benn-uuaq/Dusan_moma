@@ -284,10 +284,10 @@ class WrapUpSequence(QObject):
                 self._step_started = time.monotonic()
                 self.activity.emit(f"작업 끝 정리 — 리프트 초기화를 보냅니다(차량 {state}).")
                 if not self.hooks.vehicle.manual(cmd_init=1):
-                    self._fail("리프트 초기화(cmd_init)를 보내지 못했습니다 — 차량 노드 연결을 확인하세요")
+                    self._fail("리프트 초기화 명령을 보내지 못했습니다 — 차량 연결을 확인하세요")
                 return
             if self._elapsed_ms() > self.INIT_READY_MS:
-                self._fail(f"차량이 정지(STOP) · HOLD 가 아니라 초기화를 보내지 못했습니다(지금 {state or '?'})")
+                self._fail(f"차량이 서 있지 않아 리프트 초기화를 못 했습니다(지금 {state or '?'})")
             return
         if status.get("estop") or int(status.get("error_code", 0) or 0) or state == "ERROR":
             code = int(status.get("error_code", 0) or 0)
@@ -298,10 +298,9 @@ class WrapUpSequence(QObject):
             if self._init_accepted and in_init:
                 self._init_seen = True
                 self._init_seen_at = time.monotonic()
-                self.activity.emit("작업 끝 정리 — 차량이 초기화(INITIALIZE) 중입니다.")
+                self.activity.emit("작업 끝 정리 — 리프트 초기화 중입니다.")
             elif self._init_accepted and self._elapsed_ms() > self.INIT_ENTER_MS:
-                self._fail(f"초기화 명령은 받았지만 {self.INIT_ENTER_MS // 1000}초 안에 차량이 INITIALIZE(DM002 = 16)로 "
-                           "들어가지 않았습니다 — PLC 를 확인하세요")
+                self._fail(f"리프트 초기화 명령을 보냈지만 {self.INIT_ENTER_MS // 1000}초 안에 시작되지 않았습니다 — 차량 PLC 를 확인하세요")
             return
         if not in_init:
             self.activity.emit(f"작업 끝 정리 — 리프트 초기화가 끝났습니다(차량 {state or '?'}, 리프트 "
@@ -309,7 +308,7 @@ class WrapUpSequence(QObject):
             self._next()
             return
         if (time.monotonic() - self._init_seen_at) * 1000.0 > self.INIT_DONE_MS:
-            self._fail(f"{self.INIT_DONE_MS // 1000}초가 지나도 초기화(INITIALIZE)가 끝나지 않았습니다")
+            self._fail(f"{self.INIT_DONE_MS // 1000}초가 지나도 리프트 초기화가 끝나지 않았습니다")
 
     def _watch_init_while_paused(self) -> None:
         in_init = (self._vehicle_state() == INIT_STATE

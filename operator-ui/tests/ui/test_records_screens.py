@@ -407,7 +407,7 @@ def test_outrigger_hold_lamp_follows_the_vehicle_status(window) -> None:
     screen.set_plc_mode(2)
     screen.set_status({"state": "STOP", "hold": "SET"})
     assert screen.hold_lamp.property("lamp") == "warn"
-    assert screen.hold_text.text() == "아웃트리거만 내려감 — HOLD 아님(STOP)"
+    assert screen.hold_text.text() == "아웃트리거 내려감 · 리프트 대기 아님(STOP)"
     assert "조작반을 수동" in screen.hold_text.toolTip()
     screen.set_plc_mode(0)                      # 수동 모드는 HOLD 가 없어도 된다 — 다시 그린다
     assert screen.hold_lamp.property("lamp") == "on" and screen.hold_text.text() == "고정됨"

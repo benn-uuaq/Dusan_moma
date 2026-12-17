@@ -4,12 +4,38 @@
   보호정지(팔 켜짐) → unlockProtectiveStop  (safety -r 은 켜진 팔도 끈다)
   위반 · 고장(팔 꺼짐) → safety -r → 전원 ON → 브레이크 해제 → RUNNING · 정상
   처음 · 끝에 closeSafetyDialog. 원격 모드부터 맞춘다(로컬 제어 모드에서 막히는 명령들).
+  정상이 SETTLE_S 동안 이어져야 끝낸다 — 충돌 정지는 풀린 뒤 브레이크가 잠겨 IDLE 로 떨어진다(2026-12-17).
 """
+
+import pytest
+
+from smr_operator_ui import robot_boot
 
 from smr_operator_ui.robot_boot import (
     CONTROL_REMOTE, MODE_IDLE, MODE_POWER_OFF, MODE_POWER_ON, MODE_RUNNING, OPERATION_AUTOMATIC,
     OPERATION_MANUAL, RobotRecovery,
 )
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = _Clock()
+    monkeypatch.setattr(robot_boot.time, "monotonic", c)
+    return c
+
+
+def _settle(r, clock) -> None:
+    """정상이 SETTLE_S 동안 이어졌다(1 초 타이머 한 번)."""
+    clock.now += r.SETTLE_S
+    r._step()
 
 
 def _recovery(qtbot, mode, safety, control=CONTROL_REMOTE):
@@ -30,17 +56,66 @@ def test_healthy_robot_only_closes_the_alarm_dialog(qtbot) -> None:
     assert r.start() is False and sent == ["close_safety_dialog"] and not r.active
 
 
-def test_protective_stop_with_the_arm_on_only_unlocks(qtbot) -> None:
+def test_protective_stop_with_the_arm_on_only_unlocks(qtbot, clock) -> None:
     r, sent, events = _recovery(qtbot, MODE_RUNNING, 3)
     assert r.start() is True
     assert sent == ["close_safety_dialog", "unlock_protective_stop"]
     assert "safety_reset" not in sent, "safety -r 은 켜진 팔을 끈다 — 보호정지에는 안 쓴다"
     r.on_safety_mode(1)
+    assert r.active, "정상이 보이자마자 끝내지 않는다 — 브레이크가 뒤늦게 잠길 수 있다"
+    _settle(r, clock)
     assert not r.active and events[-1] == ("finished", True, "")
     assert sent[-1] == "close_safety_dialog", "끝에 알람 창을 한 번 더 닫는다"
 
 
-def test_power_fault_resets_safety_then_powers_on_and_releases_brakes(qtbot) -> None:
+def test_collision_stop_releases_the_brakes_after_the_unlock(qtbot, clock) -> None:
+    """충돌 정지 — 팔 전원은 켜진 채 보호정지(3). 보호정지를 풀면 안전 모드는 정상이 되지만 브레이크가 잠겨
+    IDLE 로 떨어진다 — 리셋이 브레이크 해제까지 해서 RUNNING 으로 되살려야 작업을 잇는다."""
+    r, sent, events = _recovery(qtbot, MODE_RUNNING, 3)
+    r.start()
+    assert sent[-1] == "unlock_protective_stop"
+    r.on_safety_mode(1)                       # 풀렸다 — 로봇 모드는 아직 RUNNING 으로 보인다
+    clock.now += 0.5
+    r.on_mode(MODE_IDLE)                      # 브레이크가 잠겼다
+    assert r.active and sent[-1] == "brake_release" and "power_on" not in sent
+    r.on_mode(MODE_RUNNING)
+    assert r.active
+    _settle(r, clock)
+    assert not r.active and events[-1] == ("finished", True, "")
+
+
+def test_collision_stop_tells_the_app_once_before_the_brakes_are_released(qtbot, clock) -> None:
+    """켜져 있던 팔의 브레이크를 풀어야 하면(충돌 정지) brakes_locked 를 한 번 — 앱이 작업을 정지한다."""
+    r, sent, _events = _recovery(qtbot, MODE_RUNNING, 3)
+    seen = []
+    r.brakes_locked.connect(lambda: seen.append(list(sent)))
+    r.start()
+    r.on_safety_mode(1)
+    r.on_mode(MODE_IDLE)
+    assert seen and "brake_release" not in seen[0], "브레이크를 풀기 전에 알린다"
+    clock.now += r.RETRY_S + 1
+    r._step()
+    assert len(seen) == 1 and r.brake_lock_seen
+
+
+def test_power_fault_recovery_is_not_a_collision_stop(qtbot, clock) -> None:
+    r, sent, _events = _recovery(qtbot, MODE_POWER_OFF, 9)
+    seen = []
+    r.brakes_locked.connect(lambda: seen.append(True))
+    r.start()
+    r.on_safety_mode(1)
+    r.on_mode(MODE_IDLE)
+    assert sent[-1] == "brake_release" and seen == [] and not r.brake_lock_seen
+
+
+def test_collision_stop_already_idle_releases_the_brakes(qtbot, clock) -> None:
+    """리셋 때 이미 IDLE(안전 정상 · 브레이크 잠김)이면 바로 브레이크 해제."""
+    r, sent, _events = _recovery(qtbot, MODE_IDLE, 1)
+    assert r.start() is True
+    assert sent == ["close_safety_dialog", "brake_release"]
+
+
+def test_power_fault_resets_safety_then_powers_on_and_releases_brakes(qtbot, clock) -> None:
     r, sent, events = _recovery(qtbot, MODE_POWER_OFF, 9)
     r.start()
     assert sent == ["close_safety_dialog", "safety_reset"]
@@ -50,6 +125,7 @@ def test_power_fault_resets_safety_then_powers_on_and_releases_brakes(qtbot) -> 
     r.on_mode(MODE_IDLE)
     assert sent[-1] == "brake_release"
     r.on_mode(MODE_RUNNING)
+    _settle(r, clock)
     assert events[-1] == ("finished", True, "") and "unlock_protective_stop" not in sent
 
 

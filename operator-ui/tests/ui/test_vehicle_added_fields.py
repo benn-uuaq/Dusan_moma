@@ -346,14 +346,14 @@ def test_saved_speed_and_standoff_go_out_with_the_next_drive_job(qtbot, tmp_path
         window.main_screen.show_activity = said.append
         save(300, 400)
         assert sim.job is None or sim.job.set_speed != pytest.approx(0.3), "저장만으로는 차량에 아무것도 안 간다"
-        assert any("다음 주행 작업(SetJob)부터" in t and "300 mm/s" in t and "850 mm" in t for t in said)
+        assert any("다음 주행부터" in t and "300 mm/s" in t and "850 mm" in t for t in said)
         window.amr.move_to(window.amr.position + 600, " mm")
         qtbot.waitUntil(lambda: sim.job is not None and sim.state == "RUNNING", timeout=5000)
         assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85))
 
         save(500, 600)                                         # 달리는 중에 저장
         assert any("처음 받은 값 그대로" in t for t in said[-2:])
-        assert "형상값을 AGV 노드에 넣지 않았습니다" in said[-1], "달리는 중에는 형상값(SetParms)도 보내지 않는다"
+        assert "차량 형상값을 넣지 않았습니다" in said[-1], "달리는 중에는 형상값(SetParms)도 보내지 않는다"
         assert (sim.job.set_speed, sim.job.standoff) == (pytest.approx(0.3), pytest.approx(0.85)), \
             "달리는 작업은 바뀌지 않는다"
         qtbot.waitUntil(lambda: not window.amr.moving, timeout=10000)
@@ -431,7 +431,7 @@ def test_lift_finish_off_target_fails_quickly_with_the_simulator(qtbot, tmp_path
         qtbot.waitUntil(lambda: window.vehicle.last_status.get("state") == "HOLD", timeout=3000)
         window._vehicle_lift.move_to(780.0, " mm")
         qtbot.waitUntil(lambda: bool(problems), timeout=10000)
-        assert "도착 신호(FINISH)" in problems[0] and "목표 780 mm" in problems[0]
+        assert "도착했다고 했지만" in problems[0] and "목표 780 mm" in problems[0]
         assert sim.lift_state == "FINISH"
     finally:
         close()
@@ -550,14 +550,14 @@ def test_rcs_refuses_erut_and_local_starts_unless_the_plc_is_automatic(qtbot) ->
     session = window.erut_session
 
     # 진단이 안 온다(차량 제어 「자동 (차량이 있으면 차량)」) — 모르니 거절.
-    assert "모릅니다" in window._system_mode_blocker()
+    assert "알 수 없습니다" in window._system_mode_blocker()
     session.handle_request("abort", {"req_id": "a1"})
     assert (res[-1]["status"], res[-1]["error"].get("code")) == (409, "E6101")
     session.handle_request("query", {"req_id": "q1"})
     assert res[-1]["status"] == 200
     window._start_inspection()
     assert window.sequencer.state is SequencerState.IDLE
-    assert "모릅니다" in window.main_screen.activity_label.text()
+    assert "알 수 없습니다" in window.main_screen.activity_label.text()
 
     window.vehicle._on_diagnostics(_diagnostics(0))
     assert "「코봇」(수동)" in window._system_mode_blocker()
@@ -586,8 +586,8 @@ def test_set_job_refusal_shows_the_plc_mode_and_state_now(qtbot) -> None:
     window.vehicle._last = {"state": "PAUSED", "lift_state": "STOP"}
     window._show_vehicle_command_result("set_job", False, "set_job requires idle automatic mode")
     text = window.main_screen.activity_label.text()
-    assert "정지 0 · HOLD 2 · 작업 끝 32" in text and "진행 중인 주행(RUN) · 리프트" in text
-    assert "지금 PLC 모드 2(자동) · 상태 4(일시정지 PAUSE) · 차량 노드 PAUSED · 리프트 STOP" in text
+    assert "자동 모드에서 차량이 서 있고" in text and "진행 중인 주행 · 리프트" in text
+    assert "지금 PLC 모드 2(자동) · 상태 4(일시정지 PAUSE) · 차량 PAUSED · 리프트 STOP" in text
     window.vehicle._on_diagnostics(_diagnostics(None))
     assert window.vehicle.plc_state == -1, "PLC 피드백이 끊기면 상태도 모른다"
 
@@ -675,13 +675,13 @@ def test_vehicle_stop_shows_a_notice_and_the_bottom_bar_follows(qtbot, monkeypat
     assert "스타트" in window.main_screen.activity_label.text()
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=False))
     text = window.main_screen.activity_label.text()
-    assert "「스톱」" in text and "DM031 1 → 0" in text and "수동" not in text
+    assert "「스톱」" in text and "자동 운전이 멈췄습니다" in text and "수동" not in text
     assert "아님" in bar.ready_label.text() and bar.ready_label.property("mode") == "unknown"
     assert sent == [], "알리기만 한다 — 차량에 아무것도 보내지 않는다"
 
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=True))
     window.vehicle._on_diagnostics(_diagnostics(0, auto_ready=False))
-    assert "「코봇」(수동)" in window.main_screen.activity_label.text(), "자동 모드가 풀려 준비가 내려간 것도 알린다"
+    assert "「코봇」 모드" in window.main_screen.activity_label.text(), "자동 모드가 풀려 준비가 내려간 것도 알린다"
 
     window.vehicle._on_diagnostics(_diagnostics(2, auto_ready=True))
     assert "스타트" in window.main_screen.activity_label.text(), "0 → 1 은 진단으로 와도 차량 「스타트」로 알린다"

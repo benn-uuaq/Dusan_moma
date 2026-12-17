@@ -782,7 +782,7 @@ class ErutSession(QObject):
         """요청 하나를 처리한다. timestamp 는 브릿지가 보낸 시각(UTC ms, 없으면 None)."""
         req_id = str(content.get("req_id", "")).strip()
         if not req_id:
-            self.activity.emit(f"ERUT {action}: req_id 가 없어 거절했습니다.")
+            self.activity.emit(f"ERUT {action} 요청을 거절했습니다 — 요청 번호가 없습니다.")
             self.client.publish_res("", action, 400,
                                     make_error(E.BAD_REQUEST, detail="req_id 가 없습니다"))
             return
@@ -797,11 +797,11 @@ class ErutSession(QObject):
         if self._is_retransmission(key, req_id, body):
             status, error, extra, _body, _at = self._handled[key]
             self.client.publish_res(req_id, action, status, error, **extra)
-            self.activity.emit(f"ERUT {action}: 재전송({req_id}) — 이전 응답 재발행")
+            self.activity.emit(f"ERUT {action} 요청을 다시 받았습니다 — 앞 답을 다시 보냅니다.")
             return
         if self._handled.pop(key, None) is not None:
             self.activity.emit(
-                f"ERUT {action}: 같은 req_id({req_id})지만 새 요청으로 처리합니다"
+                f"ERUT {action} 요청을 새 요청으로 처리합니다"
                 " — 내용이 다르거나 앞 작업이 이미 끝났습니다.")
         self._request_body = body
 
@@ -1224,8 +1224,7 @@ class ErutSession(QObject):
         if self._zone_contact_mode == "none":
             # 비접촉 구역만 싣는다 — 붙여 검사하는 구역은 칸을 뺀다(없으면 contact).
             self._answer(req_id, "start", 202, contact_mode="none")
-            self.activity.emit("ERUT start — 논센서 태스크라 비접촉(contact_mode none)으로 알립니다. "
-                               "탐촉자 접촉(evt/contact)은 이 구역 내내 detached 입니다.")
+            self.activity.emit("논센서 작업 — 이 구역은 탐촉자를 붙이지 않고 스캔합니다(물 분사 없음).")
         else:
             self._answer(req_id, "start", 202)
         self.activity.emit(f"ERUT 구간 검사 시작 ({self._job_id}) — 차량 이동부터")
@@ -1528,7 +1527,7 @@ class ErutSession(QObject):
         self._prepare_req_id = ""
         self._ready_sent = False
         self._prepared = False
-        self.activity.emit("ERUT 구간 검사 완료를 발행했습니다.")
+        self.activity.emit("ERUT 에 구역 검사 완료를 알렸습니다.")
         self.refresh_status()
 
     def _record_last(self, req_id: str, action: str, code: int,
@@ -1739,11 +1738,11 @@ class ErutSession(QObject):
         self.forget_work()
         if self.at_initial_position():
             self._answer(req_id, "initialize", 200)
-            self.activity.emit("ERUT 초기화(initialize) — 이미 거둬 있습니다(팔 받침대 위 · 리프트 0 · 아웃트리거 올림).")
+            self.activity.emit("ERUT 초기화 — 이미 거둬 있습니다(팔 받침대 위 · 리프트 0 · 아웃트리거 올림).")
             return
         self._answer(req_id, "initialize", 202)
         self._init_req_id = req_id
-        self.activity.emit("ERUT 초기화(initialize) — 처음 자리로 거둡니다.")
+        self.activity.emit("ERUT 초기화 — 장비를 거둡니다.")
         self.initialize_requested.emit()
 
     def forget_work(self) -> None:
@@ -1920,7 +1919,7 @@ class ErutSession(QObject):
                                   marked=list(marked), failed=list(failed))
         self._record_last(req_id, "mark", code)
         self.activity.emit(
-            f"ERUT 마킹 완료를 발행했습니다 (성공 {len(marked)}, 실패 {len(failed)}).")
+            f"ERUT 에 마킹 완료를 알렸습니다(성공 {len(marked)}, 실패 {len(failed)}).")
         self.refresh_status()
 
     # ---- 우리 쪽에서 끊었을 때 ------------------------------------------------

@@ -72,7 +72,7 @@ def test_cobot_manual_park_waits_for_the_plc_reset_then_tells_to_release(window,
     _safety(window, 1)                       # PLC 재설정 — 정상
     assert window.commands.count("rest") == 1 and window._rest_sent
     window._on_arm_park(2)                   # 받침대 위
-    assert any("아웃트리거를 해제(올리기)" in text and "「주행 수동」(1)" in text for text in window.said)
+    assert any("아웃트리거를 해제(올리기)" in text and "「주행 수동」으로" in text for text in window.said)
 
 
 def test_auto_mode_park_fixes_the_vehicle_then_waits_for_normal(window, monkeypatch) -> None:
@@ -130,6 +130,22 @@ def test_home_waits_while_the_robot_is_being_reset(window) -> None:
     window.robot_recovery._active = False
     window._on_robot_recovery_finished(True, "")
     assert window.commands.count("home") == 1
+
+
+def test_home_and_play_wait_while_the_brakes_are_locked_after_a_collision(window, qtbot) -> None:
+    """충돌 정지를 풀면 안전 모드는 정상이지만 브레이크가 잠겨 IDLE(5) — 홈 · 출발은 브레이크가 풀려
+    RUNNING(7)이 된 뒤에 보낸다(2026-12-17)."""
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    _safety(window, 1)
+    window.ros_status.robot_mode_changed.emit(5, "IDLE")
+    assert "브레이크가 잠겨" in window._robot_not_normal_reason()
+    window._request_home()
+    window._schedule_play("start_scan_task")             # 정상이 아니라 바로 미룬다
+    assert "home" not in window.commands and "start_scan_task" not in window.commands
+    window.ros_status.robot_mode_changed.emit(7, "RUNNING")
+    assert window.commands.count("home") == 1
+    qtbot.waitUntil(lambda: "start_scan_task" in window.commands, timeout=5000)
 
 
 def test_play_waits_for_normal_even_if_the_stop_comes_late(window, qtbot) -> None:
