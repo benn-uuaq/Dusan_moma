@@ -331,7 +331,7 @@ def test_sensor_gap_brings_the_vehicle_closer_on_a_round_plate(qtbot) -> None:
 
 
 def test_sensor_gap_wider_than_the_plate_is_refused(qtbot, monkeypatch) -> None:
-    """지름 ≤ 센서 간격이면 두 센서가 모재를 함께 못 본다 — 화면에 알리고 「검사 시작」 · 「계측 시작」을 거절한다."""
+    """지름 ≤ 센서 간격이면 두 센서가 모재를 함께 못 본다 — 화면에 알리고 「검사 시작」 · 「정렬 시작」을 거절한다."""
     window = _window(qtbot)
     vehicle = _set(window, gap=806)
     assert vehicle.sensors_miss(1600) == ""

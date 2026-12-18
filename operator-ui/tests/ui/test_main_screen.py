@@ -1666,7 +1666,7 @@ def test_park_task_paths_follow_the_version(qtbot) -> None:
 
 def test_rcs_start_scans_one_zone_in_place_without_driving(qtbot) -> None:
     """RCS 검사 시작 = 아웃트리거 고정 → 리프트 → 스캔 태스크 play 만(2026-12-10 사용자). 차량은 주행하지
-    않는다 — 차량 정렬(곡판 ALIGN)은 「계측 시작」이 따로 한다."""
+    않는다 — 차량 정렬(곡판 ALIGN)은 「정렬 시작」이 따로 한다."""
     from smr_operator_ui.services import SequencerState
 
     window = OperatorWindow(start_ros=False, start_erut=False)

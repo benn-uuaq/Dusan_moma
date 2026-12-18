@@ -292,7 +292,7 @@ def test_start_on_a_column_needs_the_origin(window, monkeypatch) -> None:
     monkeypatch.setattr(window.sequencer, "start", lambda *a, **k: started.append((a, k)))
     window.main_screen.set_start_zone(column=3)
     window._start_inspection()
-    assert started == [] and "계측 시작" in window.main_screen.activity_label.text()
+    assert started == [] and "정렬 시작" in window.main_screen.activity_label.text()
     window._local_origin_known = True
     monkeypatch.setattr(window, "_zone_height_blocker", lambda bottom, height: "")
     window.main_screen.set_start_zone(row=2)

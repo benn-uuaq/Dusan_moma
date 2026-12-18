@@ -454,7 +454,7 @@ def test_charging_text_refits_the_top_bar_instead_of_being_cut(qtbot) -> None:
 
 
 def test_rcs_start_is_refused_below_the_battery_limit(qtbot) -> None:
-    """RCS 「검사 시작」 · 「계측 시작」도 차량 설정 「배터리 최소」 아래면 시작하지 않는다(2026-12-03)."""
+    """RCS 「검사 시작」 · 「정렬 시작」도 차량 설정 「배터리 최소」 아래면 시작하지 않는다(2026-12-03)."""
     window = _window(qtbot)
     window._vehicle_mode = lambda: "vehicle"
     window.vehicle._node = object()
@@ -606,7 +606,7 @@ def test_inspection_is_not_started_during_calibration(qtbot) -> None:
     window.vehicle.set_job = lambda *a, **k: sent.append(a) or True
     window._local_calibration = True
     window._start_inspection()
-    assert "계측(캘리브레이션) 중" in window.main_screen.activity_label.text()
+    assert "정렬(캘리브레이션) 중" in window.main_screen.activity_label.text()
     assert window.sequencer.state is SequencerState.IDLE and sent == []
 
 

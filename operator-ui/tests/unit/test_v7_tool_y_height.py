@@ -112,7 +112,8 @@ def _run_up(folder, up_rise_mm, clear=False):
              "up_clear_d": 20.0 if clear else 0.0, "up_clear_h": 200.0 if clear else 0.0, "scan_y_base": 0.0,
              "a_scan": 1.0, "v_scan": 0.1, "a_l": 1.0, "v_l": 0.1, "path_len": 0.0, "floor": math.floor,
              "pose_trans": pose_trans, "get_actual_tcp_pose": lambda: list(current), "movel": movel,
-             "write_port_register": lambda a, v: None, "read_port_register": lambda a, signed=True: 100}
+             "write_port_register": lambda a, v: None, "read_port_register": lambda a, signed=True: 100,
+             "sleep": lambda _s: None}
     exec(_python((TASK / folder / "dus7_up.script").read_text(encoding="utf-8")), scope)
     return moves, scope
 

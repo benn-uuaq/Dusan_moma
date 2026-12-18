@@ -102,6 +102,8 @@ if (up_rise > 0.0005):
                up_back[3], up_back[4], up_back[5]]
     movel(up_back, a = a_scan, v = v_scan * up_ratio / 100.0)
     write_port_register(288, 0)
+    # 물을 1 초 쏜 뒤 다시 붙는다(2026-12-17 — 펜던트에서 넣은 값).
+    sleep(1)
     movel(tgt_pose, a = a_l, v = v_l / 3.0)
   else:
     movel(tgt_pose, a = a_scan, v = v_scan * up_ratio / 100.0)

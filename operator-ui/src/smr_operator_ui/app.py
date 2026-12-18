@@ -76,6 +76,7 @@ from smr_operator_ui.services.vehicle_parms import describe as describe_parms
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
 )
+from smr_operator_ui.services.erut_errors import operator_text
 from smr_operator_ui.services.erut_session import (
     SHAPE_CYLINDER,
     SHAPE_PLATE,
@@ -1029,6 +1030,11 @@ class OperatorWindow(QMainWindow):
         """
         self.erut_session = ErutSession(self.erut, self.sequencer, parent=self)
         self.erut_session.activity.connect(self.main_screen.show_activity)
+        # 장애는 풀릴 때까지 알림 상자에 남긴다(2026-12-17) — 멈춘 까닭이 마지막 「정지」 문구에 가려지지 않게.
+        self.erut_session.error_published.connect(
+            lambda code, name, _level: self.main_screen.add_error(code, self._erut_error_text(code, name)))
+        self.erut_session.error_cleared.connect(lambda code, _name: self.main_screen.clear_error(code))
+        self.erut_session.reset_requested.connect(self.main_screen.clear_errors)     # ERUT 리셋 — 알람 줄도 지운다
         self.erut.activity.connect(self.main_screen.show_activity)
         self.erut.error_occurred.connect(self.main_screen.show_activity)
         # 상단 ERUT 표시 — ERUT MQTT 에 붙었는가(접속 ID 충돌이면 그 사유).
@@ -4568,7 +4574,7 @@ class OperatorWindow(QMainWindow):
         return columns, rows
 
     def _origin_known(self) -> bool:
-        """차량이 QR 원점을 알고 있는가 — ERUT 캘리브레이션이나 RCS 「계측 시작」이 끝났다."""
+        """차량이 QR 원점을 알고 있는가 — ERUT 캘리브레이션이나 RCS 「정렬 시작」이 끝났다."""
         return bool(self.erut_session._calibrated or getattr(self, "_local_origin_known", False))
 
     def _start_inspection(self) -> None:
@@ -4576,7 +4582,7 @@ class OperatorWindow(QMainWindow):
 
         아웃트리거 고정(자동 모드는 거리 0 작업 → 도착 HOLD) → 리프트를 구역 높이(스캔 설정 「스캔 시작 높이」
         기준)로 → 로봇 스캔 태스크 play → 안전 위치. **차량은 주행하지 않는다** — 차량 정렬(곡판 ALIGN)은
-        「계측 시작」이 따로 한다. 예전에는 원주 / 열 간격만큼 열(최대 12)을 돌며 구역마다 차량을 옮겼다.
+        「정렬 시작」이 따로 한다. 예전에는 원주 / 열 간격만큼 열(최대 12)을 돌며 구역마다 차량을 옮겼다.
         ERUT 구간 작업(1열 × 1행, 차량 이동부터)에서 차량 이동만 뺀 것과 같다.
 
         값은 RCS 가 가진 값으로 채운다.
@@ -4593,7 +4599,7 @@ class OperatorWindow(QMainWindow):
             # 계측(차량 QR 정렬) 중에 검사를 걸면 AGV 노드가 고정 작업을 「set_job requires idle automatic mode」로
             # 거절한다(2026-12-10).
             self.main_screen.show_activity(
-                "검사 시작 거절 — 계측(캘리브레이션) 중입니다. 끝나거나 정지한 뒤 시작하세요.")
+                "검사 시작 거절 — 정렬(캘리브레이션) 중입니다. 끝나거나 정지한 뒤 시작하세요.")
             return
         blocker = self._vehicle_start_blocker()
         if blocker:
@@ -4625,7 +4631,7 @@ class OperatorWindow(QMainWindow):
         origin_y = (row - 1) * lift_pitch
         if column and not self._origin_known():
             self.main_screen.show_activity(
-                "검사 시작 거절 — 차량 열을 고르려면 먼저 「계측 시작」으로 원점(QR)을 잡으세요. "
+                "검사 시작 거절 — 차량 열을 고르려면 먼저 「정렬 시작」으로 원점(QR)을 잡으세요. "
                 "지금 자리에서 하려면 「현재 자리」를 고르세요.")
             return
         if row > 1:
@@ -4660,7 +4666,7 @@ class OperatorWindow(QMainWindow):
         ERUT pause/resume 과 같다. 순회가 안 돌 때는 예전처럼 데모
         사이클만 토글한다.
 
-        캘리브레이션(RCS 「계측 시작」 · ERUT calibrate) 중에는 **차량**을 세우고 잇는다 — 검사
+        캘리브레이션(RCS 「정렬 시작」 · ERUT calibrate) 중에는 **차량**을 세우고 잇는다 — 검사
         중에는 지금처럼 로봇 팔(태스크 pause · play)이다(2026-11-12).
         """
         resuming = (self.sequencer.state is SequencerState.PAUSED
@@ -5772,12 +5778,12 @@ class OperatorWindow(QMainWindow):
     def _on_vehicle_start_button(self) -> None:
         """차량 「스타트」 버튼(<ns>/start_request — PLC 자동 운전 준비 DM031 이 0 → 1) — 알리기만 한다.
 
-        예전(2026-11-17 인터페이스)에는 RCS 「계측 시작」과 같은 순서로 돌았다 — 오토로 두고 스타트를 누르면
+        예전(2026-11-17 인터페이스)에는 RCS 「정렬 시작」과 같은 순서로 돌았다 — 오토로 두고 스타트를 누르면
         팔이 받침대로 가고 차량이 혼자 QR 정렬로 움직였다(2026-12-10 현장). 사용자 결정으로 연동을 끊었다:
-        스타트는 자동 운전 준비일 뿐이고, 계측은 「계측 시작」, 검사는 「검사 시작」으로만 한다.
+        스타트는 자동 운전 준비일 뿐이고, 계측은 「정렬 시작」, 검사는 「검사 시작」으로만 한다.
         """
         self.main_screen.show_activity(
-            "차량 「스타트」 — 자동 운전 준비가 됐습니다. 정렬은 「계측 시작」, 검사는 「검사 시작」으로 하세요.")
+            "차량 「스타트」 — 자동 운전 준비가 됐습니다. 정렬은 「정렬 시작」, 검사는 「검사 시작」으로 하세요.")
 
     def _on_auto_ready_changed(self, ready: int) -> None:
         """PLC 자동 운전 준비(DM031)가 바뀌었다(start_request Bool · /diagnostics auto_ready, 2026-12-10 · 12-11).
@@ -5800,7 +5806,7 @@ class OperatorWindow(QMainWindow):
                 f"차량 「스톱」 — 자동 운전이 멈췄습니다.{why}{then}")
 
     def _calibration_active(self) -> bool:
-        """캘리브레이션 주행 중인가(일시정지 아님) — ERUT calibrate 또는 RCS 「계측 시작」."""
+        """캘리브레이션 주행 중인가(일시정지 아님) — ERUT calibrate 또는 RCS 「정렬 시작」."""
         return self.erut_session.calibrating or (
             getattr(self, "_local_calibration", False)
             and not getattr(self, "_local_calibration_paused", False))
@@ -5831,7 +5837,7 @@ class OperatorWindow(QMainWindow):
         self._pause_calibration_lap()
 
     def _start_local_calibration(self) -> None:
-        """주요 제어 「계측 시작」 — 캘리브레이션(QR 정렬)만 RCS 에서 따로 한다(2026-11-12).
+        """주요 제어 「정렬 시작」 — 캘리브레이션(QR 정렬)만 RCS 에서 따로 한다(2026-11-12).
 
         ERUT calibrate 와 같은 순서다: 리프트를 내리고 팔을 받침대에 올린 뒤 작업 끝(FINISH), 차량이 QR 마커에
         맞춰 정렬한다(2026-11-24 — 한 바퀴는 작업자가 미리 돈다. 12-01 — 끝의 아웃트리거 고정은 뺐다). 검사는 하지 않는다. ERUT 에는 calibrating 으로 보이고 끝날 때까지 이동 명령을 받지 않지만, 결과
@@ -5855,17 +5861,17 @@ class OperatorWindow(QMainWindow):
         else:
             refuse = self._vehicle_start_blocker()
         if refuse:
-            self.main_screen.show_activity(f"계측 시작 거절 — {refuse}")
+            self.main_screen.show_activity(f"정렬 시작 거절 — {refuse}")
             return
         self._local_calibration = True
         self.erut_session.begin_local_calibration()
         self.main_screen.show_activity(
-            "계측 시작 — 차량이 영점(x 0)의 QR 마커에 맞춰 정렬합니다"
+            "정렬 시작 — 차량이 영점(x 0)의 QR 마커에 맞춰 정렬합니다"
             "(한 바퀴는 작업자가 미리 돕니다). 멈추려면 「정지」.")
         self._run_calibration(geometry)
 
     def _end_local_calibration(self, reason: str = "") -> None:
-        """RCS 「계측 시작」을 끝낸다(완료 · 실패 · 정지)."""
+        """RCS 「정렬 시작」을 끝낸다(완료 · 실패 · 정지)."""
         if not getattr(self, "_local_calibration", False):
             return
         self._local_calibration = False
@@ -5874,7 +5880,7 @@ class OperatorWindow(QMainWindow):
         self.main_screen.set_pause_override(None)
         self.erut_session.end_local_calibration()
         if reason:
-            self.main_screen.show_activity(f"계측을 멈췄습니다 — {reason}")
+            self.main_screen.show_activity(f"정렬을 멈췄습니다 — {reason}")
 
     def _pause_calibration_lap(self) -> None:
         """캘리브레이션 주행 일시정지 — 차량을 세운다. 재개하면 남은 거리를 간다."""
@@ -5940,14 +5946,14 @@ class OperatorWindow(QMainWindow):
                             total_length_mm: float | None = None) -> None:
         """결과를 ERUT 에 낸다. 로봇은 주행 내내 홈에 있었으므로 그대로 둔다.
 
-        RCS 「계측 시작」이면 화면에만 알린다 — ERUT 가 시킨 일이 아니다.
+        RCS 「정렬 시작」이면 화면에만 알린다 — ERUT 가 시킨 일이 아니다.
         """
         self.main_screen.set_pause_override(None)
         if getattr(self, "_local_calibration", False):
             self._end_local_calibration()
             # 메인 화면 「시작 구역」에서 차량 열을 고를 수 있다(2026-12-17).
             self._local_origin_known = bool(ok)
-            text = f"계측 {'완료' if ok else '실패'} — {detail}"
+            text = f"정렬 {'완료' if ok else '실패'} — {detail}"
             self.main_screen.show_activity(text)
             if not ok:
                 self._add_alarm("E9310", text)
@@ -6310,6 +6316,8 @@ class OperatorWindow(QMainWindow):
         (알람이벤트)의 코드 칸에도 같은 번호가 남는다.
         """
         self.cobot_manual_screen.add_alarm(text, code)
+        # 알람도 「알람 리셋」까지 알림 상자에 남긴다(2026-12-17).
+        self.main_screen.add_error(code, text)
 
     def _reset_alarms(self) -> None:
         """화면에 남은 알림·알람을 지우고, 걸려 있던 장애도 해제한다.
@@ -7374,7 +7382,7 @@ class OperatorWindow(QMainWindow):
     def _system_mode_blocker(self) -> str:
         """차량 PLC 시스템 모드가 자동(DM001 = 2)이 아니거나 외부 정지(DM031 = 0)면 그 까닭, 아니면 "" (2026-12-03 · 12-11).
 
-        ERUT 요청(query 빼고)과 RCS 「검사 시작」 · 「계측 시작」을 막는다. AGV 노드는 자동 모드에서만 주행 ·
+        ERUT 요청(query 빼고)과 RCS 「검사 시작」 · 「정렬 시작」을 막는다. AGV 노드는 자동 모드에서만 주행 ·
         정렬 · 작업 끝을 받아, 수동 모드로 받아 두면 팔부터 움직인 뒤 차량 단계에서 E2001 로 멈췄다.
         모드를 모를 때(AGV 노드 /diagnostics 가 안 옴 — 「자동 (차량이 있으면 차량)」인데 차량이 없을 때 포함)도
         막는다. 차량 제어를 「더미 (차량 없이)」로 둔 시험만 PLC 가 없어 보지 않는다.
@@ -7814,7 +7822,7 @@ class OperatorWindow(QMainWindow):
             "recovery": "manual", "detail": f"차량 동작 실패 — {message}",
         })
         self._add_alarm("E2001", f"차량: {message}")
-        # 「계측 시작」 주행이 실패했다 — 계측을 접는다. ERUT 캘리브레이션은 장애(stop)로 세션이 접는다.
+        # 「정렬 시작」 주행이 실패했다 — 계측을 접는다. ERUT 캘리브레이션은 장애(stop)로 세션이 접는다.
         self._end_local_calibration(f"차량 동작 실패 — {message}")
         if not self.erut_session._calibrate_req_id:
             self.main_screen.set_pause_override(None)
@@ -7865,6 +7873,11 @@ class OperatorWindow(QMainWindow):
     def _record_sequencer_state(self, name: str) -> None:
         if name == SequencerState.STOPPED.name:
             self.data_recorder.job_stopped("중단")
+
+    def _erut_error_text(self, code: str, name: str) -> str:
+        """알림 상자에 남길 장애 글 — 자세한 설명(detail)이 있으면 그것, 없으면 이름."""
+        entry = getattr(self.erut_session, "_errors", {}).get(code) or {}
+        return operator_text(code, name, entry.get("detail"))
 
     def _record_erut_error(self, code: str, message: str, level: str) -> None:
         self.data_recorder.log_event("장애", message, code=code, level=level)

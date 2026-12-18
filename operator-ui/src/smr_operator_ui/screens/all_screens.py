@@ -1171,7 +1171,7 @@ class VehicleSettingsScreen(FormScreen):
     #: 한 바퀴는 작업자가 수동으로 돌므로 예전 「캘리브레이션 최대 시간」(한 바퀴 계산)과 「곡판 QR 정렬 최대
     #: 시간」을 이것 하나로 합쳤다. ERUT 에 알리는 calibrate 시간(evt/info complete_within_ms.calibrate)도 이 값.
     ALIGN_FIELD = "정렬 최대 시간"
-    #: 배터리가 이보다 낮으면 새 일(ERUT calibrate · prepare · start · mark, RCS 「계측 시작」 · 「검사 시작」)을
+    #: 배터리가 이보다 낮으면 새 일(ERUT calibrate · prepare · start · mark, RCS 「정렬 시작」 · 「검사 시작」)을
     #: 409 E5001 LOW_BATTERY 로 거절한다 [%] (2026-12-03). 0 이면 보지 않는다. 차량이 배터리를 모르면(255) 거절하지
     #: 않는다 — 멈춤 · 홈 · 리셋 · 재개는 막지 않는다. PLC 도 자체 기준으로 차량 오류 501 BATTERY_CRITICAL 을
     #: 내고(DM004 — 2026-12-03 현장에서 29 % 에 났다) 그때는 AGV 노드가 주행을 받지 않는다 — 그보다 낮게는 못 내린다.
@@ -1228,7 +1228,7 @@ class VehicleSettingsScreen(FormScreen):
                          "ERUT 에 알리는 calibrate 시간도 이 값입니다(한 바퀴는 작업자가 미리 돕니다).")
         battery_min = mm(self.DEFAULTS[self.BATTERY_MIN_FIELD], 100, " %")
         battery_min.setToolTip("차량 배터리가 이 값보다 낮으면 ERUT calibrate · prepare · start · mark 와 RCS "
-                               "「계측 시작」 · 「검사 시작」을 거절합니다(ERUT 에는 409 E5001 LOW_BATTERY). "
+                               "「정렬 시작」 · 「검사 시작」을 거절합니다(ERUT 에는 409 E5001 LOW_BATTERY). "
                                "멈춤 · 홈 · 리셋 · 재개는 막지 않습니다. 0 이면 보지 않습니다. "
                                "PLC 가 자체 기준으로 내는 차량 오류 501(BATTERY_CRITICAL)은 이 값과 따로 "
                                "차량을 세웁니다 — 그 기준은 PLC(AGV 담당)에서 바꿔야 합니다.")

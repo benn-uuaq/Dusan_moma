@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import html
+from datetime import datetime
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -42,13 +45,15 @@ class MainScreen(QWidget):
     # 화면은 장비나 저장 서비스를 직접 호출하지 않고 동작을 요청한다.
     # OperatorWindow가 아래 시그널을 알맞은 서비스에 연결한다.
     start_requested = pyqtSignal()
-    #: 「계측 시작」 — 캘리브레이션(차량 한 바퀴)만 따로 한다(2026-11-12).
+    #: 「정렬 시작」 — 캘리브레이션(차량 한 바퀴)만 따로 한다(2026-11-12).
     measure_requested = pyqtSignal()
     # 알림 상자에 뜬 문구. 운영 기록(알람이벤트)이 받아 적는다.
     activity_shown = pyqtSignal(str)
     pause_requested = pyqtSignal()
     stop_requested = pyqtSignal()
     IDLE_NOTICE = "검사 시작을 기다리고 있습니다."
+    #: 알림 상자에 보이는 줄 수 — 맨 위 최신 알림 1 줄 + 안 풀린 장애(2026-12-17).
+    NOTICE_LINES = 4
     #: 작업자 모드의 검사 대상 · 작업 영역 창 — 시작 열 · 층만 고르고 치수는 잠근다(2026-12-17).
     EDIT_LOCKED_TEXT = "치수는 관리자 모드에서만 바꿀 수 있습니다 — 시작 구역만 고르세요."
     #: 검사 대상 · 작업 영역 치수를 바꿔도 되는가 — app 이 권한(관리자 모드)으로 바꿔 단다.
@@ -162,13 +167,14 @@ class MainScreen(QWidget):
         self.start_button = QPushButton("검사 시작")
         self.start_button.setObjectName("PrimaryButton")
         self.start_button.clicked.connect(self.start_requested)
-        rail_layout.addWidget(self.start_button)
         # 캘리브레이션만 — 차량이 모재를 한 바퀴 돌며 좌표계를 잡는다(검사는 하지 않는다).
         # 차량에도 같은 일을 하는 물리 버튼이 생긴다(차량 담당, 2026-11-12).
-        self.measure_button = QPushButton("계측 시작")
+        self.measure_button = QPushButton("정렬 시작")
         self.measure_button.setObjectName("MeasureButton")
         self.measure_button.setToolTip("캘리브레이션만 합니다 — 차량이 모재를 한 바퀴 돌며 좌표계를 잡습니다.")
         self.measure_button.clicked.connect(self.measure_requested)
+        # 검사 시작 위, 정렬 시작 아래(2026-12-18 — 잠깐 나란히 뒀다가 되돌렸다. 알림 상자는 장애 줄만 보여 충분하다).
+        rail_layout.addWidget(self.start_button)
         rail_layout.addWidget(self.measure_button)
         # 「검사 시작」이 훑을 구역 — 차량 열(현재 자리 · 1열 …)은 원주 그림, 층(1층 = 스캔 시작 높이, 2층 …)은
         # 작업 영역 그림을 눌러 뜨는 창에서 고른다(2026-12-17 — 오른쪽에 두면 알림 칸이 좁아졌다).
@@ -188,9 +194,9 @@ class MainScreen(QWidget):
         rail_layout.addLayout(controls)
         # "사이클 요약"은 상단 타일(현재 구간·현재 행·원주 진행률·현재 단계)과
         # 내용이 겹쳐 뺐다. 남은 자리는 아래 알림 상자가 받는다.
-        rail_layout.addSpacing(12)
+        rail_layout.addSpacing(6)
         # 홈 이동 · 파킹은 자주 쓰므로 메인 화면에 둔다. 설정/로그는 그 아래 줄(2026-11-26 — 검사 시작 ·
-        # 계측 시작을 조금 줄여 한 줄을 냈다).
+        # 정렬 시작을 조금 줄여 한 줄을 냈다).
         bottom = QHBoxLayout()
         self.home_button = QPushButton("로봇 홈")
         self.home_button.setObjectName("HomeButton")
@@ -223,7 +229,17 @@ class MainScreen(QWidget):
         self.activity_label.setWordWrap(True)
         self.activity_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        notice_layout.addWidget(self.activity_label, 1)
+        notice_layout.addWidget(self.activity_label)
+        # 아직 안 풀린 장애(2026-12-17) — 장애로 멈추면 맨 위에는 마지막 「정지」 문구만 남아 까닭을 알기 어려웠다.
+        # 풀리지 않은 장애 · 알람을 빨강으로 최근 것부터 NOTICE_LINES - 1 줄까지 보인다. 장애가 풀리거나(해제 통보)
+        # 「알람 리셋」을 누르면 지운다. 직전 알림(회색)은 위 글과 겹쳐 뺐다(2026-12-18 사용자).
+        self.notice_history = QLabel()
+        self.notice_history.setObjectName("NoticeHistory")
+        self.notice_history.setWordWrap(True)
+        self.notice_history.setTextFormat(Qt.TextFormat.RichText)
+        self.notice_history.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        notice_layout.addWidget(self.notice_history, 1)
+        self._notice_errors: dict[str, tuple[str, str]] = {}                       # 번호 → (시각, 글)
         # 장애·알람이 뜬 뒤 지울 방법이 없어서 문구가 계속 남아 있었다.
         # 자주 쓰는 조작이라 목록 아래에 제 크기로 둔다.
         self.notice_clear_button = QPushButton("알람 리셋")
@@ -342,7 +358,7 @@ class MainScreen(QWidget):
         form.addRow("곡판 가로", width_input)
         form.addRow("시작 열 (차량)", column_input)
         layout.addLayout(form)
-        column_note = QLabel("고른 열의 구역 가운데로 차량이 갑니다 — 원점(「계측 시작」)이 필요합니다. "
+        column_note = QLabel("고른 열의 구역 가운데로 차량이 갑니다 — 원점(「정렬 시작」)이 필요합니다. "
                              "「현재 자리」는 차량이 움직이지 않습니다.")
         column_note.setObjectName("Muted")
         column_note.setWordWrap(True)
@@ -562,8 +578,46 @@ class MainScreen(QWidget):
         self.speed_bar.set_actual(percent)
 
     def clear_activity(self) -> None:
-        """알림 상자를 비운다(기본 문구로 되돌린다)."""
+        """알림 상자를 비운다(기본 문구로 되돌린다) — 직전 알림 · 장애 줄도 지운다(알람 리셋)."""
         self.activity_label.setText(self.IDLE_NOTICE)
+        self._notice_errors.clear()
+        self._render_notice_history()
+
+    def add_error(self, code: str, text: str) -> None:
+        """풀릴 때까지 알림 상자에 남길 장애 — 같은 번호면 새 글로 바꾼다."""
+        code = str(code or "").strip()
+        if not code:
+            return
+        self._notice_errors.pop(code, None)
+        self._notice_errors[code] = (datetime.now().strftime("%H:%M:%S"), str(text))
+        self._render_notice_history()
+
+    def clear_error(self, code: str) -> None:
+        """풀린 장애를 알림 상자에서 지운다."""
+        if self._notice_errors.pop(str(code or "").strip(), None) is not None:
+            self._render_notice_history()
+
+    def clear_errors(self) -> None:
+        """남겨 둔 장애 · 알람 줄을 모두 지운다(ERUT 리셋) — 직전 알림 줄은 둔다."""
+        if self._notice_errors:
+            self._notice_errors.clear()
+            self._render_notice_history()
+
+    def notice_error_codes(self) -> list[str]:
+        return list(self._notice_errors)
+
+    def _render_notice_history(self) -> None:
+        room = self.NOTICE_LINES - 1
+        top = self.activity_label.text()
+        lines = []
+        for code, (stamp, text) in reversed(self._notice_errors.items()):
+            if len(lines) >= room:
+                break
+            if text and text in top:
+                continue                                  # 맨 위 글이 바로 이 장애다 — 두 번 쓰지 않는다
+            lines.append(f'<span style="color:#C62828; font-weight:700;">{stamp} [{html.escape(code)}] '
+                         f'{html.escape(text)}</span>')
+        self.notice_history.setText("<br>".join(lines))
 
     def set_work_cell_label(self, text: str) -> None:
         """현재 스캔 중인 격자 이름(예: "A0 (1/9)")을 표시한다."""
@@ -656,6 +710,7 @@ class MainScreen(QWidget):
         self.mode_label.setText(text or "없음 — 설정 / 로그 › 운전 모드 저장에서 불러오세요")
 
     def show_activity(self, message: str) -> None:
-        """서비스 또는 시뮬레이터의 최근 활동 메시지를 표시한다."""
+        """서비스 또는 시뮬레이터의 최근 활동 메시지를 표시한다. 안 풀린 장애는 그 아래 빨강으로 남는다."""
         self.activity_label.setText(message)
+        self._render_notice_history()
         self.activity_shown.emit(message)

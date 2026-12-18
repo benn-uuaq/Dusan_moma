@@ -1,4 +1,4 @@
-"""주요 제어 「계측 시작」 — 캘리브레이션(QR 정렬)만 RCS 에서 따로 한다 (2026-11-12, 11-24 · 12-01 고정은 뺐다)."""
+"""주요 제어 「정렬 시작」 — 캘리브레이션(QR 정렬)만 RCS 에서 따로 한다 (2026-11-12, 11-24 · 12-01 고정은 뺐다)."""
 
 from smr_operator_ui.app import OperatorWindow
 
@@ -19,12 +19,13 @@ def _window(qtbot):
 
 
 def test_measure_button_sits_under_the_start_button(qtbot) -> None:
+    """검사 시작 아래에 정렬 시작(2026-12-18 — 「계측 시작」에서 이름을 바꿨다)."""
     window, *_ = _window(qtbot)
     rail = window.main_screen.start_button.parentWidget().layout()
     order = [rail.itemAt(i).widget() for i in range(rail.count())]
     assert order.index(window.main_screen.measure_button) == order.index(
         window.main_screen.start_button) + 1
-    assert window.main_screen.measure_button.text() == "계측 시작"
+    assert window.main_screen.measure_button.text() == "정렬 시작"
     window.close()
 
 
@@ -47,7 +48,7 @@ def test_measure_runs_only_the_alignment(qtbot) -> None:
     qtbot.waitUntil(lambda: not window.erut_session.local_calibrating, timeout=15000)
     assert targets == [], "한 바퀴는 작업자가 돈다 — 차량을 달리지 않는다"
     assert window.outrigger.position == 0, "정렬 뒤 아웃트리거를 고정하지 않는다(2026-12-01)"
-    assert "계측 완료" in window.main_screen.activity_label.text()
+    assert "정렬 완료" in window.main_screen.activity_label.text()
     # ERUT 가 시킨 일이 아니다 — 결과를 내지 않고 원점(calibrated)도 그대로.
     assert not any(name == "complete" and action == "calibrate" for name, action, _ in events)
     assert window.erut_session._calibrated is False
@@ -71,7 +72,7 @@ def test_measure_is_refused_during_other_work(qtbot) -> None:
     window.erut_session._prepare_req_id = "p-1"           # ERUT 작업이 걸려 있다
     window.main_screen.measure_button.click()
     assert not window.erut_session.local_calibrating
-    assert "계측 시작 거절" in window.main_screen.activity_label.text()
+    assert "정렬 시작 거절" in window.main_screen.activity_label.text()
     window.close()
 
 

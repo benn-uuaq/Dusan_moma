@@ -352,7 +352,7 @@ class ErutSession(QObject):
         self._started_at = 0.0
         self._calibrate_req_id = ""
         self._calibrate_target: dict = {}
-        # RCS 「계측 시작」으로 돌리는 캘리브레이션(ERUT 가 시킨 일이 아니다, 2026-11-12).
+        # RCS 「정렬 시작」으로 돌리는 캘리브레이션(ERUT 가 시킨 일이 아니다, 2026-11-12).
         self._local_calibration = False
         # 지금 원점을 잡을 때 받은 geometry {shape, diameter, height[, width]} [mm]. prepare ·
         # start 의 geometry 와 견준다(모양 · 지름이 다르면 409 E6104).
@@ -1070,7 +1070,7 @@ class ErutSession(QObject):
         self.calibration_requested.emit(dict(geometry))
 
     def begin_local_calibration(self) -> None:
-        """RCS 「계측 시작」 — ERUT 에는 calibrating 으로 보이고, 끝날 때까지 이동 명령을 409 로 받지 않는다.
+        """RCS 「정렬 시작」 — ERUT 에는 calibrating 으로 보이고, 끝날 때까지 이동 명령을 409 로 받지 않는다.
 
         ERUT 가 시킨 일이 아니라 evt/complete 는 내지 않고, ERUT 의 원점(calibrated)도 바꾸지 않는다.
         """
@@ -2052,7 +2052,7 @@ class ErutSession(QObject):
         self._errors[code] = error
         self.client.publish_error({**error, "cleared": False}, job_id)
         self.error_published.emit(code, name, level)
-        self.activity.emit(f"장애 통보: {code} {name} ({level})")
+        self.activity.emit(f"장애 [{code}] {E.operator_text(code, name, detail)}")
 
         if level in ("stop", "estop"):
             # 장애는 로봇 자신이 아니라 차량·리프트 쪽에서도 난다 — 그때 팔이

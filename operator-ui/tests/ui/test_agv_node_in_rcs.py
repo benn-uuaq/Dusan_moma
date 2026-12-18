@@ -74,7 +74,7 @@ def test_start_is_refused_when_the_vehicle_node_is_not_seen(qtbot):
     alarms = window.cobot_manual_screen.alarm_list
     assert any("E9307" in alarms.item(i).text() for i in range(alarms.count()))
     window._start_local_calibration()
-    assert said[-1].startswith("계측 시작 거절")
+    assert said[-1].startswith("정렬 시작 거절")
     window.close()
 
 

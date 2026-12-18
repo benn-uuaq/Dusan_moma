@@ -21,8 +21,8 @@ QFrame#RightRail {
        UI 배율이 커져도 이 폭만 그대로라 버튼·항목 글자가 겹치거나
        잘렸다("현재 구긴01/12" 처럼 라벨과 값이 겹쳐 보임). QSS 값이면
        전체 배율 재적용 때 같이 커진다. */
-    min-width: 340px;
-    max-width: 380px;
+    min-width: 400px;
+    max-width: 440px;
 }
 QLabel#SectionTitle { color: #00599A; font-size: 20px; font-weight: 700; }
 QLabel#HeroValue { color: #0070C0; font-size: 34px; font-weight: 700; }
@@ -126,8 +126,13 @@ QFrame#NoticeBox { min-height: 150px; border: 1px solid #C7D0D9; border-radius: 
 QLabel#NoticeTitle { font-size: 14px; font-weight: 700; color: #5B6773; }
 QLabel#CurrentMode { font-size: 16px; font-weight: 700; color: #00599A; }
 QLabel#NoticeText { font-size: 15px; color: #17212B; }
+QLabel#NoticeHistory { font-size: 15px; color: #C62828; }
 /* 알림 목록 아래의 리셋 버튼. 자주 쓰는 조작이라 제 크기로 둔다. */
 QPushButton#NoticeClear { min-height: 48px; font-size: 17px; font-weight: 700; }
+/* 메인 화면 오른쪽 버튼은 조금 낮게(2026-12-18) — 남는 세로를 알림 상자가 받는다. 다른 화면 버튼은 그대로. */
+QFrame#RightRail QPushButton { min-height: 50px; }
+QFrame#RightRail QPushButton#PrimaryButton, QFrame#RightRail QPushButton#MeasureButton { min-height: 56px; font-size: 23px; }
+QFrame#RightRail QPushButton#NoticeClear { min-height: 42px; }
 
 /* 운전 모드 저장 — 고른 슬롯이 보이게, 불러오기는 다른 버튼과 같은 크기로 */
 QPushButton#ModeSlotButton:checked { background: #E6F1FA; border: 2px solid #0070C0; }
