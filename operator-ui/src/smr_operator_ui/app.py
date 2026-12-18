@@ -861,7 +861,10 @@ class OperatorWindow(QMainWindow):
         # 로봇 태스크는 안전 모드가 정상(1 · 2)일 때만 보낸다 — 기다리던 것을 깨운다(2026-12-14).
         self.ros_status.safety_mode_changed.connect(self._on_robot_safety_mode)
         self.ros_status.robot_mode_changed.connect(self._on_robot_mode)
-        self.ros_status.connected_changed.connect(lambda up: None if up else self._on_robot_mode(-1))
+        # 30001 robot_mode — 레지스터 66 과 맞대어 본다(2026-12-18).
+        self.ros_status.primary_robot_mode_changed.connect(self._on_primary_robot_mode)
+        self.ros_status.connected_changed.connect(
+            lambda up: None if up else (self._on_robot_mode(-1), self._on_primary_robot_mode(-1)))
         # 세이프가드 정지(CI0 · CI1, B접점) · 재설정(CI4 · CI5) 입력 — 모니터링(2026-11-17 · 12-14).
         self.ros_status.config_digital_in_changed.connect(self._on_config_inputs)
         # robot_control_node가 이미 로봇에 Modbus로 붙어 있는데 TPAC 화면에서
@@ -3573,7 +3576,52 @@ class OperatorWindow(QMainWindow):
 
     def _on_robot_mode(self, code: int, _name: str = "") -> None:
         self._robot_mode_code = None if int(code) < 0 else int(code)
+        self._note_arm_modes()
         self._kick_robot_normal_waiters()
+
+    def _on_primary_robot_mode(self, code: int) -> None:
+        """30001 robot_mode — 레지스터 66 로봇 모드와 맞대어 본다(2026-12-18)."""
+        self._robot_mode_primary = None if int(code) < 0 else int(code)
+        self._note_arm_modes()
+        self._kick_robot_normal_waiters()
+
+    #: 두 곳의 로봇 모드가 이만큼 다르게 이어져야 알린다 [ms] — 바뀌는 순간 한쪽이 먼저 읽히는 차이는 넘긴다.
+    ARM_MODE_MISMATCH_MS = 1_000
+
+    def _arm_modes(self) -> tuple[int | None, int | None]:
+        return getattr(self, "_robot_mode_code", None), getattr(self, "_robot_mode_primary", None)
+
+    def _note_arm_modes(self) -> None:
+        """로봇 모드를 알림 · 기록에 남긴다(2026-12-18) — 두 곳이 1 초 넘게 다르면 둘 다, 같은 값으로 RUNNING 에서
+        IDLE · POWER_OFF 로 떨어지면 그것도. 세이프가드 뒤 「브레이크 잠김」 판단의 근거를 나중에 가릴 수 있게."""
+        from smr_operator_ui.robot_boot import MODE_IDLE, MODE_POWER_OFF, MODE_RUNNING, arm_mode, arm_modes_text
+
+        register, primary = self._arm_modes()
+        agreed = arm_mode(register, primary) if primary is not None else None
+        before = getattr(self, "_arm_mode_agreed", None)
+        if agreed is not None:
+            self._arm_mode_agreed = agreed
+            if before == MODE_RUNNING and agreed in (MODE_IDLE, MODE_POWER_OFF):
+                self.main_screen.show_activity(
+                    f"로봇 팔이 {'브레이크 잠김' if agreed == MODE_IDLE else '전원 꺼짐'}으로 바뀌었습니다 — "
+                    f"{arm_modes_text(register, primary)}.")
+        self._arm_mismatch_seq = getattr(self, "_arm_mismatch_seq", 0) + 1
+        token = self._arm_mismatch_seq
+        if agreed is None and register is not None and primary is not None:
+            _call_later(self, self.ARM_MODE_MISMATCH_MS, lambda: self._report_arm_mismatch(token))
+        elif getattr(self, "_arm_mismatch_shown", False) and agreed is not None:
+            self._arm_mismatch_shown = False
+            self.main_screen.show_activity(f"로봇 모드가 다시 같습니다 — {arm_modes_text(register, primary)}.")
+
+    def _report_arm_mismatch(self, token: int) -> None:
+        from smr_operator_ui.robot_boot import arm_modes_differ, arm_modes_text
+
+        if token != getattr(self, "_arm_mismatch_seq", 0) or not arm_modes_differ(*self._arm_modes()):
+            return
+        self._arm_mismatch_shown = True
+        self.main_screen.show_activity(
+            f"로봇 모드가 두 곳에서 다릅니다 — {arm_modes_text(*self._arm_modes())}. "
+            "브레이크 잠김 · 전원 꺼짐으로 보지 않습니다.")
 
     def _robot_not_normal_reason(self) -> str:
         """로봇이 태스크를 받을 수 없는 까닭 — 비상정지 · 로봇 리셋 · 부팅 보조 중 · 안전 모드가 정상(1 · 2)이 아님.
@@ -3590,12 +3638,15 @@ class OperatorWindow(QMainWindow):
         stopped = getattr(self, "_robot_safety_stop", False) if mode is None else mode not in (1, 2)
         if not stopped:
             # 안전 모드는 정상인데 팔 전원이 꺼졌거나 브레이크가 잠겼다 — 충돌 정지를 풀면 IDLE 로 남는다(2026-12-17).
-            from smr_operator_ui.robot_boot import MODE_IDLE, MODE_POWER_OFF
-            arm = getattr(self, "_robot_mode_code", None)
+            # 레지스터 66 과 30001 robot_mode 가 같을 때만 그렇게 본다(2026-12-18 — 66 만 보고 잠김으로 판단했다).
+            from smr_operator_ui.robot_boot import MODE_IDLE, MODE_POWER_OFF, arm_mode, arm_modes_text
+            arm = arm_mode(*self._arm_modes())
             if arm == MODE_IDLE:
-                return "로봇 브레이크가 잠겨 있습니다 — 「알람 리셋」으로 푸세요"
+                return (f"로봇 브레이크가 잠겨 있습니다({arm_modes_text(*self._arm_modes())}) — "
+                        "「알람 리셋」으로 푸세요")
             if arm == MODE_POWER_OFF:
-                return "로봇 팔 전원이 꺼져 있습니다 — 「알람 리셋」으로 켜세요"
+                return (f"로봇 팔 전원이 꺼져 있습니다({arm_modes_text(*self._arm_modes())}) — "
+                        "「알람 리셋」으로 켜세요")
             return ""
         if mode is None or mode in (5, 12):
             return f"로봇 세이프가드 정지 중입니다 — {self._safeguard_text(self._safeguard_cause())}"
@@ -4325,6 +4376,7 @@ class OperatorWindow(QMainWindow):
         status = self.ros_status
         status.connected_changed.connect(recovery.on_connected)
         status.robot_mode_changed.connect(recovery.on_mode)
+        status.primary_robot_mode_changed.connect(recovery.on_primary_mode)
         status.safety_mode_changed.connect(recovery.on_safety_mode)
         status.safety_stop_changed.connect(recovery.on_safety_stop)
         status.estop_changed.connect(recovery.on_estop)

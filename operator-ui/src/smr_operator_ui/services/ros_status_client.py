@@ -68,6 +68,8 @@ class RosTopics:
     SAFETY_STOP = "robot/status/safety_stop"
     # 30001 safety_mode 원값(2026-12-01): 1 정상 · 3 보호정지 · 5 · 12 안전보호정지 · 6 · 7 비상정지 · 8 위반 · 9 고장.
     SAFETY_MODE = "robot/status/safety_mode"
+    # 30001 robot_mode 원값(2026-12-18) — 레지스터 66(ROBOT_MODE)과 맞대어 본다. -1 모름.
+    PRIMARY_ROBOT_MODE = "robot/status/primary_robot_mode"
     ESTOP = "robot/status/estop"
     CONFIG_DIGITAL_IN = "robot/status/config_digital_in"
     DIGITAL_OUT = "robot/status/digital_out"
@@ -179,6 +181,8 @@ class RosStatusClient(QObject):
     safety_stop_changed = pyqtSignal(bool)
     #: 30001 safety_mode 원값(-1 모름). 바뀔 때만 — 알람 복구(RobotRecovery)가 리셋 방법을 고른다.
     safety_mode_changed = pyqtSignal(int)
+    #: 30001 robot_mode 원값(-1 모름). 바뀔 때만 — 레지스터 66 로봇 모드와 맞대어 본다(2026-12-18).
+    primary_robot_mode_changed = pyqtSignal(int)
     #: 로봇 컨트롤러 비상정지(펜던트 · 컨트롤러 버튼 · 외부 비상정지 입력, 2026-11-18). 바뀔 때만.
     estop_changed = pyqtSignal(bool)
     #: 레지스터 1 비트(xxxxTTTTCCCCCCCC) — 비트 0~7 Config 입력(CI0 · CI1 자동 모드 세이프가드 정지 B접점,
@@ -395,6 +399,9 @@ class RosStatusClient(QObject):
             )
             self._node.create_subscription(
                 Int32, RosTopics.SAFETY_MODE, self._on_safety_mode, 10
+            )
+            self._node.create_subscription(
+                Int32, RosTopics.PRIMARY_ROBOT_MODE, self._on_primary_robot_mode, 10
             )
             self._node.create_subscription(
                 Int32, RosTopics.CONFIG_DIGITAL_IN, self._on_config_digital_in, 10
@@ -779,6 +786,13 @@ class RosStatusClient(QObject):
             return
         self._safety_mode_last = mode
         self.safety_mode_changed.emit(mode)
+
+    def _on_primary_robot_mode(self, msg) -> None:
+        mode = int(msg.data)
+        if mode == getattr(self, "_primary_robot_mode_last", None):
+            return
+        self._primary_robot_mode_last = mode
+        self.primary_robot_mode_changed.emit(mode)
 
     def _on_estop(self, msg) -> None:
         pressed = bool(int(msg.data))

@@ -164,3 +164,33 @@ def test_without_a_link_nothing_is_sent(qtbot) -> None:
     sent = []
     r = RobotRecovery(sent.append)
     assert r.start() is False and sent == []
+
+
+# ---- 레지스터 66 · 30001 robot_mode 맞대기 (2026-12-18 현장) -------------------------------------------
+def test_arm_mode_is_trusted_only_when_both_sources_agree() -> None:
+    assert robot_boot.arm_mode(MODE_IDLE, None) == MODE_IDLE, "30001 을 모르면 66"
+    assert robot_boot.arm_mode(MODE_IDLE, MODE_IDLE) == MODE_IDLE
+    assert robot_boot.arm_mode(MODE_IDLE, MODE_RUNNING) is None
+    assert "IDLE(5)" in robot_boot.arm_modes_text(MODE_IDLE, MODE_RUNNING)
+    assert "RUNNING(7)" in robot_boot.arm_modes_text(MODE_IDLE, MODE_RUNNING)
+
+
+def test_reset_does_not_release_brakes_when_the_two_modes_differ(qtbot, clock) -> None:
+    """세이프가드가 풀린 뒤 66 은 IDLE 인데 30001 은 RUNNING — 브레이크 해제 · 전원 ON 을 보내지 않는다."""
+    r, sent, events = _recovery(qtbot, MODE_IDLE, 1)
+    r.on_primary_mode(MODE_RUNNING)
+    assert r.start() is True
+    assert "brake_release" not in sent and "power_on" not in sent
+    assert any("서로 다릅니다" in str(e) and "IDLE(5)" in str(e) for e in events)
+    r.on_mode(MODE_RUNNING)                               # 같아졌다 — 정상
+    _settle(r, clock)
+    assert not r.active and events[-1] == ("finished", True, "")
+    assert "brake_release" not in sent
+
+
+def test_reset_releases_brakes_when_both_say_idle_and_logs_both(qtbot, clock) -> None:
+    r, sent, events = _recovery(qtbot, MODE_IDLE, 1)
+    r.on_primary_mode(MODE_IDLE)
+    assert r.start() is True
+    assert "brake_release" in sent
+    assert any("브레이크를 풉니다" in str(e) and "30001 IDLE(5)" in str(e) for e in events)

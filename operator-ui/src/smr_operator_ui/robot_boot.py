@@ -35,6 +35,33 @@ from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout, QWidget
 
 MODE_CONFIRM_SAFETY, MODE_BOOTING, MODE_POWER_OFF, MODE_POWER_ON, MODE_IDLE, MODE_RUNNING = 1, 2, 3, 4, 5, 7
+#: 로봇 모드 이름 — 알림에 원값과 함께 쓴다.
+ARM_MODE_NAMES = {0: "DISCONNECTED", 1: "CONFIRM_SAFETY", 2: "BOOTING", 3: "POWER_OFF", 4: "POWER_ON", 5: "IDLE",
+                  6: "BACKDRIVE", 7: "RUNNING", 8: "UPDATING_FW", 9: "WAIT_CALIB"}
+
+
+def arm_mode(register: int | None, primary: int | None) -> int | None:
+    """판단에 쓸 로봇 모드 — 레지스터 66 과 30001 robot_mode 가 같으면(또는 30001 을 모르면) 그 값, 다르면 None.
+
+    세이프가드가 풀린 뒤 66 만 보고 브레이크 잠김(IDLE)으로 판단해 태스크를 안 보내고, 리셋에서 브레이크 해제까지
+    한 일이 있었다(2026-12-18 현장 — 실제로는 브레이크가 안 걸렸다). 두 곳이 다르면 어느 쪽도 믿지 않는다.
+    """
+    if primary is None or register == primary:
+        return register
+    return None
+
+
+def arm_modes_differ(register: int | None, primary: int | None) -> bool:
+    return register is not None and primary is not None and register != primary
+
+
+def arm_modes_text(register: int | None, primary: int | None) -> str:
+    """「로봇 모드 레지스터 66 IDLE(5) · 30001 RUNNING(7)」 — 알림 · 기록용."""
+    def one(code: int | None) -> str:
+        return "모름" if code is None else f"{ARM_MODE_NAMES.get(code, '알 수 없음')}({code})"
+    return f"로봇 모드 레지스터 66 {one(register)} · 30001 {one(primary)}"
+
+
 #: 제어 방식(레지스터 71) Remote · 작동 모드(레지스터 72) 자동 · 수동.
 CONTROL_REMOTE = 2
 OPERATION_AUTOMATIC, OPERATION_MANUAL = 0, 1
@@ -301,6 +328,7 @@ class RobotRecovery(QObject):
         self._active = False
         self._connected = False
         self._mode: int | None = None
+        self._primary: int | None = None       # 30001 robot_mode(2026-12-18) — 66 과 맞대어 본다
         self._safety: int | None = None
         self._safety_stop = False
         self._estop = False
@@ -324,11 +352,22 @@ class RobotRecovery(QObject):
         self._connected = bool(connected)
         if not connected:
             self._mode = None
+            self._primary = None
         self._step()
 
     def on_mode(self, code: int, _name: str = "") -> None:
         self._mode = int(code)
         self._step()
+
+    def on_primary_mode(self, code: int) -> None:
+        self._primary = None if int(code) < 0 else int(code)
+        self._step()
+
+    def _arm(self) -> int | None:
+        return arm_mode(self._mode, self._primary)
+
+    def _modes(self) -> str:
+        return arm_modes_text(self._mode, self._primary)
 
     def on_safety_mode(self, code: int) -> None:
         self._safety = None if int(code) < 0 else int(code)
@@ -363,7 +402,7 @@ class RobotRecovery(QObject):
     # ---- 시작 · 끝 -------------------------------------------------------
     def healthy(self) -> bool:
         """RUNNING 이고 안전 모드가 정상이다(safety_mode 를 모르면 안전정지 표시로 본다)."""
-        if self._mode != MODE_RUNNING or self._estop:
+        if self._arm() != MODE_RUNNING or self._estop:
             return False
         if self._safety is None:
             return not self._safety_stop
@@ -431,12 +470,12 @@ class RobotRecovery(QObject):
         self._healthy_since = None
         if time.monotonic() - self._started > self.LIMIT_S:
             self._end(False, f"{int(self.LIMIT_S)}초 안에 RUNNING · 정상 모드가 되지 않았습니다 "
-                             f"(로봇 모드 {self._mode} · 안전 모드 {self._safety})")
+                             f"({self._modes()} · 안전 모드 {self._safety})")
             return
         if not self._connected:
             self._say("로봇 리셋 — 로봇 연결을 기다립니다.")
             return
-        safety, mode = self._safety, self._mode
+        safety, mode = self._safety, self._arm()
         if self._estop or safety in SAFETY_ESTOP_MODES:
             self._say("로봇 리셋 — 비상정지가 눌려 있습니다. 비상정지 버튼을 풀면 이어서 합니다.")
             return
@@ -462,15 +501,19 @@ class RobotRecovery(QObject):
             self._send_once("unlock_protective_stop", f"보호정지(안전 모드 {safety}) — 보호정지 해제를 보냅니다.")
         elif safety == SAFETY_RECOVERY:
             self._say("로봇 리셋 — 관절이 한계를 벗어난 복구 모드입니다. 펜던트에서 관절을 한계 안으로 옮기세요.")
+        elif arm_modes_differ(self._mode, self._primary):
+            # 두 곳의 로봇 모드가 다르다 — 전원 ON · 브레이크 해제를 보내지 않고 같아지기를 기다린다(2026-12-18).
+            self._say(f"로봇 리셋 — {self._modes()}로 서로 다릅니다. 같아지기를 기다립니다"
+                      "(전원 ON · 브레이크 해제는 보내지 않습니다).")
         elif mode == MODE_CONFIRM_SAFETY:
             self._say("로봇 리셋 — 안전 설정 확인이 필요합니다. 펜던트에서 확인하면 이어서 합니다.")
         elif mode == MODE_POWER_OFF:
-            self._send_once("power_on", "팔 전원을 켭니다(전원 ON).")
+            self._send_once("power_on", f"팔 전원을 켭니다(전원 ON) — {self._modes()}.")
         elif mode == MODE_IDLE:
             if not self._brake_lock_seen and not ({"power_on", "safety_reset"} & self._sent.keys()):
                 # 켜져 있던 팔이 브레이크를 잠갔다 — 충돌 정지. 브레이크를 풀기 전에 작업부터 정지시킨다.
                 self._brake_lock_seen = True
                 self.brakes_locked.emit()
-            self._send_once("brake_release", "브레이크를 풉니다(브레이크 해제).")
+            self._send_once("brake_release", f"브레이크를 풉니다(브레이크 해제) — {self._modes()}.")
         else:
-            self._say(f"로봇 리셋 — 기다립니다(로봇 모드 {mode} · 안전 모드 {safety}).")
+            self._say(f"로봇 리셋 — 기다립니다({self._modes()} · 안전 모드 {safety}).")

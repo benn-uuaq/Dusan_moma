@@ -128,6 +128,10 @@ class RobotControlNode(Node):
         self.pub_safety_stop = self.create_publisher(Int32, 'robot/status/safety_stop', 10)
         # 30001 safety_mode 원값(2026-12-01) — RCS 알람 복구가 보호정지 · 팔 꺼진 오류를 가른다. 모르면 -1.
         self.pub_safety_mode = self.create_publisher(Int32, 'robot/status/safety_mode', 10)
+        # 30001 robot_mode 원값(2026-12-18) — 레지스터 66(robot/status/robot_mode)과 맞대어 본다. 세이프가드가 풀린
+        # 뒤 66 만 보고 브레이크 잠김(IDLE)으로 판단해 태스크를 안 보낸 일이 있었다. 모르면 -1.
+        self.pub_primary_robot_mode = self.create_publisher(
+            Int32, 'robot/status/primary_robot_mode', 10)
         # 로봇 컨트롤러 비상정지(티치 펜던트 · 컨트롤러 비상정지 버튼 · 외부 비상정지 입력, 2026-11-18).
         self.pub_estop = self.create_publisher(Int32, 'robot/status/estop', 10)
         self.pub_connected = self.create_publisher(Bool, 'robot/status/connected', 10)
@@ -484,6 +488,10 @@ class RobotControlNode(Node):
         self._safety_stop = stopped
         self.pub_safety_stop.publish(Int32(data=1 if stopped else 0))
         self.pub_safety_mode.publish(Int32(data=int(mode) if mode is not None else -1))
+        arm = getattr(data, 'robot_mode', None)
+        publisher = getattr(self, 'pub_primary_robot_mode', None)
+        if publisher is not None:
+            publisher.publish(Int32(data=int(arm) if arm is not None else -1))
 
     def _publish_estop(self, data):
         """로봇 컨트롤러가 비상정지 중인가(30001 is_emergency_stopped) — robot/status/estop (1 = 비상정지).

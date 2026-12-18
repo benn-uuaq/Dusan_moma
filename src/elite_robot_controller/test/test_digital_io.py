@@ -140,7 +140,8 @@ def test_safety_stop_comes_from_the_primary_state():
                           'read': {}, 'write': {}})
     node.pub_safety_stop = FakePublisher()
     node.pub_safety_mode = FakePublisher()
-    data = type("D", (), {"is_robot_protective_stopped": 0, "safety_mode": 1})()
+    node.pub_primary_robot_mode = FakePublisher()
+    data = type("D", (), {"is_robot_protective_stopped": 0, "safety_mode": 1, "robot_mode": 7})()
     node._publish_safety_stop(data)
     data.safety_mode = 5                       # SAFEGUARD_STOP — PLC 가 안전 IO 로 건 정지
     node._publish_safety_stop(data)
@@ -149,8 +150,11 @@ def test_safety_stop_comes_from_the_primary_state():
     assert node.pub_safety_stop.messages == [0, 1, 1]
     # 원값도 낸다(2026-12-01) — RCS 알람 복구가 보호정지(3) · 팔 꺼진 오류(8 · 9)를 가른다.
     assert node.pub_safety_mode.messages == [1, 5, 1]
+    # 30001 robot_mode 도 낸다(2026-12-18) — RCS 가 레지스터 66 과 맞대어 본다.
+    assert node.pub_primary_robot_mode.messages == [7, 7, 7]
     node._publish_safety_stop(type("D", (), {})())
     assert node.pub_safety_mode.messages[-1] == -1, "모르면 -1"
+    assert node.pub_primary_robot_mode.messages[-1] == -1
 
 
 def test_recovery_dashboard_commands():

@@ -253,5 +253,5 @@ def test_sim_initialize_is_taken_by_rcs(session):
 
 
 def test_sim_is_if_0_18_and_compares_versions_field_by_field():
-    assert sim.INTERFACE_VERSION == "0.18"
+    assert sim.INTERFACE_VERSION == "0.19"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()

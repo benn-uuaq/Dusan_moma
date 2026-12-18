@@ -281,8 +281,8 @@ def _ratios(s):
     return ratios
 
 
-def test_speed_mm_s_is_the_scan_and_speed_pct_is_not_applied(session):
-    """speed_mm_s = 스캔 속도(탐촉자 중심 mm/s → 307). speed_pct 는 받기만 하고 전체 속도에 걸지 않는다(2026-12-17)."""
+def test_speed_mm_s_is_the_scan_and_speed_pct_the_overall_speed(session):
+    """speed_mm_s = 스캔 속도(탐촉자 중심 mm/s → 307), speed_pct = 전체 속도(메인 화면 속도 막대) — 2026-12-15."""
     s, client, _seq = session
     ratios = _ratios(s)
     overall: list[int] = []
@@ -290,7 +290,7 @@ def test_speed_mm_s_is_the_scan_and_speed_pct_is_not_applied(session):
 
     _prepare(s, scan={"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 40, "speed_pct": 70, "overlap": 20})
 
-    assert client.res[-1]["status_code"] == 202 and ratios == [40] and overall == []
+    assert client.res[-1]["status_code"] == 202 and ratios == [40] and overall == [70]
 
 
 @pytest.mark.parametrize("scan, ratio, speed", [
@@ -300,9 +300,8 @@ def test_speed_mm_s_is_the_scan_and_speed_pct_is_not_applied(session):
     ({"speed_pct": 60, "speed": 10}, 10, 60),  # 옛 칸 mm/s 는 스캔, 비율은 전체 속도
     ({"speed_pct": 1}, None, 2),             # 전체 속도는 막대 최저 2 % 로
 ])
-def test_one_speed_field_is_enough(session, scan, ratio, speed, monkeypatch):
+def test_one_speed_field_is_enough(session, scan, ratio, speed):
     s, client, _seq = session
-    monkeypatch.setattr(ErutSession, "APPLY_SPEED_PCT", True)      # 거는 경우의 환산(되살릴 때를 위해 남긴다)
     ratios = _ratios(s)
     overall: list[int] = []
     s.global_speed_requested.connect(overall.append)
@@ -843,7 +842,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.18"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.19"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1525,7 +1524,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.18"
+    assert infos[-1]["interface_version"] == "0.19"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -2074,7 +2073,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.18"
+    assert content["interface_version"] == "0.19"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}
@@ -2180,9 +2179,8 @@ def test_initialize_forgets_the_calibration_and_the_last_job(session):
 
 def test_calibration_errors_carry_a_cause(session):
     """if-0.18 error.cause — QR 앞이 아님 · 주행 중 섬은 away_from_origin, 외부 정지 · 모드는 motion_blocked."""
-    from smr_operator_ui.services.erut_session import STOP_LATENCY_MS, calibration_cause
+    from smr_operator_ui.services.erut_session import calibration_cause
     s, client, _seq = session
-    assert STOP_LATENCY_MS == 120_000
     assert calibration_cause("ALIGN requires a fresh filtered marker observation") == "away_from_origin"
     assert calibration_cause("external STOP active (DM031=0)") == "motion_blocked"
     assert calibration_cause("뭔가 다른 일") is None
@@ -2241,3 +2239,13 @@ def test_a_failed_job_id_may_start_again(session):
     s.sequencer.stop()
     _start(s, req_id="s2", job_id="jb1")
     assert _codes(client, "start")[-1] == 202
+
+
+def test_stop_latency_is_split_for_initialize(session):
+    """if-0.19 Q-82 — 초기화 중 세울 수 없는 걸음(리프트 초기화 · 아웃트리거 올림)의 시간은
+    timings.initialize_stop_latency_ms 로 따로, stop_latency_ms 는 초기화 밖의 정지만(2026-12-18)."""
+    s, client, _seq = session
+    s.publish_info()
+    timings = client.info[-1]["timings"]
+    assert timings["stop_latency_ms"] == 10_000
+    assert timings["initialize_stop_latency_ms"] == 120_000

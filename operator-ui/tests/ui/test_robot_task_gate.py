@@ -184,3 +184,27 @@ def test_no_fixing_job_is_slipped_in_while_the_vehicle_drives(window, monkeypatc
     window._on_robot_at_home(False)
     window._send_home()
     assert window.jobs == [], "주행 중인 차량에 거리 0 작업을 보내지 않는다"
+
+
+def test_brakes_count_as_locked_only_when_both_robot_modes_say_so(window, qtbot) -> None:
+    """레지스터 66 만 IDLE 이고 30001 은 RUNNING — 잠김으로 보지 않고 보낸다. 두 값은 알림에 남긴다(2026-12-18)."""
+    window._on_robot_task_state(3)
+    window._on_robot_at_home(False)
+    _safety(window, 1)
+    window.ros_status.primary_robot_mode_changed.emit(7)
+    window.ros_status.robot_mode_changed.emit(5, "IDLE")
+    assert window._robot_not_normal_reason() == ""
+    qtbot.waitUntil(lambda: any("두 곳에서 다릅니다" in s for s in window.said), timeout=3000)
+    assert any("레지스터 66 IDLE(5) · 30001 RUNNING(7)" in s for s in window.said)
+    window.ros_status.primary_robot_mode_changed.emit(5)
+    assert "브레이크가 잠겨" in window._robot_not_normal_reason()
+    assert "30001 IDLE(5)" in window._robot_not_normal_reason()
+    assert any("다시 같습니다" in s for s in window.said)
+
+
+def test_a_drop_from_running_to_idle_is_logged_with_both_modes(window) -> None:
+    window.ros_status.robot_mode_changed.emit(7, "RUNNING")
+    window.ros_status.primary_robot_mode_changed.emit(7)
+    window.ros_status.robot_mode_changed.emit(5, "IDLE")
+    window.ros_status.primary_robot_mode_changed.emit(5)
+    assert any("브레이크 잠김으로 바뀌었습니다" in s and "30001 IDLE(5)" in s for s in window.said)

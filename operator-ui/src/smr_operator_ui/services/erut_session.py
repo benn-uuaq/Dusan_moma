@@ -57,7 +57,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.18"
+INTERFACE_VERSION = "0.19"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -129,10 +129,13 @@ CONTACT_LEAD_MS = 2_000
 #: (evt/info timings.stop_latency_ms — 탭8 51행 · Q-30). 팔은 29999 pause/stop 로
 #: 1초 안에 서고, 차량(0.3 m/s)·리프트도 감속해 서는 데 1~2초다. 상태 확인 주기와
 #: 통신 지연을 더해 넉넉히 잡았다.
-STOP_LATENCY_MS = 120_000
-#: 2026-12-16 사용자 — 120 초. 초기화의 리프트 초기화 · 아웃트리거 올림은 차량 PLC 가 한 번에 하는 동작이라 중간에
-#: 세우지 않는다(if-0.18 req/initialize 할 일 3 — 그 시간도 여기에 든다, Q-64). abort 는 다 서는 순간 idle 이고
-#: 거두기(홈 · 리프트 0)는 그 뒤 evt/home 으로만 알린다(Q-74).
+STOP_LATENCY_MS = 10_000
+#: 초기화(initialize) 중 pause · abort 를 받고 서기까지 가장 오래 걸릴 때 [ms] (evt/info
+#: timings.initialize_stop_latency_ms — if-0.19 · Q-82). 리프트 초기화 · 아웃트리거 올림은 차량 PLC 가 한 번에 하는
+#: 동작이라 중간에 세우지 않는다 — 그 시간까지 넣는다. 12-16 ~ 12-17 에는 이 120 초를 stop_latency_ms 하나에
+#: 넣었다(Q-64). 이 칸을 따로 알리면서 stop_latency_ms 는 초기화 밖의 정지만 담는다(2026-12-18). abort 는 다 서는
+#: 순간 idle 이고 거두기(홈 · 리프트 0)는 그 뒤 evt/home 으로만 알린다 — 두 시간 어디에도 넣지 않는다(Q-74).
+INITIALIZE_STOP_LATENCY_MS = 120_000
 #: 일을 시키는 요청이 보낸 시각보다 이만큼 늦게 오면 실행하지 않는다 [s]
 #: (탭2 34행 · 400 E6005 REQUEST_EXPIRED). 세우는 명령은 늦어도 실행한다.
 REQUEST_EXPIRY_S = 10.0
@@ -515,6 +518,7 @@ class ErutSession(QObject):
             "timings": {
                 "progress_interval_ms": PROGRESS_PERIOD_MS,
                 "stop_latency_ms": STOP_LATENCY_MS,
+                "initialize_stop_latency_ms": INITIALIZE_STOP_LATENCY_MS,
                 "scan_speed_max_mm_s": self._speed_top(),
             },
         }
@@ -2284,13 +2288,13 @@ class ErutSession(QObject):
                           f"(받은 값 {scan['speed_pct']!r})"), {"max_speed_pct": 100}
         return max(SPEED_PCT_MIN, min(100, math.floor(percent + 0.5))), "", {}
 
-    #: scan.speed_pct 를 전체 속도 막대에 거는가 — 받기는 받고(값 검사 · 응답은 그대로) 걸지는 않는다(2026-12-17
-    #: 사용자 — 전체 속도는 작업자가 정한다). 12-15 ~ 12-16 에는 걸었다.
-    APPLY_SPEED_PCT = False
+    #: scan.speed_pct 를 전체 속도 막대에 거는가 — 12-15 ~ 12-16 에 걸었고, 12-17 에 받기만 하고 걸지 않게 했다가
+    #: 12-18 사용자 결정으로 다시 건다(if-0.19 Q-80 · Q-84 — 스캔 줄 밖의 동작 비율).
+    APPLY_SPEED_PCT = True
 
     def _apply_speed(self, content: dict) -> None:
-        """요청의 속도를 건다 — speed_mm_s 는 스캔 줄(307, 탐촉자 중심 환산). speed_pct 는 받기만 하고 걸지 않는다
-        (APPLY_SPEED_PCT, 2026-12-17). 값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다."""
+        """요청의 속도를 건다 — speed_mm_s 는 스캔 줄(307, 탐촉자 중심 환산), speed_pct 는 전체 속도(속도 막대 —
+        APPLY_SPEED_PCT). 값 검사는 앞(`_parsed_plan`)에서 끝났다 — 여기서는 쓸 수 있는 값만 건다."""
         scan = content.get("scan")
         if not isinstance(scan, dict):
             return
