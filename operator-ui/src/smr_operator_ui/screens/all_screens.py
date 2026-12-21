@@ -1179,8 +1179,11 @@ class VehicleSettingsScreen(FormScreen):
     #: 예전 칸 이름 — 저장된 설정에 이것만 있으면 그 값을 옮겨 쓴다.
     OLD_ALIGN_FIELD = "곡판 QR 정렬 최대 시간"
     #: 처음 값.
+    #: 리프트가 오를 수 있는 가장 높은 곳 [mm] — 2026-12-21 사용자: 4.4 m. 「리프트 한계 높이」 칸의 처음 값이자
+    #: 상한이다 — 예전에 더 크게 저장한 값(5000)은 불러올 때 이 값으로 잘린다. AGV 노드 max_lift_height 는 4.5 m.
+    LIFT_LIMIT_MM = 4400
     DEFAULTS = {SENSOR_GAP_FIELD: 806, STANDOFF_FIELD: 850, BODY_OFFSET_FIELD: 600,
-                LIFT_MAX_FIELD: 5000,
+                LIFT_MAX_FIELD: LIFT_LIMIT_MM,
                 REACH_FIELD: 1600, SPEED_FIELD: 100,
                 ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
@@ -1232,7 +1235,8 @@ class VehicleSettingsScreen(FormScreen):
                                "멈춤 · 홈 · 리셋 · 재개는 막지 않습니다. 0 이면 보지 않습니다. "
                                "PLC 가 자체 기준으로 내는 차량 오류 501(BATTERY_CRITICAL)은 이 값과 따로 "
                                "차량을 세웁니다 — 그 기준은 PLC(AGV 담당)에서 바꿔야 합니다.")
-        lift_max = mm(self.DEFAULTS[self.LIFT_MAX_FIELD], 10000)
+        lift_max = mm(self.DEFAULTS[self.LIFT_MAX_FIELD], self.LIFT_LIMIT_MM)
+        lift_max.setToolTip(f"리프트가 오를 수 있는 가장 높은 곳 — 상한 {self.LIFT_LIMIT_MM:,} mm(2026-12-21).")
         lift_speed = mm(self.DEFAULTS[self.LIFT_SPEED_FIELD], self.MAX_LIFT_SPEED_MM_S, " mm/s")
         lift_speed.setMinimum(1)
         lift_speed.setToolTip("자동 작업에서 리프트를 움직이는 속도(SetMvLift · lift_control). 수동 제어 화면은 "

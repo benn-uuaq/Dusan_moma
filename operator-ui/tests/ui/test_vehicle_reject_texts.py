@@ -35,7 +35,7 @@ def test_manual_rejection_shows_on_the_manual_screen_once_per_burst(qtbot):
 def test_lift_range_is_explained_in_mm_from_the_lift_limit():
     """입력이 mm 라 안내도 mm — 상한은 차량 설정 「리프트 한계 높이」(실제 5000 mm, 2026-11-24)."""
     assert explain_reject("lift height out of range", 5000) == "리프트 높이가 허용 범위(0 ~ 5,000 mm)를 벗어났습니다"
-    assert "0 ~ 5,000 mm" in explain_reject("lift height out of range"), "모르면 실제 한계 5000"
+    assert "0 ~ 4,400 mm" in explain_reject("lift height out of range"), "모르면 실제 한계 4400(2026-12-21)"
     assert "200 mm/s" in explain_reject("automatic lift speed out of range")
     assert " m)" not in explain_reject("lift height out of range", 5000)
 
@@ -44,14 +44,27 @@ def test_manual_lift_inside_the_limit_but_refused_points_at_an_old_agv_node(qtbo
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     vehicle = window.screens["vehicle"]
-    vehicle.field(vehicle.LIFT_MAX_FIELD).setValue(5000)
+    vehicle.field(vehicle.LIFT_MAX_FIELD).setValue(4400)
     window.vehicle.manual_lift = lambda height_m: True
     window._manual_lift(3.0)                            # 3000 mm — 한계 안
     window.vehicle.command_result.emit("manual_command", False, "lift height out of range")
     text = window.screens["manual"].result_label.text()
-    assert "0 ~ 5,000 mm" in text and "요청 3,000 mm" in text and "옛 상한" in text
+    assert "0 ~ 4,400 mm" in text and "요청 3,000 mm" in text and "옛 상한" in text
     window._manual_lift(6.0)                            # 6000 mm — 한계 밖
     window.vehicle.command_result.emit("manual_command", False, "lift height out of range")
     text = window.screens["manual"].result_label.text()
     assert "요청 6,000 mm" in text and "옛 상한" not in text
     window.close()
+
+
+def test_the_lift_limit_is_4400_mm(qtbot) -> None:
+    """리프트 상승 한계 4.4 m(2026-12-21) — 처음 값이자 상한. 예전에 저장한 5000 은 4400 으로 잘린다."""
+    from smr_operator_ui.screens.all_screens import VehicleSettingsScreen
+
+    vehicle = VehicleSettingsScreen()
+    qtbot.addWidget(vehicle)
+    box = vehicle.field(vehicle.LIFT_MAX_FIELD)
+    assert vehicle.lift_max_mm() == 4400 and box.maximum() == 4400
+    box.setValue(5000)
+    assert vehicle.lift_max_mm() == 4400
+    assert "0 ~ 4,400 mm" in explain_reject("lift height out of range")

@@ -867,6 +867,10 @@ class OperatorWindow(QMainWindow):
             lambda up: None if up else (self._on_robot_mode(-1), self._on_primary_robot_mode(-1)))
         # 세이프가드 정지(CI0 · CI1, B접점) · 재설정(CI4 · CI5) 입력 — 모니터링(2026-11-17 · 12-14).
         self.ros_status.config_digital_in_changed.connect(self._on_config_inputs)
+        # 표준 디지털 입력 — DI14 정지 · DI15 알람 리셋 물리 버튼(PLC, 2026-12-21).
+        self.ros_status.digital_in_changed.connect(self._on_robot_digital_inputs)
+        self.ros_status.connected_changed.connect(
+            lambda up: None if up else setattr(self, "_robot_di_last", None))
         # robot_control_node가 이미 로봇에 Modbus로 붙어 있는데 TPAC 화면에서
         # 또 수동으로 연결을 누르게 하는 건 불합리하다 — 그 노드의 연결
         # 여부를 그대로 따라가게 한다. "외부에 제공" 서버는 로봇 읽기가
@@ -2586,7 +2590,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.raise_error({
             # if-0.10 표준 번호(예전 3S E9303 ROBOT_LEFT_HOME_WHILE_MOVING, 탭11 Q-33).
             "code": "E2003", "name": "HOME_LOST_WHILE_MOVING",
-            "level": "stop", "recovery": "manual",
+            "level": "stop", "recovery": "reset_required",
             "detail": detail,
         })
 
@@ -2847,7 +2851,7 @@ class OperatorWindow(QMainWindow):
         self._add_alarm("E9304", text)
         self.erut_session.raise_error({
             "code": "E9304", "name": "WORK_AREA_NOT_SET", "level": "stop",
-            "recovery": "manual", "detail": text,
+            "recovery": "reset_required", "detail": text,
         })
         self.sequencer.stop()
         return False
@@ -5312,7 +5316,7 @@ class OperatorWindow(QMainWindow):
             return
         self.erut_session.raise_error({
             "code": err_code, "name": err_name,
-            "level": "stop", "recovery": "manual", "detail": text, **fields,
+            "level": "stop", "recovery": "reset_required", "detail": text, **fields,
         })
 
     # 스캔 진행 상태(290)에서 "원점 도착, 시작 신호 대기"를 뜻하는 값.
@@ -6153,6 +6157,27 @@ class OperatorWindow(QMainWindow):
             else:
                 self._safety_waiting_reset = True        # 정지 신호는 켜졌다(정상) — 재설정을 기다린다
         self._update_safety_stop()
+
+    #: 표준 디지털 입력의 물리 버튼(2026-12-21) — PLC 가 로봇 DI14 · DI15 에 넣는다.
+    PHYSICAL_STOP_BIT = 14
+    PHYSICAL_RESET_BIT = 15
+
+    def _on_robot_digital_inputs(self, bits: int) -> None:
+        """레지스터 0 표준 디지털 입력 — I/O 화면에 보이고, 물리 버튼이 눌리는 순간(꺼짐 → 켜짐) RCS 「정지」 ·
+        「알람 리셋」을 누른 것과 같이 한다(2026-12-21). 처음 받은 값 · 다시 붙은 뒤 첫 값은 눌림으로 보지 않는다 —
+        그때 이미 켜져 있던 버튼으로 정지 · 리셋이 나가지 않게."""
+        self.screens["io"].set_bits("robot_di", "IN", bits)
+        before = getattr(self, "_robot_di_last", None)
+        self._robot_di_last = int(bits)
+        if before is None:
+            return
+        pressed = int(bits) & ~int(before)
+        if pressed >> self.PHYSICAL_STOP_BIT & 1:
+            self.main_screen.show_activity("물리 버튼 「정지」가 눌렸습니다(로봇 DI14).")
+            self.main_screen.stop_requested.emit()
+        if pressed >> self.PHYSICAL_RESET_BIT & 1:
+            self.main_screen.show_activity("물리 버튼 「알람 리셋」이 눌렸습니다(로봇 DI15).")
+            self.main_screen.alarm_reset_requested.emit()
 
     def _safety_stopped_now(self) -> bool:
         """로봇이 세이프가드로 서 있는가 — 로봇 상태(safety_mode)가 기준이다. 상태를 아직 못 받았으면 입력으로 본다.
@@ -7871,7 +7896,7 @@ class OperatorWindow(QMainWindow):
         """
         self.erut_session.raise_error({
             "code": "E2001", "name": "DRIVE_ERROR", "level": "stop",
-            "recovery": "manual", "detail": f"차량 동작 실패 — {message}",
+            "recovery": "reset_required", "detail": f"차량 동작 실패 — {message}",
         })
         self._add_alarm("E2001", f"차량: {message}")
         # 「정렬 시작」 주행이 실패했다 — 계측을 접는다. ERUT 캘리브레이션은 장애(stop)로 세션이 접는다.

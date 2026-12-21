@@ -46,9 +46,9 @@ def test_internal_agv_node_follows_the_connection_settings(qtbot, monkeypatch):
     window._apply_agv_node()
     assert calls[-1] == "restart 127.0.0.1:8501", "PLC 주소가 바뀌면 다시 띄운다"
     vehicle = window.screens["vehicle"]
-    vehicle.field(vehicle.LIFT_MAX_FIELD).setValue(5000)
+    vehicle.field(vehicle.LIFT_MAX_FIELD).setValue(4000)
     vehicle.save_requested.emit("vehicle", vehicle.values())
-    assert calls[-1] == "restart 127.0.0.1:8501" and node.max_lift_m == 5.0, \
+    assert calls[-1] == "restart 127.0.0.1:8501" and node.max_lift_m == 4.0, \
         "리프트 한계 높이가 바뀌면 AGV 노드 max_lift_height 로 다시 띄운다"
     _pick(screen, "AGV 제어 노드", "외부 PC (그 PC 에서 실행)")
     window._apply_agv_node()

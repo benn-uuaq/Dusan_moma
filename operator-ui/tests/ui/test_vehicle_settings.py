@@ -55,15 +55,15 @@ def test_vehicle_settings_is_in_the_settings_menu(qtbot) -> None:
     window.close()
 
 
-def test_defaults_keep_todays_behaviour_and_lift_limit_is_5000(qtbot) -> None:
-    """실제 리프트 한계 높이는 5000 mm(2026-11-24 — 예전 기본 3500)."""
+def test_defaults_keep_todays_behaviour_and_lift_limit_is_4400(qtbot) -> None:
+    """실제 리프트 한계 높이는 4400 mm(2026-12-21 — 그전 5000, 11-24 전 3500)."""
     window = _window(qtbot)
     vehicle = window.screens["vehicle"]
     vehicle.apply_values({vehicle.LIFT_MAX_FIELD: vehicle.DEFAULTS[vehicle.LIFT_MAX_FIELD]})
-    assert vehicle.lift_max_mm() == 5000
+    assert vehicle.lift_max_mm() == 4400
     assert vehicle.reach_mm() == 1600                  # 로봇 상승 한계 — 베이스 위로
     assert vehicle.field(vehicle.OLD_CONTACT_FIELD) is None   # 로봇팔 하강 한계 칸은 뺐다(2026-12-09)
-    assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6600
+    assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6000
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
     # 모재 목표 거리는 다시 입력칸(2026-12-11, 처음 850) · 가이드 센서 거리 처음 600(SetParms).
     assert (vehicle.standoff_mm(), vehicle.body_offset_mm()) == (850, 600)

@@ -57,7 +57,7 @@ from smr_operator_ui.services.job_sequencer import (
 )
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.19"
+INTERFACE_VERSION = "0.20"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -79,6 +79,9 @@ CAPABILITIES = (
 SHAPE_CYLINDER = "cylinder"
 SHAPE_PLATE = "curved_plate"
 SHAPES = (SHAPE_CYLINDER, SHAPE_PLATE)
+#: 원통 상단면(if-0.20) — 값 검사(thickness)만 하고 받지는 않는다(shapes 에 없어 501 E6501). 상단면 검사는 아직
+#: 개발하지 않았다(2026-12-21).
+SHAPE_CYLINDER_TOP = "cylinder_top"
 #: 화면 · 작업 알림에 쓰는 모양 이름.
 SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 
@@ -1371,6 +1374,17 @@ class ErutSession(QObject):
                 return None, E.BAD_REQUEST, (f"geometry.mount_height 는 0 이상인 수여야 합니다 "
                                              f"(받은 값 {raw.get('mount_height')!r})")
             geometry["mount_height"] = mount
+        if "thickness" in raw:
+            # 벽 두께(if-0.20) — 원통 상단면(cylinder_top)의 폭. 측면 · 곡판은 쓰지 않지만 실었으면 0 초과여야 한다.
+            thickness = _number(raw.get("thickness"))
+            if thickness is None or thickness <= 0:
+                return None, E.BAD_REQUEST, (f"geometry.thickness 는 0 보다 큰 수여야 합니다 "
+                                             f"(받은 값 {raw.get('thickness')!r})")
+            if shape == SHAPE_CYLINDER_TOP and not thickness < diameter / 2:
+                return None, E.BAD_REQUEST, (f"원통 상단면 geometry.thickness 는 diameter / 2({diameter / 2:.0f} mm) "
+                                             f"미만이어야 합니다 (받은 값 {raw.get('thickness')!r})")
+        elif shape == SHAPE_CYLINDER_TOP:
+            return None, E.BAD_REQUEST, "원통 상단면은 geometry.thickness(벽 두께)가 있어야 합니다"
         if shape == SHAPE_PLATE:
             width = _number(raw.get("width"))
             if width is None or not 0 < width < math.pi * diameter:

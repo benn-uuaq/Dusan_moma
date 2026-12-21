@@ -280,7 +280,7 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
 
 
 #: 「리프트 한계 높이」를 모를 때 쓰는 값 [mm] — 실제 리프트 한계(2026-11-24).
-LIFT_MAX_DEFAULT_MM = 5000
+LIFT_MAX_DEFAULT_MM = 4400       # 리프트 상승 한계 4.4 m (2026-12-21)
 
 
 def explain_reject(message: str, lift_max_mm: float | None = None) -> str:

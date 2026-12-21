@@ -99,9 +99,9 @@ def session(qtbot):
 def _req(action, **content):
     """요청 하나. diameter · height(· shape · width) 를 넘기면 geometry 묶음으로 싣는다(if-0.13)."""
     content.setdefault("req_id", f"req-{action}-1")
-    if any(key in content for key in ("diameter", "height", "shape", "width")):
+    if any(key in content for key in ("diameter", "height", "shape", "width", "thickness")):
         geometry = {"shape": content.pop("shape", "cylinder")}
-        for key in ("diameter", "height", "width"):
+        for key in ("diameter", "height", "width", "thickness"):
             if key in content:
                 geometry[key] = content.pop(key)
         geometry.setdefault("height", 6000)
@@ -842,7 +842,7 @@ def test_info_introduces_the_device(session):
     s.publish_info()
 
     info = client.info[-1]
-    assert info["interface_version"] == INTERFACE_VERSION == "0.19"
+    assert info["interface_version"] == INTERFACE_VERSION == "0.20"
     assert info["vendor"] == "3S" and info["device_type"] == "articulated_arm"
     # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
     assert info["shapes"] == ["cylinder", "curved_plate"]
@@ -1524,7 +1524,7 @@ def test_area_limit_goes_into_info_once_the_diameter_is_known(session):
     s.finish_calibration(True, 0.0)
 
     assert infos[-1]["area_limit"] == {"diameter": 1690, "max_width": 721}
-    assert infos[-1]["interface_version"] == "0.19"
+    assert infos[-1]["interface_version"] == "0.20"
 
 
 def test_area_taller_than_the_limit_is_refused_with_area_height(session):
@@ -2073,7 +2073,7 @@ def test_info_carries_the_if_0_14_estimate_timings(session):
     s, client, _seq = session
     s.estimate_timings = lambda: {"line_shift_ms": 2000, "travel_speed_mm_s": 85.3, "area_approach_ms": 90000}
     content = s._info_content()
-    assert content["interface_version"] == "0.19"
+    assert content["interface_version"] == "0.20"
     timings = content["timings"]
     assert (timings["line_shift_ms"], timings["travel_speed_mm_s"], timings["area_approach_ms"]) == (2000, 85.3, 90000)
     s.estimate_timings = lambda: {}
@@ -2249,3 +2249,22 @@ def test_stop_latency_is_split_for_initialize(session):
     timings = client.info[-1]["timings"]
     assert timings["stop_latency_ms"] == 10_000
     assert timings["initialize_stop_latency_ms"] == 120_000
+
+
+@pytest.mark.parametrize("geometry, status", [
+    ({"thickness": 50}, 202),                             # 측면에 실린 벽 두께 — 쓰지 않지만 받는다
+    ({"thickness": 0}, 400), ({"thickness": -3}, 400), ({"thickness": "50"}, 400),
+    ({"shape": "cylinder_top"}, 400),                     # 상단면인데 벽 두께 없음
+    ({"shape": "cylinder_top", "thickness": 1300}, 400),  # diameter / 2 이상
+    ({"shape": "cylinder_top", "thickness": 50}, 501),    # 값은 맞다 — 상단면은 아직 받지 않는다
+])
+def test_thickness_and_the_cylinder_top(session, geometry, status):
+    """if-0.20 geometry.thickness · cylinder_top — 상단면 검사는 아직 개발하지 않았다(shapes 에 없다, 2026-12-21)."""
+    s, client, _seq = session
+    s.handle_request(*_req("calibrate", diameter=2500, height=6000, **geometry))
+    res = client.res[-1]
+    assert res["status_code"] == status
+    if status == 400:
+        assert res["error"]["code"] == "E6001"
+    if status == 501:
+        assert res["error"]["code"] == "E6501"

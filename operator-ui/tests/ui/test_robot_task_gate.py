@@ -208,3 +208,30 @@ def test_a_drop_from_running_to_idle_is_logged_with_both_modes(window) -> None:
     window.ros_status.robot_mode_changed.emit(5, "IDLE")
     window.ros_status.primary_robot_mode_changed.emit(5)
     assert any("브레이크 잠김으로 바뀌었습니다" in s and "30001 IDLE(5)" in s for s in window.said)
+
+
+def test_physical_buttons_on_di14_and_di15_press_stop_and_alarm_reset(window) -> None:
+    """PLC 물리 버튼 — 로봇 DI14 정지 · DI15 알람 리셋. 눌리는 순간(꺼짐 → 켜짐)만, 처음 값은 눌림이 아니다(2026-12-21)."""
+    stops, resets = [], []
+    window.main_screen.stop_requested.connect(lambda: stops.append(1))
+    window.main_screen.alarm_reset_requested.connect(lambda: resets.append(1))
+    window.ros_status.digital_in_changed.emit(1 << 14)          # 처음 받은 값 — 이미 켜져 있었다
+    assert stops == [] and resets == []
+    window.ros_status.digital_in_changed.emit(0)
+    window.ros_status.digital_in_changed.emit(1 << 14)
+    assert stops == [1] and resets == []
+    window.ros_status.digital_in_changed.emit((1 << 14) | (1 << 15))   # 정지는 계속 눌림 — 리셋만 새로
+    assert stops == [1] and resets == [1]
+    assert any("DI15" in s for s in window.said)
+    assert window.screens["io"].value_items["DI15"].text() == "ON"
+
+
+def test_errors_that_only_reset_clears_are_sent_as_reset_required(window) -> None:
+    """if-0.20 Q-88 — [장애 해제]로만 풀리는 번호는 recovery reset_required(2026-12-21). E9204 만 스스로 풀려 manual."""
+    values = [0] * (window._PROBE_ERROR_INDEX + 1)
+    values[window._PROBE_ERROR_INDEX] = 1
+    window._handle_probe_error(values)                        # E3001 센터 프로브 접촉 실패
+    window._on_vehicle_problem("차량이 멈췄습니다")             # E2001
+    errors = window.erut_session._errors
+    assert errors["E3001"]["recovery"] == "reset_required"
+    assert errors["E2001"]["recovery"] == "reset_required"
