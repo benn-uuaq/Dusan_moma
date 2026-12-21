@@ -1093,7 +1093,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.can_fold = self._can_fold
         self.erut_session.at_home = self._erut_at_home
         self.erut_session.home_requested.connect(self._send_home_for_erut)
-        # 처음 자리로 거두기(ERUT initialize, if-0.17) — 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림.
+        # 처음 자리로 거두기(ERUT initialize, if-0.17) — 홈 → 리프트 0 → 파킹 → 아웃트리거 올림(리프트 초기화는 12-21 뺐다).
         self.erut_session.initialize_requested.connect(self._start_wrapup_for_erut)
         self.erut_session.work_forgotten.connect(self._forget_erut_work)
         self.erut_session.initialize_pause_requested.connect(self._pause_wrapup)
@@ -3269,7 +3269,7 @@ class OperatorWindow(QMainWindow):
         return bool(wrapup is not None and wrapup.active)
 
     def _start_wrapup_for_erut(self) -> None:
-        """ERUT 작업 완료 — 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
+        """ERUT 작업 완료 — 로봇 홈 → 리프트 0 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
         wrapup = getattr(self, "wrapup", None)
         if wrapup is None:
             self.erut_session.finish_initialize(False, "차량 연결 준비 전이라 작업 끝 정리를 할 수 없습니다")
@@ -3300,7 +3300,7 @@ class OperatorWindow(QMainWindow):
 
     def _pause_wrapup(self) -> None:
         """거두기 일시정지(if-0.17) — 그 자리에 선다. 홈 이동은 세우고(재개 때 다시 보낸다), 파킹 태스크는 29999
-        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 리프트 초기화 · 아웃트리거는 PLC 가 마저 한다."""
+        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 아웃트리거는 PLC 가 마저 한다."""
         if not self._wrapup_active():
             return
         step = self.wrapup.pause()
@@ -3358,9 +3358,6 @@ class OperatorWindow(QMainWindow):
     def _on_wrapup_finished(self, ok: bool, reason: str) -> None:
         step = self.wrapup.failed_step
         code = "E2002" if step in ("home", "park") else "E2001"
-        if not ok and step == "lift_init":
-            # 리프트 0 · 아웃트리거는 어댑터가 E2001 을 이미 올렸다(_on_vehicle_problem). 초기화는 여기서 올린다.
-            self._add_alarm("E2001", reason)
         if not ok:
             self._popup_refusal("작업 끝 정리 실패", reason)
         self.erut_session.finish_initialize(ok, reason, code)
@@ -6959,9 +6956,7 @@ class OperatorWindow(QMainWindow):
             send_home=self._send_home,
             send_rest=self._send_rest,
             rest_timeout_ms=lambda: self.REST_REPLY_TIMEOUT_MS + self._unpark_extra_ms(),
-            vehicle_real=lambda: self.amr.active == "vehicle",
-            lift=self.lift, outrigger=self.outrigger, vehicle=self.vehicle,
-            explain=lambda message: explain_reject(message, self.screens["vehicle"].lift_max_mm()),
+            lift=self.lift, outrigger=self.outrigger,
         ), parent=self)
         self.wrapup.activity.connect(self.main_screen.show_activity)
         self.wrapup.finished.connect(self._on_wrapup_finished)

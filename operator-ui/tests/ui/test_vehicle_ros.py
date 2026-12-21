@@ -333,8 +333,8 @@ def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monke
 # ---- 작업 끝 정리(ERUT initialize, 2026-12-16) --------------------------------------------------------------
 @pytest.mark.real_plc_mode
 def test_erut_initialize_wraps_up_through_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
-    """작업이 끝난 모습(차량 HOLD · 리프트 1200 mm · 로봇 홈)에서 ERUT initialize — 리프트 0 → 리프트 초기화
-    (자동 모드 cmd_init → INITIALIZE → STOP) → 파킹 → 아웃트리거 올림(FINISH) → evt/complete 200."""
+    """작업이 끝난 모습(차량 HOLD · 리프트 1200 mm · 로봇 홈)에서 ERUT initialize — 리프트 0 → 파킹 →
+    아웃트리거 올림(FINISH) → evt/complete 200. 리프트 초기화(cmd_init)는 하지 않는다(2026-12-21)."""
     from PyQt6.QtCore import QTimer
     window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vw", init_s=0.5)
     try:
@@ -367,7 +367,7 @@ def test_erut_initialize_wraps_up_through_the_simulator(qtbot, tmp_path, monkeyp
         qtbot.waitUntil(lambda: not window.erut_session.initializing, timeout=30000)
 
         assert events[-1] == ("complete", "i1", "initialize", 200, None), events
-        assert "INITIALIZE" in states, "차량이 초기화(INITIALIZE)를 거쳤다"
+        assert "INITIALIZE" not in states, "리프트 초기화는 하지 않는다 — 수동 화면 · PLC 켜질 때만(2026-12-21)"
         assert commands == ["rest"], "이미 홈이라 홈은 보내지 않고 파킹만"
         assert sim.lift_h == pytest.approx(0.0, abs=0.005)
         assert sim.state == "FINISH" and sim.hold == "RELEASE", "아웃트리거를 올렸다"

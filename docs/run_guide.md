@@ -167,7 +167,7 @@ python3 mqtt_test/erut_sim.py
 - **명령** — 접속 확인 query · 캘리브레이션 calibrate · 준비 prepare · 시작 start · 마킹 mark · 홈 home ·
   일시정지 pause · 재개(리스타트) resume · 정지(스탑) abort · 장애 해제 reset · 초기화 initialize.
   prepare · start · mark 는 지금 구역으로 보낸다. initialize(if-0.17)는 처음 자리로 거둔다 — 그 자리에서 로봇 홈 →
-  리프트 0 → 리프트 초기화(차량 PLC) → 팔 파킹 → 아웃트리거 올림 뒤 evt/complete(action=initialize) — 이미 거둬
+  리프트 0 → 팔 파킹 → 아웃트리거 올림 뒤 evt/complete(action=initialize) — 이미 거둬
   있으면 res 200 으로 끝난다. 장비가 evt/info capabilities 에 initialize 를 선언하지 않았으면 로그에 알린다.
 - **▶ 자동 진행** — 지금 구역부터 끝까지 아래 순서를 밟는다(원점이 잡혀 있으면 캘리브레이션은 건너뛸 수 있다).
   「다 끝나면 초기화(initialize)」를 켜면 마지막 구역 뒤 initialize 를 보내고 완료(또는 200)를 기다린다.

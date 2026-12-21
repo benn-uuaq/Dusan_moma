@@ -1353,11 +1353,11 @@ def test_initialize_is_200_when_already_stowed(session):
 def test_initialize_failure_carries_the_error_in_complete(session):
     s, client, _seq = session
     s.handle_request(*_req("initialize", req_id="i1"))
-    s.finish_initialize(False, "리프트 초기화 단계에서 멈췄습니다", "E2001")
+    s.finish_initialize(False, "리프트 0 mm 단계에서 멈췄습니다", "E2001")
 
     evt = client.events[-1][1]
     assert (evt["action"], evt["status_code"], evt["error"]["code"]) == ("initialize", 500, "E2001")
-    assert "리프트 초기화" in evt["error"]["detail"]
+    assert "리프트 0 mm" in evt["error"]["detail"]
 
 
 def test_initialize_is_refused_while_working_or_with_a_fault(session):
@@ -2242,7 +2242,7 @@ def test_a_failed_job_id_may_start_again(session):
 
 
 def test_stop_latency_is_split_for_initialize(session):
-    """if-0.19 Q-82 — 초기화 중 세울 수 없는 걸음(리프트 초기화 · 아웃트리거 올림)의 시간은
+    """if-0.19 Q-82 — 초기화 중 세울 수 없는 걸음(아웃트리거 올림)의 시간은
     timings.initialize_stop_latency_ms 로 따로, stop_latency_ms 는 초기화 밖의 정지만(2026-12-18)."""
     s, client, _seq = session
     s.publish_info()
