@@ -23,25 +23,26 @@
 # =============================================================================
 
 def gh_align():
-  # 스캔 대기 위치 **선상**에 맞춘다(플랜지 기준, 2026-10-16):
-  #   1) 아직 대기 위치보다 앞(베이스 -X, 벽 쪽 — v6)이면 베이스 +X 로 곧게 물러나
-  #      대기 위치 X 에 선다. 벽에서는 앞 동작(_retreat · dus7_finish)이 이미
-  #      툴 -Z 로 떨어졌다 — 여기서는 남은 만큼 뒤로만 간다.
-  #   2) 높이(베이스 Z)를 대기 위치 높이로 **올리거나 내린다.** 위 줄에서 끝나
-  #      대기 위치보다 높으면 내려온다(예전에는 올라가기만 했다).
-  # Y 와 자세는 그대로 둔다 — 남은 것은 다음 movej(대기 위치)가 맞춘다.
+  # 스캔 대기 위치 **선상**에 맞춘다(플랜지 기준, 2026-10-16). 방향은 **티칭한 그리퍼 부착 자세
+  # (gripper_target_pose)의 툴 좌표계**다(2026-12-22 — 예전에는 베이스 X · Z):
+  #   1) 아직 대기 위치보다 앞(툴 +Z, 벽 쪽)이면 툴 -Z 로 곧게 물러나 대기 위치 깊이에 선다. 벽에서는
+  #      앞 동작(_retreat · dus7_finish)이 이미 떨어졌다 — 여기서는 남은 만큼 뒤로만 간다.
+  #   2) 높이(툴 Y, 원통 축)를 대기 위치 높이로 **올리거나 내린다.** 벽과 나란히 움직이므로 로봇 베이스가
+  #      모재에 대해 기울어 있어도 벽에 가까워지지 않는다.
+  # 좌우와 자세는 그대로 둔다 — 남은 것은 다음 movej(대기 위치)가 맞춘다.
   # 이미 대기 위치보다 뒤에 있으면 앞으로 나가지 않는다.
   set_tcp([0, 0, 0, 0, 0, 0])
-  ga_ref = get_forward_kin(Standby_joint)
-  ga_p = get_actual_tool_flange_pose()
-  if (ga_p[0] < ga_ref[0] - 0.001):
-    ga_p[0] = ga_ref[0]
-    movel(ga_p, a = a_move, v = v_move)
+  ga_w = pose_inv(gripper_target_pose)
+  ga_ref = pose_trans(ga_w, get_forward_kin(Standby_joint))
+  ga_p = pose_trans(ga_w, get_actual_tool_flange_pose())
+  if (ga_p[2] > ga_ref[2] + 0.001):
+    ga_p = [ga_p[0], ga_p[1], ga_ref[2], ga_p[3], ga_p[4], ga_p[5]]
+    movel(pose_trans(gripper_target_pose, ga_p), a = a_move, v = v_move)
   end
-  ga_p = get_actual_tool_flange_pose()
-  if (ga_p[2] < ga_ref[2] - 0.001 or ga_p[2] > ga_ref[2] + 0.001):
-    ga_p[2] = ga_ref[2]
-    movel(ga_p, a = a_move, v = v_move)
+  ga_p = pose_trans(ga_w, get_actual_tool_flange_pose())
+  if (ga_p[1] < ga_ref[1] - 0.001 or ga_p[1] > ga_ref[1] + 0.001):
+    ga_p = [ga_p[0], ga_ref[1], ga_p[2], ga_p[3], ga_p[4], ga_p[5]]
+    movel(pose_trans(gripper_target_pose, ga_p), a = a_move, v = v_move)
   end
 end
 

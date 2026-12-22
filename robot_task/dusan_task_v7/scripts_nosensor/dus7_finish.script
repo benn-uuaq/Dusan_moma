@@ -16,18 +16,21 @@ def fn_retreat(limit):
   #   - 지금 자리도 플랜지로 본다. EOAT 끝점 TCP(eoat_ofs)가 남아 있으면 끝점이
   #     245 mm 앞이라 남은 거리가 그만큼 크게 잡혔다. 그래서 먼저 TCP 를 플랜지로.
   #   - 방향은 툴 -Z(벽 법선 반대)다. 호 끝처럼 툴이 돌아가 있어도 벽에서 곧게 뗀다.
-  #   - 거리는 limit [m] 과 「대기 위치 X 까지 남은 거리」 중 작은 쪽. 툴 -Z 로 d 만큼
-  #     가면 베이스 X 는 d * cz 만큼 는다(cz = 툴 Z 의 베이스 -X 성분, v6 — 벽이 -X 쪽). 이미 대기
+  #   - 깊이는 **티칭한 그리퍼 부착 자세(gripper_target_pose)의 툴 Z**(벽 쪽)로 잰다(2026-12-22 —
+  #     예전에는 베이스 X). 거리는 limit [m] 과 「대기 위치 깊이까지 남은 거리」 중 작은 쪽이다. 툴 -Z 로
+  #     d 만큼 가면 깊이는 d * cz 만큼 준다(cz = 지금 툴 Z 와 부착 자세 툴 Z 의 코사인). 이미 대기
   #     위치보다 뒤면 물러나지 않는다.
-  #   - 툴이 벽(-X) 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
+  #   - 툴이 벽 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
   #     붙은 자세가 아니다 — 엉뚱한 쪽으로 가지 않게 물러나지 않는다.
   set_tcp([0, 0, 0, 0, 0, 0])
-  fn_ref = get_forward_kin(Standby_joint)
+  fn_w = pose_inv(gripper_target_pose)
+  fn_ref = pose_trans(fn_w, get_forward_kin(Standby_joint))
   fn_cur = get_actual_tool_flange_pose()
-  fn_cz = fn_cur[0] - pose_trans(fn_cur, [0, 0, 1, 0, 0, 0])[0]
+  fn_at = pose_trans(fn_w, fn_cur)
+  fn_cz = pose_trans(fn_at, [0, 0, 1, 0, 0, 0])[2] - fn_at[2]
   fn_back = 0
   if (fn_cz > 0.2):
-    fn_back = (fn_ref[0] - fn_cur[0]) / fn_cz
+    fn_back = (fn_at[2] - fn_ref[2]) / fn_cz
     if (fn_back > limit):
       fn_back = limit
     end

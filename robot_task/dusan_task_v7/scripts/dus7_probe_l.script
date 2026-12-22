@@ -116,22 +116,22 @@ end
 
 
 def al_face(pose):
-  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 수직축으로 돌려 툴 정면(툴 +Z 의 수평 성분)이 곡률 중심
-  # (arc_ox, arc_oy)을 보게 한다(2026-12-16). 탐촉자 중심 위치는 그대로, 기울기만 바뀐다. 어긋남이 0.2 rad
-  # (약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면(arc_ok 거짓) 그대로.
+  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 **툴 Y**(원통 축)로 돌려 툴 정면(툴 +Z)이 곡률 중심
+  # (arc_ox, arc_oy — p_c_pose 의 툴 좌표계)을 보게 한다(2026-12-16, 툴 기준 12-22). 탐촉자 중심 위치는 그대로,
+  # 방향만 바뀐다. 어긋남이 0.2 rad(약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면 그대로.
   if (arc_ok == False):
     return pose
   end
-  fc_tip = pose_trans(pose, eoat_ofs)
-  fc_f = pose_trans(pose, [0, 0, 1.0, 0, 0, 0])
-  fc_dx = fc_f[0] - pose[0]
-  fc_dy = fc_f[1] - pose[1]
-  fc_ox = arc_ox - fc_tip[0]
-  fc_oy = arc_oy - fc_tip[1]
-  if (fc_dx * fc_dx + fc_dy * fc_dy < 0.00000001 or fc_ox * fc_ox + fc_oy * fc_oy < 0.00000001):
+  fc_o = pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0])
+  fc_p = pose_trans(pose_inv(fc_o), pose)
+  fc_tip = pose_trans(fc_p, eoat_ofs)
+  fc_f = pose_trans(fc_p, [0, 0, 1.0, 0, 0, 0])
+  fc_dx = fc_f[0] - fc_p[0]
+  fc_dz = fc_f[2] - fc_p[2]
+  if (fc_dx * fc_dx + fc_dz * fc_dz < 0.00000001 or fc_tip[0] * fc_tip[0] + fc_tip[2] * fc_tip[2] < 0.00000001):
     return pose
   end
-  fc_a = atan2(fc_oy, fc_ox) - atan2(fc_dy, fc_dx)
+  fc_a = atan2(-fc_tip[0], -fc_tip[2]) - atan2(fc_dx, fc_dz)
   if (fc_a > 3.14159265):
     fc_a = fc_a - 6.28318531
   end
@@ -141,10 +141,10 @@ def al_face(pose):
   if (fc_a > 0.2 or fc_a < -0.2):
     return pose
   end
-  fc_t = [fc_tip[0], fc_tip[1], 0, 0, 0, 0]
-  return pose_trans(fc_t, pose_trans([0, 0, 0, 0, 0, fc_a], pose_trans(pose_inv(fc_t), pose)))
+  fc_t = [fc_tip[0], 0, fc_tip[2], 0, 0, 0]
+  fc_p = pose_trans(fc_t, pose_trans([0, 0, 0, 0, fc_a, 0], pose_trans(pose_inv(fc_t), fc_p)))
+  return pose_trans(fc_o, fc_p)
 end
-
 
 def al_tip_movel(target, blend):
   # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
@@ -190,64 +190,58 @@ zero_ok = True
 # 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
 #   s = R * |현재각 - 원점각|
 # 으로 호 위 실제 거리를 계산할 수 있다.
+# arc_ox · arc_oy 는 **툴 좌표계**의 곡률 중심이다(2026-12-22): 가운데 접점의 프로브 중심(p_c_pose + eoat_ofs)에서
+# 툴 X(좌우)로 arc_ox, 툴 Z(벽 쪽)로 arc_oy [m]. 툴 Y 가 원통 축이다. 예전에는 베이스 X · Y 였다 — 베이스가
+# 모재에 대해 기울면 세 점이 한 수평면에 있지 않아 중심 · 반지름 · 줄 방향이 어긋났다.
 if (scan_radius > 0):
-  fwd0 = pose_trans(p_c_pose, [0, 0, 1.0, 0, 0, 0])
-  d0x = fwd0[0] - p_c_pose[0]
-  d0y = fwd0[1] - p_c_pose[1]
-  n0 = sqrt(d0x * d0x + d0y * d0y)
-  if (n0 > 0.0001):
-    # 곡률 중심·원점 방위각도 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
-    # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
-    c_tip = pose_trans(p_c_pose, eoat_ofs)
-    z_tip = pose_trans(zero_pose, eoat_ofs)
-    arc_ox = c_tip[0] + d0x / n0 * scan_radius * 0.001
-    arc_oy = c_tip[1] + d0y / n0 * scan_radius * 0.001
-    arc_phi0 = atan2(z_tip[1] - arc_oy, z_tip[0] - arc_ox)
-    arc_ok = True
+  # 곡률 중심·원점 방위각은 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
+  # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
+  w_inv = pose_inv(pose_trans(p_c_pose, eoat_ofs))
+  z_tip = pose_trans(w_inv, pose_trans(zero_pose, eoat_ofs))
+  arc_ox = 0
+  arc_oy = scan_radius * 0.001
+  arc_phi0 = atan2(z_tip[0] - arc_ox, z_tip[2] - arc_oy)
+  arc_ok = True
 
-    # ---- 실측 3점으로 실제 반지름 · 중심 잡기 (2026-12-16) -----------------------
-    # 위 중심은 가운데 접점에서 **입력 지름의 반지름**(scan_radius)만큼 뒤다. 실제 모재 반지름이 입력과
-    # 다르면 양 끝(실측)은 맞아도 호 가운데가 떠서 덜 눌림 → 눌림 보정이 못 따라가 멈췄다(12-16 현장).
-    # 세 프로브 중심(왼쪽 · 가운데 · 오른쪽 — 모두 벽을 눌러 잡은 자리)을 지나는 원(수평면)을 구해 중심과
-    # 반지름을 그것으로 바꾼다 — 스캔 호가 세 실측점을 모두 지난다.
-    # 믿지 않는 경우(측정 오차가 기하보다 큰 납작한 호 · 곡판): 세 점이 거의 일직선 · 중심이 벽 앞쪽 ·
-    # 반지름이 입력의 0.5 ~ 2 배 밖 — 그때는 위(입력 반지름) 값을 그대로 쓴다.
-    # scan_radius · arc_half 는 dus7_init 이 구역마다 입력 지름으로 다시 계산하므로 쌓이지 않는다.
-    f_r = pose_trans(p_r_pose, eoat_ofs)
-    f_ax = z_tip[0]
-    f_ay = z_tip[1]
-    f_bx = c_tip[0]
-    f_by = c_tip[1]
-    f_cx = f_r[0]
-    f_cy = f_r[1]
-    f_d = 2.0 * (f_ax * (f_by - f_cy) + f_bx * (f_cy - f_ay) + f_cx * (f_ay - f_by))
-    if (f_d > 0.0000001 or f_d < -0.0000001):
-      f_a2 = f_ax * f_ax + f_ay * f_ay
-      f_b2 = f_bx * f_bx + f_by * f_by
-      f_c2 = f_cx * f_cx + f_cy * f_cy
-      f_ox = (f_a2 * (f_by - f_cy) + f_b2 * (f_cy - f_ay) + f_c2 * (f_ay - f_by)) / f_d
-      f_oy = (f_a2 * (f_cx - f_bx) + f_b2 * (f_ax - f_cx) + f_c2 * (f_bx - f_ax)) / f_d
-      f_rad = sqrt((f_ax - f_ox) * (f_ax - f_ox) + (f_ay - f_oy) * (f_ay - f_oy)) * 1000.0
-      # 중심은 가운데 접점에서 전진 방향(벽 뒤)이어야 한다.
-      f_side = (f_ox - f_bx) * d0x + (f_oy - f_by) * d0y
-      if (f_side > 0 and f_rad > scan_radius * 0.5 and f_rad < scan_radius * 2.0):
-        arc_ox = f_ox
-        arc_oy = f_oy
-        scan_radius = f_rad
-        arc_phi0 = atan2(f_ay - f_oy, f_ax - f_ox)
-        # 원점 쪽 반 호각(가운데 → 원점) — dus7_mark_point 가 점 자리(u)를 셀 때 쓴다.
-        f_h = arc_phi0 - atan2(f_by - f_oy, f_bx - f_ox)
-        if (f_h > 3.14159265):
-          f_h = f_h - 6.28318531
-        end
-        if (f_h < -3.14159265):
-          f_h = f_h + 6.28318531
-        end
-        if (f_h < 0):
-          f_h = -f_h
-        end
-        arc_half = f_h
+  # ---- 실측 3점으로 실제 반지름 · 중심 잡기 (2026-12-16) -----------------------
+  # 위 중심은 가운데 접점에서 **입력 지름의 반지름**(scan_radius)만큼 뒤다. 실제 모재 반지름이 입력과
+  # 다르면 양 끝(실측)은 맞아도 호 가운데가 떠서 덜 눌림 → 눌림 보정이 못 따라가 멈췄다(12-16 현장).
+  # 세 프로브 중심(왼쪽 · 가운데 · 오른쪽 — 모두 벽을 눌러 잡은 자리)을 지나는 원(툴 X-Z 평면 = 원통 축에
+  # 수직인 면)을 구해 중심과 반지름을 그것으로 바꾼다 — 스캔 호가 세 실측점을 모두 지난다.
+  # 가운데 점이 이 틀의 원점(0, 0)이다.
+  # 믿지 않는 경우(측정 오차가 기하보다 큰 납작한 호 · 곡판): 세 점이 거의 일직선 · 중심이 벽 앞쪽 ·
+  # 반지름이 입력의 0.5 ~ 2 배 밖 — 그때는 위(입력 반지름) 값을 그대로 쓴다.
+  # scan_radius · arc_half 는 dus7_init 이 구역마다 입력 지름으로 다시 계산하므로 쌓이지 않는다.
+  f_r = pose_trans(w_inv, pose_trans(p_r_pose, eoat_ofs))
+  f_ax = z_tip[0]
+  f_az = z_tip[2]
+  f_cx = f_r[0]
+  f_cz = f_r[2]
+  f_d = 2.0 * (f_cx * f_az - f_ax * f_cz)
+  if (f_d > 0.0000001 or f_d < -0.0000001):
+    f_a2 = f_ax * f_ax + f_az * f_az
+    f_c2 = f_cx * f_cx + f_cz * f_cz
+    f_ox = (f_c2 * f_az - f_a2 * f_cz) / f_d
+    f_oz = (f_a2 * f_cx - f_c2 * f_ax) / f_d
+    f_rad = sqrt(f_ox * f_ox + f_oz * f_oz) * 1000.0
+    # 중심은 가운데 접점에서 전진 방향(툴 +Z, 벽 뒤)이어야 한다.
+    if (f_oz > 0 and f_rad > scan_radius * 0.5 and f_rad < scan_radius * 2.0):
+      arc_ox = f_ox
+      arc_oy = f_oz
+      scan_radius = f_rad
+      arc_phi0 = atan2(f_ax - f_ox, f_az - f_oz)
+      # 원점 쪽 반 호각(가운데 → 원점) — dus7_mark_point 가 점 자리(u)를 셀 때 쓴다.
+      f_h = arc_phi0 - atan2(-f_ox, -f_oz)
+      if (f_h > 3.14159265):
+        f_h = f_h - 6.28318531
       end
+      if (f_h < -3.14159265):
+        f_h = f_h + 6.28318531
+      end
+      if (f_h < 0):
+        f_h = -f_h
+      end
+      arc_half = f_h
     end
   end
 end

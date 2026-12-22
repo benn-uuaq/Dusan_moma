@@ -12,9 +12,9 @@
 #  같지만 **눌림 보정은 하지 않는다**(288 = 0 그대로). 경로·속도·역기구학을
 #  센서 없이 먼저 확인하는 용도다.
 #
-#  호는 dus7_probe_l 이 잡은 곡률 중심(arc_ox, arc_oy)을 지나는 **수직축**
-#  둘레의 회전이다(al_arc 와 같은 방식) — 자세도 같이 돌아 손이 늘 그
-#  자리의 법선을 본다. 높이(Z)는 그대로다.
+#  호는 dus7_probe_l 이 잡은 곡률 중심(arc_ox, arc_oy)을 지나는 **툴 Y 축**(원통 축 — 그리퍼 부착 자세의
+#  툴 좌표계, 2026-12-22) 둘레의 회전이다 — 자세도 같이 돌아 손이 늘 그 자리의 법선을 본다. 원통 축을 따라 잰
+#  높이는 그대로다. 로봇 베이스가 모재에 대해 기울어 있어도 벽을 따라간다.
 # =============================================================================
 
 def nl_w1(a, v):
@@ -40,8 +40,8 @@ end
 
 
 def nl_rot(o_t, rel, phi):
-  # 곡률 중심 o_t 를 지나는 수직축으로 rel 을 phi [rad] 만큼 돌린 자세.
-  return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, phi], rel))
+  # 곡률 중심 틀 o_t 의 툴 Y(원통 축) 둘레로 rel 을 phi [rad] 만큼 돌린 자세.
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, phi, 0], rel))
 end
 
 
@@ -63,19 +63,16 @@ def nl_servo_arc(end_pose):
     nl_fail(4, "SCAN ARC: NO ARC CENTER (radius 260 / arc 256)")
   end
   p0 = get_actual_tcp_pose()
-  # 위 줄은 **툴 +Y**(원통 축 = 그리퍼 부착 자세 p_c_pose 의 툴 Y)로 올라와 있다(2026-12-10, dus7_up).
-  # 원통 축이 수직에서 기운 만큼 이 줄의 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다 — 원점 줄
-  # 중심(arc_ox, arc_oy)으로 돌리면 위 줄일수록 벽과의 거리가 앞뒤로 어긋난다(1.9° 면 1 m 에 33 mm).
-  # 끝점(end_pose)은 원점 줄의 자세라 방위각은 원점 줄 중심에서 잰다.
-  nl_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
-  nl_ox = arc_ox + (nl_ax[0] - p_c_pose[0]) * row_y * 0.001
-  nl_oy = arc_oy + (nl_ax[1] - p_c_pose[1]) * row_y * 0.001
-  o_t = [nl_ox, nl_oy, 0, 0, 0, 0]
-  rel = pose_trans(pose_inv(o_t), p0)
-  rx = p0[0] - nl_ox
-  ry = p0[1] - nl_oy
-  r_path = sqrt(rx * rx + ry * ry)
-  dphi = nl_wrap(atan2(end_pose[1] - arc_oy, end_pose[0] - arc_ox) - atan2(ry, rx))
+  # 호는 **툴(TCP) 좌표계**에서 그린다(2026-12-22). 기준틀 o_t = 그리퍼 부착 자세(p_c_pose)의 툴 방향 그대로
+  # 곡률 중심에 둔 것 — 툴 Y 가 원통 축, X 가 좌우, Z 가 벽 쪽이다. 예전에는 베이스 Z(수직) 둘레로 돌려, 차량 ·
+  # 로봇 베이스가 모재에 대해 기운 만큼 줄이 비스듬해지고 끝으로 갈수록 홀더가 기울었다.
+  # 위 줄은 툴 +Y 로 올라와 있어(dus7_up) 이 틀에서는 Y 만 다르다 — 줄마다 중심을 옮겨 잡을 필요가 없다.
+  o_t = pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0])
+  o_inv = pose_inv(o_t)
+  rel = pose_trans(o_inv, p0)
+  e_rel = pose_trans(o_inv, end_pose)
+  r_path = sqrt(rel[0] * rel[0] + rel[2] * rel[2])
+  dphi = nl_wrap(atan2(e_rel[0], e_rel[2]) - atan2(rel[0], rel[2]))
   sgn = 1
   if (dphi < 0):
     sgn = -1
@@ -115,8 +112,8 @@ def nl_servo_arc(end_pose):
   # 플랜지 = 프로브 × r_path / sv_rt (곡률 중심에서 플랜지 · 프로브 중심까지의 거리, 이 줄에서 잰 값).
   # 프로브는 0.15 m/s, 플랜지는 0.24 m/s(안전 설정 TCP 250 mm/s 아래)에서 자른다.
   # 363 이 0(옛 RCS · 펜던트 단독 실행)이면 예전처럼 307 비율 × v_scan(플랜지 기준)이다.
-  sv_tp0 = pose_trans(p0, eoat_ofs)
-  sv_rt = sqrt((sv_tp0[0] - nl_ox) * (sv_tp0[0] - nl_ox) + (sv_tp0[1] - nl_oy) * (sv_tp0[1] - nl_oy))
+  sv_tp0 = pose_trans(rel, eoat_ofs)
+  sv_rt = sqrt(sv_tp0[0] * sv_tp0[0] + sv_tp0[2] * sv_tp0[2])
   sv_vp = read_port_register(363, True) * 0.0001
   if (sv_vp > 0 and sv_rt > 0.001):
     if (sv_vp > 0.15):
@@ -171,14 +168,14 @@ def nl_servo_arc(end_pose):
   write_port_register(288, 0)
   # 로봇은 플랜지 기준으로 v_scan 으로 돌지만, 기록할 길이(297·287)는 **프로브 중심이
   # 벽 위로 지난 호**다 — 같은 각도를 프로브 중심 반지름으로 곱한다.
-  tp = pose_trans(p0, eoat_ofs)
-  r_tip = sqrt((tp[0] - nl_ox) * (tp[0] - nl_ox) + (tp[1] - nl_oy) * (tp[1] - nl_oy))
+  tp = pose_trans(rel, eoat_ofs)
+  r_tip = sqrt(tp[0] * tp[0] + tp[2] * tp[2])
   return dphi * sgn * r_tip * 1000.0
 end
 
 
 # p_r_pose 쪽 끝 -> 원점(zero_pose) 방위각까지 한 줄.
-# v6 은 원점이 왼쪽(베이스 Y 가 작은 쪽)이라 베이스 Y 는 **줄어드는** 쪽(왼쪽)이다.
+# 원점이 왼쪽(툴 +X)이라 왼쪽(툴 +X)으로 되돌아 훑는다.
 # 스캔 동작에 들어섰다고 알린다(6 = 스캔 중). 이 값이 6 인 동안에만
 # 제로점 기준 좌표(280~285)가 나간다 — dus7_init 의 pub_rel 참고.
 write_port_register(290, 6)

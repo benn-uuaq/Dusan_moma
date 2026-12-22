@@ -53,41 +53,25 @@ end
 
 
 def pr_arc(mid, th):
-  # 중앙 접점 mid 에서 호를 따라 th [rad] 만큼 돌아간 점(자세 포함).
-  # 센서판(dus7_probe_r)과 같은 계산이다.
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 만큼 돌아간 점(자세 포함) — + 가 오른쪽, - 가 왼쪽(원점)이다.
   #
-  # 원통은 세워져 있으므로 호는 **수평면** 안에 있다. 그래서
-  #   (1) 곡률 중심 O 는 접점에서 '전진 방향(TCP +Z)의 **수평 성분**'으로 R.
-  #   (2) 회전은 O 를 지나는 **수직축(베이스 Z)** 으로 한다.
-  #       툴 로컬 Z 로 돌리면 호가 수평면을 벗어나 현이 짧아진다.
-  # 자세도 같이 돌아가므로 각 점에서 손이 그 자리의 법선을 본다.
+  # **툴(TCP) 좌표계**로 계산한다(2026-12-22). 티칭한 그리퍼 부착 자세의 툴 Z 가 벽 법선, 툴 Y 가 원통 축이다:
+  #   (1) 곡률 중심은 **프로브 중심**(툴 플랜지 + EOAT 오프셋 eoat_ofs)에서 툴 +Z 로 R.
+  #   (2) 회전은 그 중심을 지나는 **툴 Y** 둘레로 한다.
+  # 예전에는 베이스 수평면 · 베이스 Z(수직)로 계산해, 차량 · 로봇 베이스가 모재에 대해 기울면 양 끝의 높이와
+  # 손 방향이 어긋났다. 자세도 같이 돌아가므로 각 점에서 손이 그 자리의 법선을 본다.
   if (scan_radius <= 0):
     return mid
   end
-  fwd = pose_trans(mid, [0, 0, 1.0, 0, 0, 0])
-  dx = fwd[0] - mid[0]
-  dy = fwd[1] - mid[1]
-  n = sqrt(dx * dx + dy * dy)
-  if (n < 0.0001):
-    return mid
-  end
-  r = scan_radius * 0.001
-  # 곡률 중심은 **프로브 중심**(툴 플랜지 + EOAT 오프셋 eoat_ofs)에서 R 이다.
-  # 플랜지에서 잡으면 오프셋 z 만큼 중심이 어긋나, 벽 위로 훑는 호가 L*(R-z)/R 로
-  # 짧아지고 양 끝이 벽을 파고든다. 플랜지 pose 를 이 중심으로 돌리면 프로브
-  # 중심도 같이 돌아 벽(반지름 R) 위에 그대로 남는다.
-  tip = pose_trans(mid, eoat_ofs)
-  o_t = [tip[0] + dx / n * r, tip[1] + dy / n * r, 0, 0, 0, 0]
-  return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, th], pose_trans(pose_inv(o_t), mid)))
+  o_t = pose_trans(pose_trans(mid, eoat_ofs), [0, 0, scan_radius * 0.001, 0, 0, 0])
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, th, 0], pose_trans(pose_inv(o_t), mid)))
 end
 
 
 
 write_port_register(290, 3)
 
-# 양 끝을 계산해 베이스 Y 가 작은 쪽을 Y-(원점), 큰 쪽을 Y+ 로 나눈다.
-# 손이 어느 방향을 보느냐에 따라 +t 가 어느 쪽으로 갈지 달라지므로
-# 부호를 미리 못 박지 않고 실제 좌표로 가른다.
+# 양 끝을 계산한다 — 왼쪽이 원점(zero_pose), 오른쪽이 끝(p_r_pose)이다.
 # 호가 0 이면(반지름 0 또는 arc_run 0) pr_arc 가 중앙점을 그대로 돌려줘
 # 양 끝이 중앙과 겹친다. 그 상태로 진행하면 나중에 dus7_pass_r 의 servoj 호가
 # "Target pose ... coincident with auxiliary pose" 로 죽는데, 그 문구만
@@ -101,21 +85,13 @@ if (scan_radius <= 0 or arc_half == 0):
   halt()
 end
 
-end_a = pr_arc(p_c_pose, arc_half)
-end_b = pr_arc(p_c_pose, -arc_half)
 # 원점은 로봇이 벽을 마주 볼 때 **왼쪽** 끝이다 — 차량이 원통을 반시계 방향으로 돌아
 # 다음 구역이 오른쪽이라, 왼쪽 끝에서 시작해 오른쪽으로 훑는다(ERUT +x 가 오른쪽).
-# v6 은 로봇을 반대로 설치해 벽이 베이스 -X 쪽이므로 왼쪽은 베이스 Y 가 **작은**
-# 쪽(-Y)이고(v5 는 벽이 +X 라 Y 가 큰 쪽이었다), 한 줄은 Y 가 늘어나는 쪽(+Y)으로
-# 지난다. 그래서 발행 좌표(dus7_init 의 pub_rel)는 뒤집지 않아도 Y 가 + 로 커진다.
-# 왼쪽 끝(원점) 계산값은 zero_pose 에 남긴다 — 다음 노드(dus7_probe_l)가 원점으로 쓰고 호 중심을 잡는다.
-if (end_a[1] <= end_b[1]):
-  zero_pose = end_a
-  p_r_pose = end_b
-else:
-  zero_pose = end_b
-  p_r_pose = end_a
-end
+# 좌우도 툴 좌표계로 가른다(2026-12-22): 툴 Z 가 벽, 툴 Y 가 위라 **툴 -X 가 오른쪽**이고, 툴 Y 둘레로
+# + 로 돌면 오른쪽 끝이다. 예전에는 베이스 Y 가 작은 쪽을 왼쪽으로 골랐다.
+# 왼쪽 끝(원점) 계산값은 zero_pose 에 남긴다 — dus7_probe_l 이 이어서 쓴다.
+zero_pose = pr_arc(p_c_pose, -arc_half)
+p_r_pose = pr_arc(p_c_pose, arc_half)
 
 p_rx = p_r_pose[0]
 write_port_register(302, floor(p_rx * 10000 + 0.5))

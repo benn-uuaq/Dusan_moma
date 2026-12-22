@@ -133,54 +133,12 @@ def test_row_rise_near_the_floor_backs_off_rises_along_tool_y_and_comes_back(fol
                                                   pytest.approx([0, 167.5, 0], abs=0.01)]
 
 
-def _arc_center(p_c, radius_m):
-    """dus7_probe_l 의 원점 줄 호 중심(프로브 중심에서 전진 방향의 수평 성분으로 R)."""
-    fwd = pose_trans(p_c, [0, 0, 1.0, 0, 0, 0])
-    dx, dy = fwd[0] - p_c[0], fwd[1] - p_c[1]
-    n = math.hypot(dx, dy)
-    return p_c[0] + dx / n * radius_m, p_c[1] + dy / n * radius_m
-
-
-@pytest.mark.parametrize("folder, pre, name", [("scripts", "sl", "dus7_pass_l"), ("scripts", "sr", "dus7_pass_r"),
-                                               ("scripts_nosensor", "nl", "dus7_pass_l"),
-                                               ("scripts_nosensor", "nr", "dus7_pass_r")])
-def test_upper_row_arc_is_centred_on_the_shifted_axis(folder, pre, name):
-    """위 줄은 툴 +Y 로 올라와 있다 — 호 중심도 축을 따라 옮겨야 반지름(벽까지 거리)이 원점 줄과 같다."""
-    code = _block(TASK / folder / f"{name}.script", f"  {pre}_ax = pose_trans(p_c_pose", f"  dphi = ")
-    code = "\n".join(line[2:] for line in code.splitlines())
-    ox, oy = _arc_center(TAUGHT, 0.845)
-    r0 = math.hypot(TAUGHT[0] - ox, TAUGHT[1] - oy)
-    up = _axis(TAUGHT, 1)
-    p0 = [TAUGHT[i] + up[i] * 1.0 for i in range(3)] + TAUGHT[3:]       # 원점 줄에서 툴 +Y 로 1 m
-    scope = {"p_c_pose": list(TAUGHT), "arc_ox": ox, "arc_oy": oy, "row_y": 1000.0, "p0": p0,
-             "pose_trans": pose_trans, "pose_inv": lambda p: p, "sqrt": math.sqrt}
-    exec(code, scope)
-    assert math.hypot(scope["rx"], scope["ry"]) == pytest.approx(r0, abs=1e-6)
-    assert abs(math.hypot(p0[0] - ox, p0[1] - oy) - r0) > 0.02, "원점 줄 중심으로 돌리면 30 mm 넘게 어긋난다"
-
-
 @pytest.mark.parametrize("folder", FOLDERS)
 def test_mark_height_goes_along_tool_y(folder):
     code = _block(TASK / folder / "dus7_mark_point.script", "mk_ax = pose_trans(p_c_pose", "\n\n")
     scope = {"p_c_pose": list(TAUGHT), "mk_tgt": list(TAUGHT), "mk_v": 450, "pose_trans": pose_trans}
     exec(_python(code), scope)
     assert _local(TAUGHT, scope["mk_tgt"]) == pytest.approx([0, 450, 0], abs=0.01)
-
-
-@pytest.mark.parametrize("folder", FOLDERS)
-def test_published_arc_position_uses_the_row_centre(folder):
-    """발행 스레드(286 · 287) — 위 줄도 호 위 거리를 원점 줄과 같은 중심 기준으로 잰다."""
-    code = _block(TASK / folder / "dus7_init.script", "      pub_ax = pose_trans(p_c_pose", "      # 원점 방위각")
-    code = "\n".join(line[6:] for line in code.splitlines())
-    ox, oy = _arc_center(TAUGHT, 0.845)
-    up = _axis(TAUGHT, 1)
-    scan = [TAUGHT[i] + up[i] * 0.6 for i in range(3)] + TAUGHT[3:]
-    scope = {"p_c_pose": list(TAUGHT), "arc_ox": ox, "arc_oy": oy, "row_y": 600.0, "scan_pose": scan,
-             "pose_trans": pose_trans}
-    exec(code, scope)
-    # 원점 줄의 같은 자리와 방위가 같다(위로만 옮겼다).
-    assert math.atan2(scope["ady"], scope["adx"]) == pytest.approx(math.atan2(TAUGHT[1] - oy, TAUGHT[0] - ox),
-                                                                   abs=1e-9)
 
 
 @pytest.mark.parametrize("folder", FOLDERS)
@@ -258,24 +216,23 @@ def _pose_inv(p):
 
 @pytest.mark.parametrize("name, pre", [("dus7_probe_l.script", "al"), ("dus7_mark_point.script", "mk")])
 def test_face_turns_the_tool_toward_the_arc_centre_about_the_probe_centre(name, pre):
-    """원점 · 마킹 자세를 실측 중심에 맞춘다(2026-12-16) — 탐촉자 중심은 그대로 두고 툴 정면(툴 +Z 의 수평
-    성분)이 곡률 중심을 보게 수직축으로만 돈다. 11° 넘게 어긋나면 그대로 둔다."""
+    """원점 · 마킹 자세를 실측 중심에 맞춘다(2026-12-16, 툴 기준 12-22) — 탐촉자 중심은 그대로 두고 툴 정면이
+    곡률 중심을 보게 툴 Y(원통 축)로만 돈다. 11° 넘게 어긋나면 그대로 둔다."""
     code = _block(TASK / "scripts" / name, f"def {pre}_face(pose):", f"def {pre}_tip_movel(target, blend):")
     eoat = [0.0, 0.0, 0.245, 0, 0, 0]
     scope = {"pose_trans": pose_trans, "pose_inv": _pose_inv, "atan2": math.atan2, "eoat_ofs": eoat,
-             "arc_ok": True}
+             "arc_ok": True, "p_c_pose": list(TAUGHT)}
     exec(_python(code), scope)
     face = scope[f"{pre}_face"]
     tip = pose_trans(TAUGHT, eoat)
-    fwd = _axis(TAUGHT, 2)
-    n = math.hypot(fwd[0], fwd[1])
-    heading = math.atan2(fwd[1], fwd[0]) + math.radians(3.0)           # 실제 중심은 3° 옆
-    scope["arc_ox"], scope["arc_oy"] = tip[0] + 1.25 * math.cos(heading), tip[1] + 1.25 * math.sin(heading)
+    off = math.radians(3.0)                                            # 실제 중심은 3° 옆
+    scope["arc_ox"], scope["arc_oy"] = 1.25 * math.sin(off), 1.25 * math.cos(off)
+    centre = pose_trans(tip, [scope["arc_ox"], 0, scope["arc_oy"], 0, 0, 0])
     out = face(list(TAUGHT))
     assert pose_trans(out, eoat)[:3] == pytest.approx(tip[:3], abs=1e-6), "탐촉자 중심은 그대로"
-    f2 = _axis(out, 2)
-    assert math.atan2(f2[1], f2[0]) == pytest.approx(heading, abs=1e-6), "툴 정면이 중심을 본다"
-    assert math.hypot(f2[0], f2[1]) == pytest.approx(n, abs=1e-6), "수직축으로만 돈다(기울기 그대로)"
-    heading = math.atan2(fwd[1], fwd[0]) + math.radians(15.0)
-    scope["arc_ox"], scope["arc_oy"] = tip[0] + 1.25 * math.cos(heading), tip[1] + 1.25 * math.sin(heading)
+    want = [(centre[i] - tip[i]) / 1.25 for i in range(3)]
+    assert _axis(out, 2) == pytest.approx(want, abs=1e-6), "툴 정면이 중심을 본다"
+    assert _axis(out, 1) == pytest.approx(_axis(TAUGHT, 1), abs=1e-6), "툴 Y(원통 축)는 그대로"
+    off = math.radians(15.0)
+    scope["arc_ox"], scope["arc_oy"] = 1.25 * math.sin(off), 1.25 * math.cos(off)
     assert face(list(TAUGHT)) == list(TAUGHT), "11° 넘게 어긋나면 그대로"

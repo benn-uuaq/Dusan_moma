@@ -28,18 +28,21 @@ def lh_retreat(limit):
   #   - 지금 자리도 플랜지로 본다. EOAT 끝점 TCP(eoat_ofs)가 남아 있으면 끝점이
   #     245 mm 앞이라 남은 거리가 그만큼 크게 잡혔다. 그래서 먼저 TCP 를 플랜지로.
   #   - 방향은 툴 -Z(벽 법선 반대)다. 호 끝처럼 툴이 돌아가 있어도 벽에서 곧게 뗀다.
-  #   - 거리는 limit [m] 과 「대기 위치 X 까지 남은 거리」 중 작은 쪽. 툴 -Z 로 d 만큼
-  #     가면 베이스 X 는 d * cz 만큼 는다(cz = 툴 Z 의 베이스 -X 성분, v6 — 벽이 -X 쪽). 이미 대기
+  #   - 깊이는 **티칭한 그리퍼 부착 자세(gripper_target_pose)의 툴 Z**(벽 쪽)로 잰다(2026-12-22 —
+  #     예전에는 베이스 X). 거리는 limit [m] 과 「대기 위치 깊이까지 남은 거리」 중 작은 쪽이다. 툴 -Z 로
+  #     d 만큼 가면 깊이는 d * cz 만큼 준다(cz = 지금 툴 Z 와 부착 자세 툴 Z 의 코사인). 이미 대기
   #     위치보다 뒤면 물러나지 않는다.
-  #   - 툴이 벽(-X) 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
+  #   - 툴이 벽 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
   #     붙은 자세가 아니다 — 엉뚱한 쪽으로 가지 않게 물러나지 않는다.
   set_tcp([0, 0, 0, 0, 0, 0])
-  lr_ref = get_forward_kin(Standby_joint)
+  lr_w = pose_inv(gripper_target_pose)
+  lr_ref = pose_trans(lr_w, get_forward_kin(Standby_joint))
   lr_cur = get_actual_tool_flange_pose()
-  lr_cz = lr_cur[0] - pose_trans(lr_cur, [0, 0, 1, 0, 0, 0])[0]
+  lr_at = pose_trans(lr_w, lr_cur)
+  lr_cz = pose_trans(lr_at, [0, 0, 1, 0, 0, 0])[2] - lr_at[2]
   lr_back = 0
   if (lr_cz > 0.2):
-    lr_back = (lr_ref[0] - lr_cur[0]) / lr_cz
+    lr_back = (lr_at[2] - lr_ref[2]) / lr_cz
     if (lr_back > limit):
       lr_back = limit
     end
@@ -51,25 +54,26 @@ end
 
 
 def lh_align():
-  # 스캔 대기 위치 **선상**에 맞춘다(플랜지 기준, 2026-10-16):
-  #   1) 아직 대기 위치보다 앞(베이스 -X, 벽 쪽 — v6)이면 베이스 +X 로 곧게 물러나
-  #      대기 위치 X 에 선다. 벽에서는 앞 동작(_retreat · dus7_finish)이 이미
-  #      툴 -Z 로 떨어졌다 — 여기서는 남은 만큼 뒤로만 간다.
-  #   2) 높이(베이스 Z)를 대기 위치 높이로 **올리거나 내린다.** 위 줄에서 끝나
-  #      대기 위치보다 높으면 내려온다(예전에는 올라가기만 했다).
-  # Y 와 자세는 그대로 둔다 — 남은 것은 다음 movej(대기 위치)가 맞춘다.
+  # 스캔 대기 위치 **선상**에 맞춘다(플랜지 기준, 2026-10-16). 방향은 **티칭한 그리퍼 부착 자세
+  # (gripper_target_pose)의 툴 좌표계**다(2026-12-22 — 예전에는 베이스 X · Z):
+  #   1) 아직 대기 위치보다 앞(툴 +Z, 벽 쪽)이면 툴 -Z 로 곧게 물러나 대기 위치 깊이에 선다. 벽에서는
+  #      앞 동작(_retreat · dus7_finish)이 이미 떨어졌다 — 여기서는 남은 만큼 뒤로만 간다.
+  #   2) 높이(툴 Y, 원통 축)를 대기 위치 높이로 **올리거나 내린다.** 벽과 나란히 움직이므로 로봇 베이스가
+  #      모재에 대해 기울어 있어도 벽에 가까워지지 않는다.
+  # 좌우와 자세는 그대로 둔다 — 남은 것은 다음 movej(대기 위치)가 맞춘다.
   # 이미 대기 위치보다 뒤에 있으면 앞으로 나가지 않는다.
   set_tcp([0, 0, 0, 0, 0, 0])
-  la_ref = get_forward_kin(Standby_joint)
-  la_p = get_actual_tool_flange_pose()
-  if (la_p[0] < la_ref[0] - 0.001):
-    la_p[0] = la_ref[0]
-    movel(la_p, a = a_move, v = v_move)
+  la_w = pose_inv(gripper_target_pose)
+  la_ref = pose_trans(la_w, get_forward_kin(Standby_joint))
+  la_p = pose_trans(la_w, get_actual_tool_flange_pose())
+  if (la_p[2] > la_ref[2] + 0.001):
+    la_p = [la_p[0], la_p[1], la_ref[2], la_p[3], la_p[4], la_p[5]]
+    movel(pose_trans(gripper_target_pose, la_p), a = a_move, v = v_move)
   end
-  la_p = get_actual_tool_flange_pose()
-  if (la_p[2] < la_ref[2] - 0.001 or la_p[2] > la_ref[2] + 0.001):
-    la_p[2] = la_ref[2]
-    movel(la_p, a = a_move, v = v_move)
+  la_p = pose_trans(la_w, get_actual_tool_flange_pose())
+  if (la_p[1] < la_ref[1] - 0.001 or la_p[1] > la_ref[1] + 0.001):
+    la_p = [la_p[0], la_ref[1], la_p[2], la_p[3], la_p[4], la_p[5]]
+    movel(pose_trans(gripper_target_pose, la_p), a = a_move, v = v_move)
   end
 end
 

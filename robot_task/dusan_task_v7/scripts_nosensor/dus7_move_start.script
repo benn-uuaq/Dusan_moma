@@ -38,10 +38,12 @@ set_tcp([0, 0, 0, 0, 0, 0])
 # 높을 수도 있다. 그래서 **지금 X · Y(벽에서 떨어진 대기 쪽)에서 높이부터 맞추고**, 그 높이에서 접근
 # 시작 자세로 간다 — 벽 쪽으로 다가가는 동작이 늘 시작 높이에서 일어나 모재 아래 끝 · 받침대 위로
 # 비스듬히 내려앉지 않는다. (v6 은 올라갈 때만 먼저 올렸다.)
-if (get_actual_tcp_pose()[2] < start_pose[2] - 0.001 or get_actual_tcp_pose()[2] > start_pose[2] + 0.001):
-  z_fix = get_actual_tcp_pose()
-  z_fix[2] = start_pose[2]
-  movel(z_fix, a = a_move, v = v_move)
+# 높이는 **접근 시작 자세의 툴 Y**(원통 축)로 맞춘다(2026-12-22) — 베이스 Z 로 옮기면 로봇 베이스가 모재에 대해
+# 기운 만큼 벽까지 거리가 바뀐다. 지금 자리를 start_pose 의 툴 좌표계로 보고 Y 만 0 으로 만든다.
+z_fix = pose_trans(pose_inv(start_pose), get_actual_tcp_pose())
+if (z_fix[1] < -0.001 or z_fix[1] > 0.001):
+  z_fix = [z_fix[0], 0, z_fix[2], z_fix[3], z_fix[4], z_fix[5]]
+  movel(pose_trans(start_pose, z_fix), a = a_move, v = v_move)
 end
 ms_flange_movel(start_pose, 0)
 # 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.

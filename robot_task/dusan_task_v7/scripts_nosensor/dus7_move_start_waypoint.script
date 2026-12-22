@@ -37,10 +37,11 @@ end
 
 # 현재 높이는 플랜지로 본다(앞 노드는 블렌드 없이 서 있다 — 여기서 TCP 를 바꿔도 된다).
 set_tcp([0, 0, 0, 0, 0, 0])
-if (get_actual_tcp_pose()[2] < start_pose[2] - 0.001):
-  z_up = get_actual_tcp_pose()
-  z_up[2] = start_pose[2]
-  movel(z_up, a = a_move, v = v_move)
+# 높이는 start_pose 의 툴 Y(원통 축)로 본다(2026-12-22, dus7_move_start 와 같다) — 아래에 있을 때만 올린다.
+z_up = pose_trans(pose_inv(start_pose), get_actual_tcp_pose())
+if (z_up[1] < -0.001):
+  z_up = [z_up[0], 0, z_up[2], z_up[3], z_up[4], z_up[5]]
+  movel(pose_trans(start_pose, z_up), a = a_move, v = v_move)
 end
 # 끝점 TCP 인 채 블렌드로 지나간다 — 다음 노드도 끝점 TCP 라 움직이는 중에 TCP 가 안 바뀐다.
 mw_tip_movel(start_pose, r_l)

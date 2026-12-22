@@ -129,14 +129,10 @@ end
 # 값이 살아 있어야 한다. 원점이 아직 없으면(zero_ok==False) [0,0,0,0,0,0]
 # 을 쏜다.
 #
-# 위치는 베이스 좌표계 그대로 빼서 쓴다(cur - zero). 원래는
-# pose_trans(zero_inv, cur_pose)로 툴 좌표계 기준값을 냈는데, 툴이
-# 벽을 비스듬히 보고 있으면 베이스 Z+ 로 올라가도 이 값의 Z 성분이
-# 음수로 커지는 문제가 있었다. register_map.txt 4항의 역변환 공식
-# base = R_zero * rel_tcp 은 rel_tcp = R_zero^T * (cur-zero) 이므로
-# 결국 cur - zero 와 정확히 같다(회전행렬을 걸었다 다시 푸는 셈).
-# 그러니 처음부터 베이스 좌표계로 빼면 회전행렬 없이 같은 결과이고,
-# 세로(Z)가 위로 갈수록 커지도록 직관과도 맞는다.
+# 위치(280~282)는 **그리퍼 부착 자세(p_c_pose)의 툴 좌표계**로 뺀 값이다(2026-12-22): X = 벽에서 멀어지는 쪽,
+# Y = 훑는 쪽(오른쪽), Z = 원통 축을 따라 위. 예전에는 베이스 축으로 뺐는데, 스캔이 툴 기준으로 움직이므로 로봇
+# 베이스가 모재에 대해 기울면 같은 줄에서도 높이(Z)가 변하고 위 줄일수록 가로(Y)가 밀린다. 기울지 않았으면
+# 예전 값과 같다. 회전(283~285)은 예전처럼 베이스 자세 값의 차이다.
 def pub_rel():
   global cur_pose
   global rel_pose
@@ -169,19 +165,16 @@ def pub_rel():
     scan_pose = pose_trans(cur_pose, eoat_ofs)
     if (zero_ok == True and pub_st == 6):
       zero_scan = pose_trans(zero_pose, eoat_ofs)
-      rel_pose = [scan_pose[0] - zero_scan[0],
-            scan_pose[1] - zero_scan[1],
-            scan_pose[2] - zero_scan[2],
+      pub_w = pose_inv(p_c_pose)
+      pub_pc = pose_trans(pub_w, scan_pose)
+      pub_pz = pose_trans(pub_w, zero_scan)
+      rel_pose = [pub_pz[2] - pub_pc[2],
+            pub_pz[0] - pub_pc[0],
+            pub_pc[1] - pub_pz[1],
             scan_pose[3] - zero_scan[3],
             scan_pose[4] - zero_scan[4],
             scan_pose[5] - zero_scan[5]]
-      #
-      # v6 은 뒤집지 않는다. 로봇을 반대로 설치해 벽이 베이스 -X 쪽이고, 원점이 왼쪽
-      # (베이스 Y 가 작은 쪽) 끝에서 Y 가 늘어나는 쪽으로 훑는다(dus7_probe_l). 그대로
-      # 빼면 v5 에서 Rz 180 도로 뒤집어 내던 것과 같은 뜻이 된다:
-      #   x' = x  (+ 가 벽에서 로봇 쪽 = 판 바깥 — 로봇이 +X 쪽에 있다)
-      #   y' = y  (원점에서 0, 훑는 쪽으로 + 로만 커진다)
-      #   z' = z  (높이)
+      # 툴 Z = 벽 쪽, 툴 X = 왼쪽, 툴 Y = 위라 부호가 이렇게 된다. 원점에서 0 이고 훑는 쪽(Y) · 위(Z)로 커진다.
       ini_w6(280, rel_pose)
     else:
       ini_w6(280, [0, 0, 0, 0, 0, 0])
@@ -192,14 +185,12 @@ def pub_rel():
     #   286 = 이번 줄의 호 위 거리 [0.1mm]  (0 ~ 11100)
     #   287 = 완료된 줄까지 더한 누적 [mm]
     if (arc_ok == True):
-      # 위 줄은 툴 +Y(원통 축)로 올라와 호 중심도 수평으로 row_y × (축의 수평 성분) 옮겨 있다(2026-12-10,
-      # dus7_pass_l · r 과 같다). 원점 방위각은 원점 줄 중심(arc_ox, arc_oy)에서 잰다.
-      pub_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
-      adx = scan_pose[0] - (arc_ox + (pub_ax[0] - p_c_pose[0]) * row_y * 0.001)
-      ady = scan_pose[1] - (arc_oy + (pub_ax[1] - p_c_pose[1]) * row_y * 0.001)
-      # 원점 방위각도 프로브 중심 기준으로 잰다(오프셋 0 이면 arc_phi0 와 같다).
+      # 곡률 중심은 p_c_pose 의 툴 좌표계 값이다(dus7_probe_l). 툴 Y(원통 축) 둘레 각이라 줄 높이와 상관없다.
       zero_scan = pose_trans(zero_pose, eoat_ofs)
-      aph = atan2(ady, adx) - atan2(zero_scan[1] - arc_oy, zero_scan[0] - arc_ox)
+      pub_o = pose_inv(pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0]))
+      pub_pc = pose_trans(pub_o, scan_pose)
+      pub_pz = pose_trans(pub_o, zero_scan)
+      aph = atan2(pub_pc[0], pub_pc[2]) - atan2(pub_pz[0], pub_pz[2])
       # atan2 는 ±pi 로 감기므로 한 바퀴 보정한다
       if (aph > 3.14159265):
         aph = aph - 6.28318531

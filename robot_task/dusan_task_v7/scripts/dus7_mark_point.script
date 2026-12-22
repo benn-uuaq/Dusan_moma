@@ -25,33 +25,20 @@
 # =============================================================================
 
 def mk_arc(mid, th):
-  # 중앙 접점 mid 에서 호를 따라 th [rad] 돌아간 점(자세 포함). 회전은 곡률 중심을 지나는 수직축(베이스 Z)으로.
-  # 곡률 중심은 dus7_probe_l 이 잡은 값(arc_ox, arc_oy — 실측 3점을 지나는 원, 2026-12-16)을 쓴다 — 스캔 호와
-  # 같은 중심이어야 점이 벽 위에 선다. 중심이 없으면(arc_ok 거짓) 예전처럼 전진 방향의 수평 성분으로 R.
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 돌아간 점(자세 포함). 회전은 곡률 중심을 지나는 **툴 Y**(원통 축)
+  # 둘레로 한다(툴 좌표계, 2026-12-22). 곡률 중심은 dus7_probe_l 이 잡은 값(arc_ox, arc_oy — 프로브 중심에서
+  # 툴 X · Z)을 쓴다 — 스캔 호와 같은 중심이어야 점이 벽 위에 선다. 중심이 없으면(arc_ok 거짓) 툴 +Z 로 R.
   if (scan_radius <= 0):
     return mid
   end
+  o_x = 0
+  o_z = scan_radius * 0.001
   if (arc_ok):
-    o_t = [arc_ox, arc_oy, 0, 0, 0, 0]
-    return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, th],
-                     pose_trans(pose_inv(o_t), mid)))
+    o_x = arc_ox
+    o_z = arc_oy
   end
-  fwd = pose_trans(mid, [0, 0, 1.0, 0, 0, 0])
-  dx = fwd[0] - mid[0]
-  dy = fwd[1] - mid[1]
-  n = sqrt(dx * dx + dy * dy)
-  if (n < 0.0001):
-    return mid
-  end
-  r = scan_radius * 0.001
-  # 곡률 중심은 **프로브 중심**(툴 플랜지 + EOAT 오프셋 eoat_ofs)에서 R 이다.
-  # 플랜지에서 잡으면 오프셋 z 만큼 중심이 어긋나, 벽 위로 훑는 호가 L*(R-z)/R 로
-  # 짧아지고 양 끝이 벽을 파고든다. 플랜지 pose 를 이 중심으로 돌리면 프로브
-  # 중심도 같이 돌아 벽(반지름 R) 위에 그대로 남는다.
-  tip = pose_trans(mid, eoat_ofs)
-  o_t = [tip[0] + dx / n * r, tip[1] + dy / n * r, 0, 0, 0, 0]
-  return pose_trans(o_t, pose_trans([0, 0, 0, 0, 0, th],
-                   pose_trans(pose_inv(o_t), mid)))
+  o_t = pose_trans(pose_trans(mid, eoat_ofs), [o_x, 0, o_z, 0, 0, 0])
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, th, 0], pose_trans(pose_inv(o_t), mid)))
 end
 
 
@@ -112,22 +99,22 @@ end
 
 
 def mk_face(pose):
-  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 수직축으로 돌려 툴 정면(툴 +Z 의 수평 성분)이 곡률 중심
-  # (arc_ox, arc_oy)을 보게 한다(2026-12-16). 탐촉자 중심 위치는 그대로, 기울기만 바뀐다. 어긋남이 0.2 rad
-  # (약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면(arc_ok 거짓) 그대로.
+  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 **툴 Y**(원통 축)로 돌려 툴 정면(툴 +Z)이 곡률 중심
+  # (arc_ox, arc_oy — p_c_pose 의 툴 좌표계)을 보게 한다(2026-12-16, 툴 기준 12-22). 탐촉자 중심 위치는 그대로,
+  # 방향만 바뀐다. 어긋남이 0.2 rad(약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면 그대로.
   if (arc_ok == False):
     return pose
   end
-  fc_tip = pose_trans(pose, eoat_ofs)
-  fc_f = pose_trans(pose, [0, 0, 1.0, 0, 0, 0])
-  fc_dx = fc_f[0] - pose[0]
-  fc_dy = fc_f[1] - pose[1]
-  fc_ox = arc_ox - fc_tip[0]
-  fc_oy = arc_oy - fc_tip[1]
-  if (fc_dx * fc_dx + fc_dy * fc_dy < 0.00000001 or fc_ox * fc_ox + fc_oy * fc_oy < 0.00000001):
+  fc_o = pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0])
+  fc_p = pose_trans(pose_inv(fc_o), pose)
+  fc_tip = pose_trans(fc_p, eoat_ofs)
+  fc_f = pose_trans(fc_p, [0, 0, 1.0, 0, 0, 0])
+  fc_dx = fc_f[0] - fc_p[0]
+  fc_dz = fc_f[2] - fc_p[2]
+  if (fc_dx * fc_dx + fc_dz * fc_dz < 0.00000001 or fc_tip[0] * fc_tip[0] + fc_tip[2] * fc_tip[2] < 0.00000001):
     return pose
   end
-  fc_a = atan2(fc_oy, fc_ox) - atan2(fc_dy, fc_dx)
+  fc_a = atan2(-fc_tip[0], -fc_tip[2]) - atan2(fc_dx, fc_dz)
   if (fc_a > 3.14159265):
     fc_a = fc_a - 6.28318531
   end
@@ -137,10 +124,10 @@ def mk_face(pose):
   if (fc_a > 0.2 or fc_a < -0.2):
     return pose
   end
-  fc_t = [fc_tip[0], fc_tip[1], 0, 0, 0, 0]
-  return pose_trans(fc_t, pose_trans([0, 0, 0, 0, 0, fc_a], pose_trans(pose_inv(fc_t), pose)))
+  fc_t = [fc_tip[0], 0, fc_tip[2], 0, 0, 0]
+  fc_p = pose_trans(fc_t, pose_trans([0, 0, 0, 0, fc_a, 0], pose_trans(pose_inv(fc_t), fc_p)))
+  return pose_trans(fc_o, fc_p)
 end
-
 
 def mk_tip_movel(target, blend):
   # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
@@ -164,18 +151,21 @@ def mk_retreat(limit):
   #   - 지금 자리도 플랜지로 본다. EOAT 끝점 TCP(eoat_ofs)가 남아 있으면 끝점이
   #     245 mm 앞이라 남은 거리가 그만큼 크게 잡혔다. 그래서 먼저 TCP 를 플랜지로.
   #   - 방향은 툴 -Z(벽 법선 반대)다. 호 끝처럼 툴이 돌아가 있어도 벽에서 곧게 뗀다.
-  #   - 거리는 limit [m] 과 「대기 위치 X 까지 남은 거리」 중 작은 쪽. 툴 -Z 로 d 만큼
-  #     가면 베이스 X 는 d * cz 만큼 는다(cz = 툴 Z 의 베이스 -X 성분, v6 — 벽이 -X 쪽). 이미 대기
+  #   - 깊이는 **티칭한 그리퍼 부착 자세(gripper_target_pose)의 툴 Z**(벽 쪽)로 잰다(2026-12-22 —
+  #     예전에는 베이스 X). 거리는 limit [m] 과 「대기 위치 깊이까지 남은 거리」 중 작은 쪽이다. 툴 -Z 로
+  #     d 만큼 가면 깊이는 d * cz 만큼 준다(cz = 지금 툴 Z 와 부착 자세 툴 Z 의 코사인). 이미 대기
   #     위치보다 뒤면 물러나지 않는다.
-  #   - 툴이 벽(-X) 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
+  #   - 툴이 벽 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
   #     붙은 자세가 아니다 — 엉뚱한 쪽으로 가지 않게 물러나지 않는다.
   set_tcp([0, 0, 0, 0, 0, 0])
-  mh_ref = get_forward_kin(Standby_joint)
+  mh_w = pose_inv(gripper_target_pose)
+  mh_ref = pose_trans(mh_w, get_forward_kin(Standby_joint))
   mh_cur = get_actual_tool_flange_pose()
-  mh_cz = mh_cur[0] - pose_trans(mh_cur, [0, 0, 1, 0, 0, 0])[0]
+  mh_at = pose_trans(mh_w, mh_cur)
+  mh_cz = pose_trans(mh_at, [0, 0, 1, 0, 0, 0])[2] - mh_at[2]
   mh_back = 0
   if (mh_cz > 0.2):
-    mh_back = (mh_ref[0] - mh_cur[0]) / mh_cz
+    mh_back = (mh_at[2] - mh_ref[2]) / mh_cz
     if (mh_back > limit):
       mh_back = limit
     end
@@ -191,8 +181,7 @@ write_port_register(290, 10)
 mk_u = read_port_register(268, True)
 mk_v = read_port_register(269, True)
 
-# 원점(zero_pose)이 호의 어느 끝인지 부호로 가린다. probe_l 은 베이스 Y 로
-# 끝을 골랐으므로(반시계), 여기서는 두 끝 중 zero_pose 에 가까운 쪽을 본다.
+# 원점(zero_pose)이 호의 어느 끝인지 부호로 가린다 — 두 끝 중 zero_pose 에 가까운 쪽을 본다.
 mk_a = mk_arc(p_c_pose, arc_half)
 mk_b = mk_arc(p_c_pose, -arc_half)
 mk_s = 1

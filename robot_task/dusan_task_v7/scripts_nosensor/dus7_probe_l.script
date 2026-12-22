@@ -44,21 +44,18 @@ zero_ok = True
 # 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
 #   s = R * |현재각 - 원점각|
 # 으로 호 위 실제 거리를 계산할 수 있다.
+# arc_ox · arc_oy 는 **툴 좌표계**의 곡률 중심이다(2026-12-22): 가운데 접점의 프로브 중심(p_c_pose + eoat_ofs)에서
+# 툴 X(좌우)로 arc_ox, 툴 Z(벽 쪽)로 arc_oy [m]. 툴 Y 가 원통 축이다. 예전에는 베이스 X · Y 였다 — 베이스가
+# 모재에 대해 기울면 세 점이 한 수평면에 있지 않아 중심 · 반지름 · 줄 방향이 어긋났다.
 if (scan_radius > 0):
-  fwd0 = pose_trans(p_c_pose, [0, 0, 1.0, 0, 0, 0])
-  d0x = fwd0[0] - p_c_pose[0]
-  d0y = fwd0[1] - p_c_pose[1]
-  n0 = sqrt(d0x * d0x + d0y * d0y)
-  if (n0 > 0.0001):
-    # 곡률 중심·원점 방위각도 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
-    # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
-    c_tip = pose_trans(p_c_pose, eoat_ofs)
-    z_tip = pose_trans(zero_pose, eoat_ofs)
-    arc_ox = c_tip[0] + d0x / n0 * scan_radius * 0.001
-    arc_oy = c_tip[1] + d0y / n0 * scan_radius * 0.001
-    arc_phi0 = atan2(z_tip[1] - arc_oy, z_tip[0] - arc_ox)
-    arc_ok = True
-  end
+  # 곡률 중심·원점 방위각은 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
+  # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
+  w_inv = pose_inv(pose_trans(p_c_pose, eoat_ofs))
+  z_tip = pose_trans(w_inv, pose_trans(zero_pose, eoat_ofs))
+  arc_ox = 0
+  arc_oy = scan_radius * 0.001
+  arc_phi0 = atan2(z_tip[0] - arc_ox, z_tip[2] - arc_oy)
+  arc_ok = True
 end
 
 # 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러
