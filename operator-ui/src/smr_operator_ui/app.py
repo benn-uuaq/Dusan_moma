@@ -6509,11 +6509,20 @@ class OperatorWindow(QMainWindow):
             return
         pressed = int(bits) & ~int(before)
         if pressed >> self.PHYSICAL_STOP_BIT & 1:
-            self.main_screen.show_activity("물리 버튼 「정지」가 눌렸습니다(로봇 DI14).")
-            self.main_screen.stop_requested.emit()
+            self._press_physical_button("물리 버튼 「정지」가 눌렸습니다(로봇 DI14).", self.main_screen.stop_requested)
         if pressed >> self.PHYSICAL_RESET_BIT & 1:
-            self.main_screen.show_activity("물리 버튼 「알람 리셋」이 눌렸습니다(로봇 DI15).")
-            self.main_screen.alarm_reset_requested.emit()
+            self._press_physical_button(
+                "물리 버튼 「알람 리셋」이 눌렸습니다(로봇 DI15).", self.main_screen.alarm_reset_requested)
+
+    def _press_physical_button(self, notice: str, action) -> None:
+        """화면 버튼과 같은 일을 하고, 눌린 것이 알림에 남게 한다 — 정지 · 리셋이 알림을 새로 쓰거나 비워
+        눌렀는지 알 수 없었다(2026-12-22)."""
+        screen = self.main_screen
+        screen.show_activity(notice)
+        action.emit()
+        after = screen.activity_label.text()
+        if after != notice:
+            screen.show_activity(notice if after == screen.IDLE_NOTICE else f"{notice} {after}")
 
     def _safety_stopped_now(self) -> bool:
         """로봇이 세이프가드로 서 있는가 — 로봇 상태(safety_mode)가 기준이다. 상태를 아직 못 받았으면 입력으로 본다.

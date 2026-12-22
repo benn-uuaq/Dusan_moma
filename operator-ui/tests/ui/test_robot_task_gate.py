@@ -228,6 +228,35 @@ def test_physical_buttons_on_di14_and_di15_press_stop_and_alarm_reset(window) ->
     assert window.screens["io"].value_items["DI15"].text() == "ON"
 
 
+def test_the_first_physical_press_after_a_reconnect_counts(window) -> None:
+    """로봇이 끊겼다 붙은 뒤 첫 누름도 듣는다. 눌린 채 다시 붙은 버튼은 누름이 아니다(2026-12-22)."""
+    from types import SimpleNamespace as Msg
+    stops = []
+    window.main_screen.stop_requested.connect(lambda: stops.append(1))
+    link, bits = window.ros_status._on_connected, window.ros_status._on_digital_in
+    link(Msg(data=True))
+    bits(Msg(data=0))
+    link(Msg(data=False))
+    link(Msg(data=True))
+    bits(Msg(data=0))                    # 끊기기 전과 같은 값
+    bits(Msg(data=1 << 14))
+    assert stops == [1]
+    link(Msg(data=False))
+    link(Msg(data=True))
+    bits(Msg(data=1 << 14))              # 누르고 있는 채 다시 붙었다
+    assert stops == [1]
+
+
+def test_a_physical_press_stays_in_the_notice(window) -> None:
+    """정지 · 알람 리셋이 알림을 새로 써도 물리 버튼이 눌렸다는 말은 남는다(2026-12-22)."""
+    notice = window.main_screen.activity_label
+    window.ros_status.digital_in_changed.emit(0)
+    window.ros_status.digital_in_changed.emit(1 << 15)
+    assert "알람 리셋" in notice.text() and "DI15" in notice.text()
+    window.ros_status.digital_in_changed.emit(1 << 14)
+    assert "정지" in notice.text() and "DI14" in notice.text()
+
+
 def test_errors_that_only_reset_clears_are_sent_as_reset_required(window) -> None:
     """if-0.20 Q-88 — [장애 해제]로만 풀리는 번호는 recovery reset_required(2026-12-21). E9204 만 스스로 풀려 manual."""
     values = [0] * (window._PROBE_ERROR_INDEX + 1)

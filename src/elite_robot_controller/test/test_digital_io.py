@@ -190,3 +190,19 @@ def test_an_output_that_does_not_read_back_is_not_announced():
     assert node.set_digital_out(4, True)[0]
     assert node.robot_modbus.writes == [(2, 1 << 4)]
     assert node.pub_digital_out.messages == []
+
+
+def test_buttons_are_sampled_inside_a_slow_cycle(monkeypatch):
+    """로봇 응답이 느리면 한 주기 안에서도 버튼 입력을 다시 읽는다 — 짧게 누른 버튼을 놓치지 않게(2026-12-22)."""
+    from elite_robot_controller.robot import robot_control_node as module
+    node = _node()
+    node.pub_digital_in = FakePublisher()
+    now = [100.0]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: now[0])
+    node._sample_buttons(force=True)
+    now[0] += node.BUTTON_SAMPLE_S / 2
+    node._sample_buttons()
+    assert len(node.pub_digital_in.messages) == 1, "응답이 빠르면 더 읽지 않는다"
+    now[0] += node.BUTTON_SAMPLE_S
+    node._sample_buttons()
+    assert len(node.pub_digital_in.messages) == 2

@@ -739,7 +739,17 @@ class RosStatusClient(QObject):
         if connected == self._connected_last:
             return
         self._connected_last = connected
+        if not connected:
+            self._forget_digital_in()
         self.connected_changed.emit(connected)
+
+    def _forget_digital_in(self) -> None:
+        """끊기면 직전 디지털 입력을 잊는다 — 다시 붙은 뒤 첫 값은 전과 같아도 내보낸다(2026-12-22).
+
+        안 그러면 화면은 끊길 때 값을 잊었는데 0 이 그대로라 다시 안 와서, 그 뒤 첫 물리 버튼 누름을
+        「처음 받은 값」으로 보고 버렸다.
+        """
+        self._digital_in_last = None
 
     #: 이 시간 동안 연결 상태 토픽이 안 오면 끊긴 것으로 본다 [s].
     #: 노드는 연결 직후 저장값(기준 위치·작업 영역·속도)을 레지스터에 쓰느라
@@ -752,6 +762,7 @@ class RosStatusClient(QObject):
             return
         if time.monotonic() - self._connected_seen > self.CONNECTED_STALE_S:
             self._connected_last = False
+            self._forget_digital_in()
             self.connected_changed.emit(False)
 
     def _on_alarm(self, msg) -> None:

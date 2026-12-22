@@ -449,22 +449,29 @@ class RobotControlNode(Node):
         self._link_fails = 0
         self.publish_code('control_method', self.pub_control_method)
         self.publish_code('operation_mode', self.pub_op_mode)
+        self._sample_buttons()
         self.publish_pose('tcp_absolute', self.pub_tcp_pose)
         self.publish_pose('tcp_zero_relative', self.pub_tcp_pose_zero)
+        self._sample_buttons()
         self.publish_pose('joint_position', self.pub_joint_position)
         self.publish_raw('scan_state', self.pub_scan_state)
+        self._sample_buttons()
         self.publish_raw('scan_arc', self.pub_scan_arc)
         self.publish_raw('scan_segment', self.pub_scan_segment)
+        self._sample_buttons()
         self.publish_code('task_state', self.pub_task_state)
         self._check_unconfirmed()
+        self._sample_buttons()
         self.publish_code('arm_park', self.pub_arm_park)
         self._watch_home()
         self._settle_arm_rest()
+        self._sample_buttons()
         self.publish_code('home_flag', self.pub_home_flag)
         self.publish_code('speed_scale', self.pub_speed_scale)
-        self.publish_code('digital_in', self.pub_digital_in)
+        self._sample_buttons(force=True)
         self.publish_code('config_digital_in', self.pub_config_digital_in)
         self.publish_code('digital_out', self.pub_digital_out)
+        self._sample_buttons()
         self.publish_raw('probe_result', self.pub_probe_result)
         self.publish_raw('probe_poses', self.pub_probe_poses)
 
@@ -588,6 +595,21 @@ class RobotControlNode(Node):
             return True
         self._channel_lost("primary", self.robot_primary.last_error or reason)
         return False
+
+    #: 물리 버튼(DI14 정지 · DI15 알람 리셋)을 이 간격보다 뜸하게 읽지 않는다 [s].
+    BUTTON_SAMPLE_S = 0.05
+
+    def _sample_buttons(self, force=False):
+        """디지털 입력을 읽어 발행한다 — 한 주기 안에서도 BUTTON_SAMPLE_S 가 지났으면 다시 읽는다(2026-12-22).
+
+        한 주기에 레지스터를 스무 번쯤 읽어, 로봇 응답이 느리면 주기가 0.3초를 넘고 짧게 누른 버튼을 놓쳤다.
+        응답이 빠르면 주기에 한 번(force)만 읽는다.
+        """
+        now = time.monotonic()
+        if not force and now - getattr(self, '_buttons_read', 0.0) < self.BUTTON_SAMPLE_S:
+            return
+        self._buttons_read = now
+        self.publish_code('digital_in', self.pub_digital_in)
 
     def publish_code(self, name, publisher):
         """레지스터 한 개를 읽어 그대로 발행한다. 읽었으면 True."""
