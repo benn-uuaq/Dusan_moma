@@ -274,43 +274,64 @@ class RobotBootAssist(QObject):
 
 # ---------------------------------------------------------------- PLC 안전정지 넘겨주기 (2026-12-22)
 class SafeguardHandover(QObject):
-    """로봇이 RUNNING 이 되면 DO4 를 켜 PLC 가 안전정지를 걸게 하고, 걸리면 DO4 를 끈다(2026-12-22 사용자).
+    """PLC 와 DO4 로 주고받는다(2026-12-22 사용자). DO4 는 PLC 의 답을 기다리는 동안만 켠다 — 그 밖에는 늘 끈다.
 
-    전원을 켜면 아웃트리거가 올라가 있어 PLC 가 안전정지를 걸었고, 로봇이 IDLE 에서 브레이크를 못 풀었다. 이제 PLC 는
-    켜진 뒤 처음에는 안전정지를 걸지 않고 로봇 DO4 를 기다린다:
+    1. 넘겨주기(RCS 를 켠 뒤 한 번) — PLC 는 켜진 뒤 처음에는 안전정지를 걸지 않고 DO4 를 기다린다(먼저 걸면 로봇이
+       IDLE 에서 브레이크를 못 푼다):
+         로봇 RUNNING · 정상 + 아웃트리거 해제(handover_ready) → DO4 켬 → 세이프가드 정지(5 · 12) → DO4 끔
+       안 걸려도 HOLD_S 뒤에는 끈다 — 걸릴 때까지 켜 두지 않는다(2026-12-22 사용자). 켜 둔 채면 PLC 가 다음
+       정지를 곧바로 재설정할 수 있다. 그때는 알리고, 아웃트리거가 다음에 풀릴 때 다시 한다.
+    2. 재설정 요청(자동 · 코봇 모드에서 아웃트리거가 고정될 때마다) — PLC 는 안전을 위해 세이프가드 정지를 건 채
+       두고, DO4 가 켜진 것을 읽어야 재설정을 준다:
+         세이프가드 정지(5 · 12) + 아웃트리거 고정(reset_ready) → DO4 켬 → 로봇 정상(1 · 2) → DO4 끔
 
-      RUNNING(SETTLE_S 이어짐) → DO4 켬 → 로봇이 세이프가드 정지(안전 모드 5 · 12) → DO4 끔 → 끝
-
-      * RCS 를 켠 뒤 한 번만 한다. 부팅 보조가 멈춰 작업자가 손으로 브레이크를 풀었어도 RUNNING 이면 한다.
-      * RUNNING 인데 이미 세이프가드 정지면(RCS 만 다시 켬) PLC 가 걸고 있는 것이다 — 켜지 않는다. 켜진 채 남은
-        DO4 가 있으면 끈다.
-      * 안전정지가 안 걸리면 DO4 를 **켠 채** 기다린다 — 끄면 PLC 가 신호를 놓쳐 인터락 없이 남는다. WARN_S 뒤 알린다.
-      * 비상정지 · 보호정지는 PLC 의 답이 아니다 — 그것만으로 끄지 않는다.
+      * 아웃트리거가 이미 고정돼 있고 로봇이 정상이면 기다릴 답이 없다 — 켜지 않는다. 넘겨주기는 다음에 아웃트리거가
+        풀릴 때 한다(예전에는 걸릴 때까지 켜 둬서, 내려간 채 켜면 DO4 가 계속 켜져 있었다).
+      * 기다리던 조건이 사라지면(고정 ↔ 해제 · 비상정지 · 주행 수동 · 차량 상태 모름) 답이 오기 전이라도 끈다.
+      * 재설정은 정상이 될 때까지 켜 둔다 — 안 되면 앱이 E9204 로 알린다.
+      * 다시 켜기 전에 반드시 꺼진 것을 확인한다 — PLC 가 새 요청으로 알아보게.
+      * RUNNING 인데 이미 세이프가드 정지면(RCS 만 다시 켬) PLC 가 걸고 있는 것이다 — 넘겨주기는 끝난 것으로 본다.
+      * 비상정지 · 보호정지는 PLC 의 답이 아니다.
       * 출력 값(레지스터 2)을 다시 읽어 확인하고, 안 바뀌었으면 RETRY_S 마다 다시 보낸다.
     """
 
     DO_INDEX = 4
     SETTLE_S = 1.0
     RETRY_S = 3.0
-    WARN_S = 10.0
+    #: 넘겨주기에서 DO4 를 켜 두는 한도 [s] — 켜진 것이 읽힌 때부터. 켜진 것조차 안 읽히면 LIMIT_S 에 그만둔다.
+    HOLD_S = 3.0
+    LIMIT_S = 10.0
+    #: 끄라고 보낸 뒤 이만큼 꺼진 채로 읽히면 꺼진 것으로 본다 [s] — 노드는 0.1 초마다 읽는다.
+    OFF_CONFIRM_S = 1.0
 
     activity = pyqtSignal(str)
-    #: DO4 를 켰는데 WARN_S 안에 안전정지가 안 걸렸다 — 한 번.
+    #: DO4 를 켰는데 안전정지가 안 걸려 껐다 — 아웃트리거가 풀릴 때마다 많아야 한 번.
     not_engaged = pyqtSignal()
 
-    def __init__(self, send: Callable[[int, bool], object], parent: QObject | None = None) -> None:
+    def __init__(self, send: Callable[[int, bool], object], parent: QObject | None = None,
+                 reset_ready: Callable[[], bool] = lambda: False,
+                 handover_ready: Callable[[], bool] = lambda: True) -> None:
         super().__init__(parent)
         self._send = send
-        self.state = "wait_running"        # → "wait_stop"(DO4 켬) → "turn_off" → "done"
+        self._reset_ready = reset_ready          # 지금 세이프가드를 풀어도 되는가(아웃트리거 고정 등 — 앱이 가린다)
+        self._handover_ready = handover_ready    # 지금 DO4 를 켜면 PLC 가 안전정지를 걸 때인가(아웃트리거 해제)
+        # "wait_running"(넘겨주기 전) · "done"(넘겨줌) 은 쉬는 상태 — DO4 꺼짐
+        # "wait_stop"(안전정지를 기다림) · "reset"(재설정을 기다림) 은 DO4 켜짐 → "turn_off" → 쉬는 상태
+        self.state = "wait_running"
+        self._after_off = "wait_running"
+        self._lit = False                        # 켜라고 보냈고 꺼진 것을 아직 확인하지 못했다
+        self._off_sent = False
+        self._off_seen = False
         self._connected = False
         self._mode: int | None = None
         self._primary: int | None = None
         self._safety: int | None = None
         self._output: bool | None = None
-        self._running_since: float | None = None
+        self._ready_since: float | None = None
         self._sent_at = -1e9
         self._on_at = 0.0
-        self._warned = False
+        self._lit_at: float | None = None        # 켜진 것이 처음 읽힌 때
+        self._tried = False                      # 이번에 풀린 동안 이미 해 봤다
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._step)
@@ -335,6 +356,11 @@ class SafeguardHandover(QObject):
 
     def on_digital_out(self, bits: int) -> None:
         self._output = bool(int(bits) >> self.DO_INDEX & 1)
+        self._off_seen = self._off_sent and not self._output
+        self._step()
+
+    def check(self, *_args) -> None:
+        """차량 상태가 바뀌었다 — 바로 다시 본다."""
         self._step()
 
     def _write(self, on: bool) -> None:
@@ -342,45 +368,86 @@ class SafeguardHandover(QObject):
         if self._output is on or now - self._sent_at < self.RETRY_S:
             return
         self._sent_at = now
+        self._lit = self._lit or on
         self._send(self.DO_INDEX, on)
 
-    def _enter(self, state: str) -> None:
+    def _turn_on(self, state: str) -> None:
         self.state = state
         self._sent_at = -1e9               # 새 값은 기다리지 않고 바로 보낸다
+        self._lit = True
+
+    def _turn_off(self, then: str) -> None:
+        self.state, self._after_off = "turn_off", then
+        self._sent_at = -1e9
+        self._off_sent = self._off_seen = False
 
     def _step(self) -> None:
-        if self.state == "done" or not self._connected:
-            self._running_since = None
+        if not self._connected:
+            self._ready_since = None
             return
         now = time.monotonic()
         running = arm_mode(self._mode, self._primary) == MODE_RUNNING
-        if not running:
-            self._running_since = None
-        elif self._running_since is None:
-            self._running_since = now
-        settled = self._running_since is not None and now - self._running_since >= self.SETTLE_S
         engaged = self._safety in SAFETY_INPUT_STOP_MODES
-        if self.state == "wait_running" and settled:
-            if engaged:
-                self._enter("turn_off")
-            elif self._safety is None or self._safety in SAFETY_NORMAL_MODES:
-                self._enter("wait_stop")
-                self._on_at = now
+        normal = self._safety is None or self._safety in SAFETY_NORMAL_MODES
+        to_reset = engaged and self._reset_ready()
+        handover_ready = self._handover_ready()
+        if not handover_ready:
+            self._tried = False
+        to_hand_over = running and handover_ready and not self._tried
+        if not (to_hand_over or (running and engaged)):
+            self._ready_since = None
+        elif self._ready_since is None:
+            self._ready_since = now
+        settled = self._ready_since is not None and now - self._ready_since >= self.SETTLE_S
+
+        if self.state in ("wait_running", "done"):
+            if to_reset:
+                # 넘겨주기 전이라도 이미 걸려 있으면 PLC 가 인터락을 쥔 것이다 — 넘겨주기는 필요 없다.
+                self._turn_on("reset")
+                self.activity.emit("아웃트리거가 고정돼 있습니다 — PLC 에 로봇 세이프가드 재설정을 요청합니다(DO4 켬).")
+            elif self.state == "wait_running" and settled and engaged:
+                self._turn_off("done")
+            elif self.state == "wait_running" and settled and normal:
+                self._turn_on("wait_stop")
+                self._on_at, self._lit_at = now, None
                 self.activity.emit("로봇이 켜졌습니다(RUNNING) — PLC 에 알립니다(DO4 켬). 안전정지가 걸리기를 기다립니다.")
-        elif self.state == "wait_stop" and engaged:
-            self._enter("turn_off")
-            self.activity.emit("PLC 가 안전정지를 걸었습니다 — DO4 를 끕니다. 아웃트리거를 고정하면 풀립니다.")
-        if self.state == "wait_stop":
-            if running:
-                self._write(True)
-            if not self._warned and now - self._on_at >= self.WARN_S:
-                self._warned = True
-                self.not_engaged.emit()
+            elif self._output:
+                self._turn_off(self.state)            # 기다릴 답이 없는데 켜져 있다(예전 RCS 가 남긴 것 등)
+        elif self.state == "wait_stop":
+            if engaged:
+                self._turn_off("done")
+                self.activity.emit("PLC 가 안전정지를 걸었습니다 — DO4 를 끕니다. 아웃트리거를 고정하면 풉니다.")
+            elif not handover_ready:
+                self._turn_off("wait_running")
+                self.activity.emit("아웃트리거가 고정됐거나 차량 상태를 알 수 없어 DO4 를 끕니다 — "
+                                   "아웃트리거가 풀리면 PLC 에 다시 알립니다.")
+            else:
+                if self._output and self._lit_at is None:
+                    self._lit_at = now
+                if (self._lit_at is not None and now - self._lit_at >= self.HOLD_S
+                        or now - self._on_at >= self.LIMIT_S):
+                    self._tried = True
+                    self._turn_off("wait_running")
+                    self.not_engaged.emit()
+        elif self.state == "reset" and not to_reset:
+            self._turn_off("done")
+
+        if self.state in ("wait_stop", "reset"):
+            self._write(True)
         elif self.state == "turn_off":
+            self._finish_off(now)
+
+    def _finish_off(self, now: float) -> None:
+        if self._lit and not self._off_sent:
+            # 켜진 것을 읽기 전에 답이 왔을 수 있다 — 꺼져 보여도 한 번은 꼭 끈다.
+            self._off_sent, self._sent_at = True, now
+            self._send(self.DO_INDEX, False)
+        else:
             self._write(False)
-            if self._output is False:
-                self.state = "done"
-                self._timer.stop()
+        if self._output is False and (not self._lit or self._off_seen
+                                      or now - self._sent_at >= self.OFF_CONFIRM_S):
+            self._lit = False
+            self.state = self._after_off
 
 
 # ---------------------------------------------------------------- 알람 복구 (2026-12-01)

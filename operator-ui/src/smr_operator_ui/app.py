@@ -4722,12 +4722,16 @@ class OperatorWindow(QMainWindow):
         boot.start()
 
     def _start_safeguard_handover(self) -> None:
-        """로봇이 RUNNING 이 되면 DO4 로 PLC 에 알려 안전정지를 걸게 한다 — 걸리면 끈다(2026-12-22)."""
+        """로봇이 RUNNING 이 되면 DO4 로 PLC 에 알려 안전정지를 걸게 하고, 그 뒤 세이프가드를 풀 때마다 DO4 로
+        재설정을 요청한다 — 정상이 되면 끈다(2026-12-22)."""
         from smr_operator_ui.robot_boot import SafeguardHandover
 
         status = self.ros_status
         handover = self.safeguard_handover = SafeguardHandover(
-            lambda index, on: self.ros_status.send_digital_out(index, on), parent=self)
+            lambda index, on: self.ros_status.send_digital_out(index, on), parent=self,
+            reset_ready=self._safeguard_reset_ready, handover_ready=self._safeguard_handover_ready)
+        self.vehicle.status_changed.connect(handover.check)
+        self.vehicle.plc_mode_changed.connect(handover.check)
         handover.activity.connect(self.main_screen.show_activity)
         handover.not_engaged.connect(self._on_safeguard_not_engaged)
         status.connected_changed.connect(handover.on_connected)
@@ -4736,15 +4740,23 @@ class OperatorWindow(QMainWindow):
         status.safety_mode_changed.connect(handover.on_safety_mode)
         status.digital_out_changed.connect(handover.on_digital_out)
 
+    def _safeguard_reset_ready(self) -> bool:
+        """PLC 에 세이프가드 재설정(DO4)을 요청해도 되는가 — 실제 차량 · 자동(2)이나 코봇(0) 모드에서 아웃트리거가
+        고정돼 있고, 차량이 움직이지 않고, 비상정지가 아닐 때만. 하나라도 모르면 요청하지 않는다."""
+        return (self.amr.active == "vehicle" and self.vehicle.plc_mode in (0, 2)
+                and self._safeguard_cause() == "unexplained")
+
+    def _safeguard_handover_ready(self) -> bool:
+        """DO4 를 켜면 PLC 가 안전정지를 걸 때인가 — 실제 차량 · 자동(2)이나 코봇(0) 모드에서 아웃트리거가 풀려 있을
+        때만. 고정돼 있으면 PLC 가 걸 까닭이 없어 DO4 가 켜진 채 남는다(2026-12-22 현장)."""
+        return (self.amr.active == "vehicle" and self.vehicle.online and self.vehicle.plc_mode in (0, 2)
+                and (self.vehicle.last_status or {}).get("hold") not in (None, "", "SET"))
+
     def _on_safeguard_not_engaged(self) -> None:
-        """DO4 를 켰는데 안전정지가 안 걸린다. 아웃트리거가 고정돼 있으면 로봇이 움직여도 되는 때라 그럴 수 있다."""
-        if self.amr.active == "vehicle" and (self.vehicle.last_status or {}).get("hold") == "SET":
-            self.main_screen.show_activity(
-                "아웃트리거가 고정돼 있어 안전정지가 아직 걸리지 않았습니다 — DO4 는 걸릴 때까지 켜 둡니다.")
-            return
+        """아웃트리거가 풀려 있어 DO4 를 켰는데 안전정지가 안 걸려 껐다."""
         self.main_screen.show_activity(
             "주의 — 로봇이 켜졌는데 PLC 안전정지가 걸리지 않습니다. 아웃트리거가 올라간 채 로봇이 움직일 수 있으니 "
-            "로봇 가까이 가지 말고 담당자에게 알리세요(DO4 는 걸릴 때까지 켜 둡니다).")
+            "로봇 가까이 가지 말고 담당자에게 알리세요(DO4 는 껐습니다 — 다음에 아웃트리거가 풀릴 때 다시 알립니다).")
 
     def _disconnect_robot(self) -> None:
         """연결한 경로를 같이 끊는다."""
@@ -6399,8 +6411,8 @@ class OperatorWindow(QMainWindow):
     #: 안전정지가 풀린 뒤에도 이만큼은 로봇 알람을 ERUT 로 보내지 않는다 [s] — 상태 · 알람 도착 순서 차이.
     SAFETY_STOP_GRACE_S = 3.0
     #: 원인을 모르는 세이프가드 정지(아웃트리거 고정 · 비상정지 아님)를 E9204 로 알리기 전 기다리는 시간 [ms] —
-    #: 아웃트리거가 막 고정되면 PLC 가 신호를 켠 뒤 재설정(CI4 · CI5)을 넣기까지 잠깐 걸린다.
-    SAFEGUARD_UNEXPLAINED_MS = 5_000
+    #: 아웃트리거가 고정되면 RCS 가 DO4 로 요청하고 PLC 가 재설정(CI4 · CI5)을 넣기까지 걸린다(12-22 에 5 → 10 초).
+    SAFEGUARD_UNEXPLAINED_MS = 10_000
     #: Config 입력 비트 — CI0 · CI1 자동 모드 세이프가드 정지(B접점: 켜짐 = 정상 · 꺼짐 = 정지), CI4 · CI5 재설정.
     SAFEGUARD_STOP_BITS = 0b000011
     SAFEGUARD_RESET_BITS = 0b110000
@@ -6506,15 +6518,18 @@ class OperatorWindow(QMainWindow):
                     "(ERUT 에는 E1002 비상정지로 알립니다)")
         if cause == "vehicle":
             return ("차량 이동 인터락입니다 — 아웃트리거가 해제된 동안(차량 이동) PLC 가 로봇을 세웁니다. "
-                    "아웃트리거를 고정하면 PLC 가 재설정합니다")
+                    "아웃트리거를 고정하면 RCS 가 PLC 에 재설정을 요청합니다(DO4)")
         if cause == "unknown":
             return "차량 상태가 들어오지 않아 원인(비상정지 · 차량 이동)을 가릴 수 없습니다"
         if getattr(self, "_ci_stop_now", None) is False and not getattr(self, "_safety_from_io", False):
             # PLC 신호는 정상이고 재설정을 기다리는 것도 아니다 — 세이프가드가 아니라 보호정지(충돌 등)다.
             return ("PLC 세이프가드 신호(CI0 · CI1)는 정상인데 로봇이 정지 상태입니다(보호정지 등) — "
                     "펜던트 알림을 확인하세요")
-        return ("아웃트리거가 고정돼 있고 비상정지도 아닌데 걸려 있습니다 — PLC 의 세이프가드 신호(CI0 · CI1)와 "
-                "재설정(CI4 · CI5)을 확인하세요")
+        if self.amr.active == "vehicle" and self.vehicle.plc_mode not in (0, 2):
+            return ("아웃트리거는 고정돼 있지만 차량이 자동 · 코봇 모드가 아니라 재설정을 요청하지 않습니다 — "
+                    "차량 조작반에서 모드를 바꾸세요")
+        return ("아웃트리거가 고정돼 있어 PLC 에 재설정을 요청합니다(DO4). 계속 안 풀리면 PLC 의 세이프가드 신호"
+                "(CI0 · CI1)와 재설정(CI4 · CI5) · 로봇 출력 DO4 를 확인하세요")
 
     def _recheck_safeguard(self) -> None:
         """차량 상태 · 비상정지가 바뀌었다 — 세이프가드 정지 중이면 원인을 다시 가린다."""

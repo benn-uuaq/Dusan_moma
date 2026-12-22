@@ -997,7 +997,9 @@ class RobotControlNode(Node):
         value = mask - 0x10000 if mask > 0x7FFF else mask
         ok, message = self.write_register('digital_out', value)
         if ok:
-            self.pub_digital_out.publish(Int32(data=value))
+            # 되읽어 확인된 값만 바로 알린다 — RCS 는 이것으로 DO4 가 정말 켜졌는지 · 꺼졌는지 본다.
+            if getattr(self.robot_modbus, 'confirmed', True):
+                self.pub_digital_out.publish(Int32(data=value))
             message = f"[digital_out] DO{int(index)} <- {'ON' if on else 'OFF'}"
         return ok, message
 

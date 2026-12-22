@@ -62,7 +62,7 @@ def test_estop_safeguard_reports_only_the_estop(window, qtbot) -> None:
 def test_unexplained_safeguard_goes_to_erut_and_clears(window, qtbot) -> None:
     _status(window, state="HOLD", hold="SET")
     window.ros_status.safety_stop_changed.emit(True)
-    assert any("아웃트리거가 고정돼 있고 비상정지도 아닌데" in text for text in window.said), window.said
+    assert any("PLC 에 재설정을 요청합니다(DO4)" in text for text in window.said), window.said
     qtbot.waitUntil(lambda: any(f["code"] == "E9204" for f in window.raised), timeout=3000)
     error = next(f for f in window.raised if f["code"] == "E9204")
     assert error["level"] == "stop" and "CI4 · CI5" in error["detail"]

@@ -181,3 +181,12 @@ def test_estop_comes_from_the_primary_state():
     data.is_emergency_stopped = 0
     node._publish_estop(data)
     assert node.pub_estop.messages == [0, 1, 0]
+
+
+def test_an_output_that_does_not_read_back_is_not_announced():
+    """RCS 는 이 값으로 DO4 가 정말 바뀌었는지 본다 — 확인 안 된 값을 알리면 다시 보내지 않는다."""
+    node = _node(0)
+    node.robot_modbus.confirmed = False
+    assert node.set_digital_out(4, True)[0]
+    assert node.robot_modbus.writes == [(2, 1 << 4)]
+    assert node.pub_digital_out.messages == []
