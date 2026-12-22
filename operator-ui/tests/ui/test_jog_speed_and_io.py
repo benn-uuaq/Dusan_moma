@@ -32,7 +32,8 @@ def test_io_screen_is_monitoring_only(qtbot) -> None:
     table = screen.findChild(QTableWidget)
 
     assert table.columnCount() == 5
-    assert all(s["direction"] == "IN" for s in screen.signals)
+    # DO4(로봇 켜짐 알림)는 RCS 가 스스로 켜고 끈다 — 화면에는 값만 보인다(2026-12-22).
+    assert [s["address"] for s in screen.signals if s["direction"] != "IN"] == ["DO4"]
     buttons = [b.text() for b in screen.findChildren(QPushButton)]
     assert "ON" not in buttons and "OFF" not in buttons
     assert not hasattr(screen, "output_requested")
@@ -44,7 +45,7 @@ def test_io_list_keeps_only_holder_sensors_and_vehicle_state(qtbot) -> None:
     qtbot.addWidget(window)
     screen = window.screens["io"]
     addresses = [s["address"] for s in screen.signals]
-    assert addresses == ["DI14", "DI15", "TDI0", "TDI1", "TDI2", "CI0", "CI1", "CI4", "CI5", "SAFETY",
+    assert addresses == ["DI14", "DI15", "DO4", "TDI0", "TDI1", "TDI2", "CI0", "CI1", "CI4", "CI5", "SAFETY",
                          "R_ESTOP", "ESTOP", "SCAN", "HOLD", "LIFT", "LEVEL", "BATT", "STANDOFF", "STATE"]
     window.close()
 

@@ -272,6 +272,117 @@ class RobotBootAssist(QObject):
         self.finished.emit(True)
 
 
+# ---------------------------------------------------------------- PLC 안전정지 넘겨주기 (2026-12-22)
+class SafeguardHandover(QObject):
+    """로봇이 RUNNING 이 되면 DO4 를 켜 PLC 가 안전정지를 걸게 하고, 걸리면 DO4 를 끈다(2026-12-22 사용자).
+
+    전원을 켜면 아웃트리거가 올라가 있어 PLC 가 안전정지를 걸었고, 로봇이 IDLE 에서 브레이크를 못 풀었다. 이제 PLC 는
+    켜진 뒤 처음에는 안전정지를 걸지 않고 로봇 DO4 를 기다린다:
+
+      RUNNING(SETTLE_S 이어짐) → DO4 켬 → 로봇이 세이프가드 정지(안전 모드 5 · 12) → DO4 끔 → 끝
+
+      * RCS 를 켠 뒤 한 번만 한다. 부팅 보조가 멈춰 작업자가 손으로 브레이크를 풀었어도 RUNNING 이면 한다.
+      * RUNNING 인데 이미 세이프가드 정지면(RCS 만 다시 켬) PLC 가 걸고 있는 것이다 — 켜지 않는다. 켜진 채 남은
+        DO4 가 있으면 끈다.
+      * 안전정지가 안 걸리면 DO4 를 **켠 채** 기다린다 — 끄면 PLC 가 신호를 놓쳐 인터락 없이 남는다. WARN_S 뒤 알린다.
+      * 비상정지 · 보호정지는 PLC 의 답이 아니다 — 그것만으로 끄지 않는다.
+      * 출력 값(레지스터 2)을 다시 읽어 확인하고, 안 바뀌었으면 RETRY_S 마다 다시 보낸다.
+    """
+
+    DO_INDEX = 4
+    SETTLE_S = 1.0
+    RETRY_S = 3.0
+    WARN_S = 10.0
+
+    activity = pyqtSignal(str)
+    #: DO4 를 켰는데 WARN_S 안에 안전정지가 안 걸렸다 — 한 번.
+    not_engaged = pyqtSignal()
+
+    def __init__(self, send: Callable[[int, bool], object], parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._send = send
+        self.state = "wait_running"        # → "wait_stop"(DO4 켬) → "turn_off" → "done"
+        self._connected = False
+        self._mode: int | None = None
+        self._primary: int | None = None
+        self._safety: int | None = None
+        self._output: bool | None = None
+        self._running_since: float | None = None
+        self._sent_at = -1e9
+        self._on_at = 0.0
+        self._warned = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._step)
+        self._timer.start()
+
+    def on_connected(self, connected: bool) -> None:
+        # 마지막 값은 지우지 않는다 — RosStatusClient 는 바뀔 때만 알려, 지우면 다시 붙은 뒤 같은 값을 못 받는다.
+        self._connected = bool(connected)
+        self._step()
+
+    def on_mode(self, code: int, _name: str = "") -> None:
+        self._mode = None if int(code) < 0 else int(code)
+        self._step()
+
+    def on_primary_mode(self, code: int) -> None:
+        self._primary = None if int(code) < 0 else int(code)
+        self._step()
+
+    def on_safety_mode(self, code: int) -> None:
+        self._safety = None if int(code) < 0 else int(code)
+        self._step()
+
+    def on_digital_out(self, bits: int) -> None:
+        self._output = bool(int(bits) >> self.DO_INDEX & 1)
+        self._step()
+
+    def _write(self, on: bool) -> None:
+        now = time.monotonic()
+        if self._output is on or now - self._sent_at < self.RETRY_S:
+            return
+        self._sent_at = now
+        self._send(self.DO_INDEX, on)
+
+    def _enter(self, state: str) -> None:
+        self.state = state
+        self._sent_at = -1e9               # 새 값은 기다리지 않고 바로 보낸다
+
+    def _step(self) -> None:
+        if self.state == "done" or not self._connected:
+            self._running_since = None
+            return
+        now = time.monotonic()
+        running = arm_mode(self._mode, self._primary) == MODE_RUNNING
+        if not running:
+            self._running_since = None
+        elif self._running_since is None:
+            self._running_since = now
+        settled = self._running_since is not None and now - self._running_since >= self.SETTLE_S
+        engaged = self._safety in SAFETY_INPUT_STOP_MODES
+        if self.state == "wait_running" and settled:
+            if engaged:
+                self._enter("turn_off")
+            elif self._safety is None or self._safety in SAFETY_NORMAL_MODES:
+                self._enter("wait_stop")
+                self._on_at = now
+                self.activity.emit("로봇이 켜졌습니다(RUNNING) — PLC 에 알립니다(DO4 켬). 안전정지가 걸리기를 기다립니다.")
+        elif self.state == "wait_stop" and engaged:
+            self._enter("turn_off")
+            self.activity.emit("PLC 가 안전정지를 걸었습니다 — DO4 를 끕니다. 아웃트리거를 고정하면 풀립니다.")
+        if self.state == "wait_stop":
+            if running:
+                self._write(True)
+            if not self._warned and now - self._on_at >= self.WARN_S:
+                self._warned = True
+                self.not_engaged.emit()
+        elif self.state == "turn_off":
+            self._write(False)
+            if self._output is False:
+                self.state = "done"
+                self._timer.stop()
+
+
 # ---------------------------------------------------------------- 알람 복구 (2026-12-01)
 #: 30001 safety_mode — 1 정상 · 2 감소 · 3 보호정지 · 4 복구(관절 한계 밖) · 5 안전보호정지 · 6 · 7 비상정지 ·
 #: 8 위반 · 9 고장 · 12 자동 모드 안전보호정지 · 13 3위치 스위치 정지.

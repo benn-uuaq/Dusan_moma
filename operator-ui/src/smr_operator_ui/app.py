@@ -871,6 +871,8 @@ class OperatorWindow(QMainWindow):
         self.ros_status.digital_in_changed.connect(self._on_robot_digital_inputs)
         self.ros_status.connected_changed.connect(
             lambda up: None if up else setattr(self, "_robot_di_last", None))
+        self.ros_status.digital_out_changed.connect(
+            lambda bits: self.screens["io"].set_bits("robot_do", "OUT", bits))
         # robot_control_node가 이미 로봇에 Modbus로 붙어 있는데 TPAC 화면에서
         # 또 수동으로 연결을 누르게 하는 건 불합리하다 — 그 노드의 연결
         # 여부를 그대로 따라가게 한다. "외부에 제공" 서버는 로봇 읽기가
@@ -947,6 +949,7 @@ class OperatorWindow(QMainWindow):
             # 설비 전원을 켜면 로봇 컨트롤러 부팅이 가장 늦다 — 「로봇 부팅 중」 창을 띄우고 붙으면 전원 ON ·
             # 브레이크 해제까지 한다(2026-11-27, robot_boot.py).
             self._start_robot_boot_assist()
+            self._start_safeguard_handover()
 
         # RCS 리셋(ERUT reset · 알람 리셋) 때 로봇 알람도 푼다(2026-12-01, robot_boot.RobotRecovery).
         self._setup_robot_recovery()
@@ -4458,6 +4461,31 @@ class OperatorWindow(QMainWindow):
         self.ros_status.estop_changed.connect(boot.on_fault)
         self.ros_status.safety_stop_changed.connect(boot.on_fault)
         boot.start()
+
+    def _start_safeguard_handover(self) -> None:
+        """로봇이 RUNNING 이 되면 DO4 로 PLC 에 알려 안전정지를 걸게 한다 — 걸리면 끈다(2026-12-22)."""
+        from smr_operator_ui.robot_boot import SafeguardHandover
+
+        status = self.ros_status
+        handover = self.safeguard_handover = SafeguardHandover(
+            lambda index, on: self.ros_status.send_digital_out(index, on), parent=self)
+        handover.activity.connect(self.main_screen.show_activity)
+        handover.not_engaged.connect(self._on_safeguard_not_engaged)
+        status.connected_changed.connect(handover.on_connected)
+        status.robot_mode_changed.connect(handover.on_mode)
+        status.primary_robot_mode_changed.connect(handover.on_primary_mode)
+        status.safety_mode_changed.connect(handover.on_safety_mode)
+        status.digital_out_changed.connect(handover.on_digital_out)
+
+    def _on_safeguard_not_engaged(self) -> None:
+        """DO4 를 켰는데 안전정지가 안 걸린다. 아웃트리거가 고정돼 있으면 로봇이 움직여도 되는 때라 그럴 수 있다."""
+        if self.amr.active == "vehicle" and (self.vehicle.last_status or {}).get("hold") == "SET":
+            self.main_screen.show_activity(
+                "아웃트리거가 고정돼 있어 안전정지가 아직 걸리지 않았습니다 — DO4 는 걸릴 때까지 켜 둡니다.")
+            return
+        self.main_screen.show_activity(
+            "주의 — 로봇이 켜졌는데 PLC 안전정지가 걸리지 않습니다. 아웃트리거가 올라간 채 로봇이 움직일 수 있으니 "
+            "로봇 가까이 가지 말고 담당자에게 알리세요(DO4 는 걸릴 때까지 켜 둡니다).")
 
     def _disconnect_robot(self) -> None:
         """연결한 경로를 같이 끊는다."""

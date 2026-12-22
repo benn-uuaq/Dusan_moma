@@ -5,8 +5,9 @@
     "  robot_config = 협동로봇 레지스터 1 (xxxxTTTTCCCCCCCC) — 비트 0~7 Config 입력(CI0 · CI1 자동 모드 세이프가드 정지 — B접점: ON 정상 · OFF 정지, CI4 · CI5 세이프가드 재설정, 2채널 · 2026-12-14), 비트 8~11 툴 입력(T0 5축 홀더 밀착 · T1 8축 홀더 밀착 · T2 밀착 리미트). 늘 갱신된다.",
     "  vehicle    = 차량 제어 노드의 상태(RobotStatus). field = 그 칸 이름. PLC 는 차량 노드가 맡고 RCS 는 관여하지 않는다 —",
     "               PLC 신호는 차량 노드가 RobotStatus 로 가공해 준다(RCS_AGV_인터페이스). 차량이 아직 못 채운 값은",
-    "  robot_di   = 협동로봇 레지스터 0 표준 디지털 입력 — DI14 정지 · DI15 알람 리셋 물리 버튼(PLC 가 넣는다, 2026-12-21). 누르는 순간 RCS 「정지」 · 「알람 리셋」과 같이 한다.",
     "               「모름」으로 보인다(battery_pct 255 · level_state -1 · standoff_meas < 0).",
+    "  robot_di   = 협동로봇 레지스터 0 표준 디지털 입력 — DI14 정지 · DI15 알람 리셋 물리 버튼(PLC 가 넣는다, 2026-12-21). 누르는 순간 RCS 「정지」 · 「알람 리셋」과 같이 한다.",
+    "  robot_do   = 협동로봇 레지스터 2 표준 디지털 출력 — DO4 는 로봇이 RUNNING 이 되면 RCS 가 켜고, PLC 가 안전정지를 걸면 끈다(2026-12-22).",
     "물 분사 · 마킹기는 ERUT 장비라 여기 없다. TPAC 스캔 동기 신호는 TPAC 설정 화면에서 본다."
   ],
   "signals": [
@@ -27,6 +28,15 @@
       "status": "-",
       "bus": "robot_di",
       "bit": 15
+    },
+    {
+      "address": "DO4",
+      "name": "표준 출력 4 · 로봇 켜짐 알림 (PLC 안전정지 요청)",
+      "direction": "OUT",
+      "value": "-",
+      "status": "-",
+      "bus": "robot_do",
+      "bit": 4
     },
     {
       "address": "TDI0",
