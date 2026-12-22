@@ -1,5 +1,7 @@
 """ERUT · RCS · 차량 · 로봇이 이어지는 사이의 구멍 — 재현해 찾은 것들이 다시 생기지 않는지 본다(2026-12-22)."""
 
+import time
+
 import pytest
 
 from smr_operator_ui.app import OperatorWindow
@@ -318,3 +320,60 @@ def test_the_red_line_goes_away_once_the_area_is_sent(w) -> None:
 def test_a_real_write_failure_is_still_red(w) -> None:
     w.ros_status.write_fault.emit("[work_area] 레지스터 256 쓰기 실패")
     assert "E9210" in w.main_screen.notice_error_codes()
+
+
+# ---- 작업 중 배터리가 떨어지면 하던 구역까지 하고 ERUT 에 알린다(2026-12-22 사용자) -------------------------
+def _battery(w, percent: int, charging: bool = False) -> None:
+    w.screens["vehicle"].field("배터리 최소").setValue(15)
+    w.vehicle._online = True
+    w.vehicle._last_time = time.monotonic() + 60        # 시험 동안 끊기지 않게
+    w.vehicle._last = {"state": "HOLD", "hold": "SET", "battery_pct": percent, "charging": charging}
+    w.vehicle.status_changed.emit(dict(w.vehicle._last))
+
+
+def _start(w, req: str) -> dict:
+    sent = []
+    w.erut_session.client.publish_res = lambda r, action, status, error=None, **k: sent.append(
+        (action, status, (error or {}).get("code"), k)) or True
+    w.erut_session.handle_request("start", {
+        "req_id": req, "job_id": "jb9",
+        "surface": "outer", "geometry": {"shape": "cylinder", "diameter": 1690, "height": 6000},
+        "area": {"start": {"x": 0, "y": 600}, "end": {"x": 400, "y": 1200}},
+        "scan": {"pitch_left": 200, "pitch_right": 200, "speed_mm_s": 100, "speed_pct": 100, "overlap": 20}})
+    return sent[-1]
+
+
+def test_a_low_battery_finishes_the_zone_and_tells_erut(w, qtbot) -> None:
+    _job(w)
+    _battery(w, 15)
+    assert w.errors == [], "기준과 같으면 아직 아니다"
+    _battery(w, 14)
+    _battery(w, 13)
+    assert w.errors == [("E5001", False)], "한 번만 알린다"
+    assert w.erut_session._errors["E5001"]["level"] == "warning"
+    assert w.sequencer.state is SequencerState.SCANNING and "stop" not in w.cmds and _completes(w) == []
+    assert w.erut_session.activity_state() == "running"
+    w.sequencer._state = SequencerState.DONE
+    w._on_robot_task_state(3)
+    w._on_zone_complete()
+    qtbot.waitUntil(lambda: bool(_completes(w)), timeout=2000)
+    done = _completes(w)[-1]
+    assert (done[1], done[2], done[4]["battery"]) == ("s1", 200, 13)
+    assert "13%라 여기서 멈춥니다" in w.main_screen.activity_label.text()
+    assert w.erut_session.activity_state() == "idle"
+    action, status, code, fields = _start(w, "s2")
+    assert (action, status, code, fields["battery"], fields["required"]) == ("start", 409, "E5001", 13, 15)
+
+
+def test_the_battery_warning_clears_after_charging(w) -> None:
+    _job(w)
+    _battery(w, 14)
+    _battery(w, 15)
+    assert w.errors == [("E5001", False)], "기준 근처에서 오르내리는 동안은 그대로 둔다"
+    _battery(w, 17)
+    assert w.errors == [("E5001", False), ("E5001", True)]
+
+
+def test_a_low_battery_without_work_is_not_an_alarm(w) -> None:
+    _battery(w, 5)
+    assert w.errors == []

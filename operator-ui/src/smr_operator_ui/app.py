@@ -76,7 +76,7 @@ from smr_operator_ui.services.vehicle_parms import describe as describe_parms
 from smr_operator_ui.services.job_sequencer import (
     PROBE_COVERAGE_MM, SCAN_ROW_LIMIT, CellStatus, scan_row_heights,
 )
-from smr_operator_ui.services.erut_errors import operator_text
+from smr_operator_ui.services.erut_errors import LOW_BATTERY as E_LOW_BATTERY, operator_text
 from smr_operator_ui.services.erut_session import (
     SHAPE_CYLINDER,
     SHAPE_PLATE,
@@ -1408,6 +1408,7 @@ class OperatorWindow(QMainWindow):
             if self._zone_finish is token and session._start_req_id:
                 self._zone_finish = None
                 session.on_job_complete()
+                self._note_battery_after_zone()
 
         def after_home() -> None:
             if self._zone_finish is not token or not session._start_req_id:
@@ -4402,6 +4403,8 @@ class OperatorWindow(QMainWindow):
             self._show_erut_layout()
         self.simulator.stop_cycle()
         self.main_screen.show_activity("전체 격자 스캔을 완료했습니다.")
+        if not self.erut_session.has_work():
+            self._note_battery_after_zone()        # RCS 「검사 시작」 — ERUT 구역은 완료를 낸 뒤 알린다
 
     def _apply_stored_settings(self, scope: str, values: dict) -> None:
         """DB 조회 결과를 해당 설정 범위의 소유 화면으로 전달한다."""
@@ -6126,6 +6129,36 @@ class OperatorWindow(QMainWindow):
         if known != getattr(self, "_battery_known", False):
             self._battery_known = known
             self.erut_session.refresh_info()        # 기능 목록에 battery · charging 을 넣고 뺀다
+        self._watch_battery()
+
+    #: 배터리 경고(E5001)를 푸는 여유 [%] — 기준 근처에서 1 % 씩 오르내릴 때 경고가 났다 풀렸다 하지 않게.
+    BATTERY_CLEAR_MARGIN = 2
+
+    def _watch_battery(self) -> None:
+        """작업 중 배터리가 「배터리 최소」 아래로 떨어지면 ERUT 에 E5001 경고(warning)로 알린다(2026-12-22 사용자).
+
+        warning 이라 하던 구역은 끝까지 한다 — stop 이면 ERUT 가 물을 끄고 구역을 접는다. 다음 구역은 시작하지
+        않는다: 구역 완료에 배터리를 실으면 ERUT 가 멈추고, 그래도 온 start 는 RCS 가 409 E5001 로 거절한다. 완료
+        뒤에는 멈춰 둔 작업이 없어 규격상 idle 이다(paused 로 내면 ERUT 가 start 대신 resume 을 보낸다).
+        충전돼 기준을 넘으면 푼다.
+        """
+        session = self.erut_session
+        low, told = session.low_battery(), E_LOW_BATTERY in session.error_codes()
+        if low is None:
+            fields, need = self._battery_fields(), self.screens["vehicle"].battery_min_pct()
+            if told and fields and (fields["charging"] or need <= 0
+                                    or fields["battery"] >= need + self.BATTERY_CLEAR_MARGIN):
+                session.clear_error(E_LOW_BATTERY)
+        elif not told and (self._job_running() or session.has_work()):
+            session.raise_error({
+                "code": E_LOW_BATTERY, "level": "warning", "recovery": "manual",
+                "detail": f"배터리 {low[0]}% - {low[1]}% 이상 필요. 하던 작업까지 마치고 멈춥니다. 충전한 뒤 이어 가세요"})
+
+    def _note_battery_after_zone(self) -> None:
+        low = self.erut_session.low_battery()
+        if low is not None:
+            self.main_screen.show_activity(
+                f"배터리가 {low[0]}%라 여기서 멈춥니다 — {low[1]}% 이상으로 충전한 뒤 다음 구역을 시작하세요.")
 
     def _battery_fields(self) -> dict:
         """ERUT 에 싣는 배터리 칸 — 차량이 알려 줄 때만(모르면 빈 사전: 규격은 칸을 빼라고 한다)."""
