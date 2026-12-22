@@ -7,6 +7,7 @@
 
 ```
 <USB>/
+  두산 설치.desktop                새 PC 설치 시작 — 바탕화면에 복사 → 「실행 허용」 → 두 번 터치   ← 이 폴더가 원본
   dusan_ws_update/                 코드 업데이트 · 현장 값 백업 폴더(노트북에서 만들어 USB 로 옮긴다)
     dusan_ws.bundle                dusan_ws 코드(git bundle)               ← 노트북에서 매번 새로 만든다
     update_dusan_ws.sh             번들로 dusan_ws 를 맞추고 현장 값을 백업          ← 이 폴더가 원본
@@ -25,6 +26,7 @@
 | 파일 | 역할 |
 |---|---|
 | `install_dusan_ws.sh` | 새 PC 설치: apt(USB 로컬 저장소) → 장치 권한 · authbind 502 · mosquitto → 번들로 dusan_ws → 현장 값 되살리기(백업이 여러 개면 고른다. `DUSAN_BACKUP=<폴더 이름>` 로 지정도 가능) → `.venv` → colcon 빌드 → 아이콘 → 확인. 다시 돌려도 된다. 기록 `~/dusan_install_<시각>.log` |
+| `두산 설치.desktop` | 터미널 없이 설치를 시작하는 파일. 꽂힌 USB 에서 `dusan_ws_update/install_dusan_ws.sh` 를 찾아 터미널 창에서 돌린다. 명령 부분만 가짜 USB 폴더로 시험했다 — 실제 바탕화면의 「실행 허용」 · 두 번 터치는 현장 PC(Ubuntu 22.04)에서 확인해야 한다. |
 | `update_dusan_ws.sh` | 번들로 dusan_ws 를 최신으로 맞춘다. 이 PC 에서 고친 파일은 `~/dusan_ws_update_backup/<시각>/`, 이 PC 에만 있는 커밋은 `backup/local-<시각>` 브랜치로 남기고, 맞춘 뒤 현장 값을 USB 에 백업하고(`site_values.sh` 의 `sv_backup`), 빌드 · 아이콘 설치까지 한다. |
 | `site_values.sh` | 백업 · 되살리기 함수(`sv_backup` `sv_pick_backup` `sv_restore_settings` `sv_restore_files` `sv_restore_network` `sv_choose_usb`). 코드가 한 곳이라 USB 판과 저장소 판이 갈리지 않는다. |
 | `restore_site_values.sh` | **USB 복구** — 지금 판에서 사라진 것만 되살린다(있는 것은 덮어쓰지 않음): ① 지워진 코드 파일(git 판 그대로, 이 PC 에서 고친 파일은 그대로) ② 설정 · 로봇 위치(없거나 깨졌을 때) ③ 운영 기록(없는 파일만) ④ 랜 IP 확인 ⑤ ROS 빌드 · `.venv`(설치 USB 의 휠로) · 아이콘. 옵션: `--list` `--backup <이름>` `--settings` `--poses` `--network` `--no-build` `--usb` `--ws` `--yes`. 되돌리는 파일은 `.bak-<시각>` 으로 남긴다. 한 단계가 실패해도 끝까지 하고 「되살린 것 · 확인할 것」을 모아 보인다. |

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=두산 설치
+Comment=꽂힌 USB 의 dusan_ws_update/install_dusan_ws.sh 를 찾아 설치한다(바탕화면에 복사 → 실행 허용 → 두 번 터치)
+Exec=bash -c 'found=""; for f in /media/"$USER"/*/dusan_ws_update/install_dusan_ws.sh /run/media/"$USER"/*/dusan_ws_update/install_dusan_ws.sh /media/*/dusan_ws_update/install_dusan_ws.sh; do [ -f "$f" ] && { found="$f"; break; }; done; if [ -n "$found" ]; then echo "설치 파일: $found"; bash "$found"; rc=$?; else echo "[중단] 꽂힌 USB 에서 dusan_ws_update/install_dusan_ws.sh 를 찾지 못했습니다. USB 를 꽂고(파일 앱에 보이는지 확인) 다시 누르세요."; rc=1; fi; echo; echo "창을 닫으세요(오른쪽 위 X)."; read -r _; exit $rc'
+Icon=system-software-install
+Terminal=true
+Categories=Utility;
