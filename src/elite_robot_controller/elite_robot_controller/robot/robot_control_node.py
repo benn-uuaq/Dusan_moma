@@ -1051,6 +1051,18 @@ class RobotControlNode(Node):
     #: 받침대 길의 세 자세(펜던트 전역 변수, 관절 rad) — ① 뻗기 ② 들기(받침대 쪽으로 돌며) ③ 받침대 위.
     #: 회전 자세 Park_turn_joint 는 펜던트에 남아 있어도 쓰지 않는다(2026-12-01 — 홈과 같은 값이다).
     PARK_VARIABLES = ("Park_reach_joint", "Park_lift_joint", "Park_rest_joint")
+    #: 받침대 길(홈 · 뻗기 · 들기 · 받침대를 잇는 관절 직선)로 보는 오차 [도] — dus7_park / unpark 의
+    #: pk_path_tol · uk_path_tol 과 같다. 정지로 자세 사이에 멈춘 팔은 이 길 위에 있다(2026-12-22).
+    PARK_PATH_TOL_DEG = 2.0
+    PARK_PATH_NAMES = ("홈", "뻗기", "들기", "받침대")
+    #: 받침대 위(360 = 2) 판정은 홈 근처 오차(home_near_tol_deg, 3 도)다. 2 로 본 뒤에는 이만큼 더 벗어나야 떠난
+    #: 것으로 본다 [도] — 경계에서 오락가락하지 않게.
+    REST_LEAVE_MARGIN_DEG = 0.5
+    #: 다 내려놓은 것으로 보는 오차 [도] — 받침대 위 판정(3 도) 안이라도 이보다 떠 있으면 파킹 명령을 받아 마저
+    #: 내린다(들기 → 받침대가 8 도쯤이라, 내려놓다 멈춘 팔이 「이미 받침대 위」로 거절되지 않게, 2026-12-22).
+    REST_DOWN_DEG = 0.3
+    #: 길에서 벗어나 거절했다는 표시 — RCS 가 응답에서 이 말을 찾아 팝업으로 안내한다.
+    OFF_PATH_MARK = "파킹 경로에서 벗어나"
 
     def _settle_arm_park(self):
         """홈에 있으면(태스크가 안 돌 때) 받침대 상태를 4(ready)로 맞춘다.
@@ -1072,13 +1084,13 @@ class RobotControlNode(Node):
         「받침대로 오가는 중」으로 보고, 차량을 움직이기 전에 받침대에서 홈으로 되돌리려다(차량 고정을
         기다리는 되돌리기) 멈췄다. 홈에서 4 로 맞추는 _settle_arm_park 와 짝이다. 태스크가 돌 때는 두지
         않는다(받침대 태스크가 직접 쓴다).
+
+        받침대를 떠난 팔(조그 등)이 2 로 남아 있거나, 자세 사이에서 멈춘 채 360 이 지워졌으면(0) 3 으로 맞춘다
+        (2026-12-22) — RCS 가 받침대 길에 있는 줄 알고 차량 · 리프트를 막고, 홈 · 파킹을 이어 보낸다.
         """
         if getattr(self, '_last_codes', {}).get('task_state') in (1, 2):
             return
         if not self.registers.write_entry('arm_park').available:
-            return
-        state = getattr(self, '_last_codes', {}).get('arm_park')
-        if state == self.ARM_PARKED:
             return
         joints = getattr(self, '_last_joint_mrad', None)
         if not joints or len(joints) != 6:
@@ -1086,10 +1098,68 @@ class RobotControlNode(Node):
         target = self._robot_joint_variable('Park_rest_joint')
         if not target or not any(target):
             return
-        tol = self._home_near_tol()
-        if all(abs(q / 1000.0 - t) <= tol for q, t in zip(joints, target)):
-            self.write_register('arm_park', self.ARM_PARKED)
-            self._last_codes['arm_park'] = self.ARM_PARKED
+        state = getattr(self, '_last_codes', {}).get('arm_park')
+        off_deg = math.degrees(max(abs(q / 1000.0 - t) for q, t in zip(joints, target)))
+        tol_deg = math.degrees(self._home_near_tol())
+        new = state
+        if off_deg <= tol_deg:
+            new = self.ARM_PARKED
+        elif state == self.ARM_PARKED and off_deg > tol_deg + self.REST_LEAVE_MARGIN_DEG:
+            new = self.ARM_UNPARKING
+        elif state == 0 and not self._at_home_now():
+            place = self._park_path_place()
+            if place is not None and place[0] <= self.PARK_PATH_TOL_DEG:
+                new = self.ARM_UNPARKING
+        if new != state:
+            self.write_register('arm_park', new)
+            self._last_codes['arm_park'] = new
+
+    def _rest_fully_down(self):
+        """받침대에 다 내려놓았는가(REST_DOWN_DEG). 관절값 · 저장 자세를 모르면 그렇다고 본다(움직이지 않는다)."""
+        joints = getattr(self, '_last_joint_mrad', None)
+        target = self._robot_joint_variable('Park_rest_joint')
+        if not joints or len(joints) != 6 or not target or not any(target):
+            return True
+        off = max(abs(q / 1000.0 - t) for q, t in zip(joints, target))
+        return math.degrees(off) <= self.REST_DOWN_DEG
+
+    def _park_path_place(self):
+        """
+        지금 팔이 받침대 길에서 어디쯤인가 — (벗어난 정도 [도], 가장 가까운 자세 이름, 그 자세까지 축별 차이 [도]).
+
+        길은 홈 · 뻗기 · 들기 · 받침대를 차례로 잇는 관절 직선이다. 하나라도 모르면 None.
+        """
+        joints = getattr(self, '_last_joint_mrad', None)
+        if not joints or len(joints) != 6:
+            return None
+        poses = [self._home_joint_target()]
+        poses += [self._robot_joint_variable(name) for name in self.PARK_VARIABLES]
+        if not all(pose and any(pose) for pose in poses):
+            return None
+        q = [value / 1000.0 for value in joints]
+        off = min(self._off_segment(q, a, b) for a, b in zip(poses, poses[1:]))
+        gaps = [[math.degrees(t - v) for v, t in zip(q, pose)] for pose in poses]
+        near = min(range(len(poses)), key=lambda i: max(abs(g) for g in gaps[i]))
+        return math.degrees(off), self.PARK_PATH_NAMES[near], gaps[near]
+
+    @staticmethod
+    def _off_segment(q, a, b):
+        """관절값 q 가 a → b 관절 직선에서 가장 많이 벗어난 축의 값 [rad]."""
+        ab = [y - x for x, y in zip(a, b)]
+        length = sum(d * d for d in ab)
+        t = sum((v - x) * d for v, x, d in zip(q, a, ab)) / length if length > 1e-6 else 0.0
+        t = max(0.0, min(1.0, t))
+        return max(abs(v - x - t * d) for v, x, d in zip(q, a, ab))
+
+    def _off_park_path_reason(self):
+        """팔이 받침대 길에서 벗어났으면 거절 문구, 길 위이거나 모르면 빈 문자열(태스크가 다시 본다)."""
+        place = self._park_path_place()
+        if place is None or place[0] <= self.PARK_PATH_TOL_DEG:
+            return ""
+        _off, name, gap = place
+        moves = " · ".join(f"J{i + 1} {g:+.1f}°" for i, g in enumerate(gap) if abs(g) >= 0.5)
+        return (f"팔이 {self.OFF_PATH_MARK} 있어 움직이지 않습니다. 펜던트 조그로 「{name}」 자세에 옮긴 뒤 "
+                f"다시 누르세요(남은 차이 {moves}).")
 
     def _near_park_pose(self):
         """지금 관절값이 받침대 길의 세 자세 중 하나 안쪽인가(홈 근처 오차). 모르면 False.
@@ -1112,22 +1182,34 @@ class RobotControlNode(Node):
         """팔이 받침대 길(① 뻗기 ~ ③ 받침대 위)에 있는가 — 홈 명령을 되돌리기 태스크로 보낼지.
 
         홈이면 아니다. 360 이 1 · 2 · 3(올리는 중 · 받침대 위 · 되돌리는 중, 멈췄으면 그 사이)이거나
-        관절값이 세 자세 중 하나면 받침대 길이다. 9(위치 미저장)는 팔을 움직이지 않은 것이라 아니다.
+        관절값이 세 자세 중 하나 또는 그 사이(자세를 잇는 길 위)면 받침대 길이다 — 자세 사이에서 멈춘 채
+        전원이 꺼져 360 이 지워져도 스캔 대기 위치 길로 가지 않는다(2026-12-22). 9(위치 미저장)는 팔을
+        움직이지 않은 것이라 아니다.
         """
         if self._at_home_now():
             return False
         state = getattr(self, '_last_codes', {}).get('arm_park')
         if state in (self.ARM_PARKING, self.ARM_PARKED, self.ARM_UNPARKING):
             return True
-        return self._near_park_pose()
+        if self._near_park_pose():
+            return True
+        place = self._park_path_place()
+        return place is not None and place[0] <= self.PARK_PATH_TOL_DEG
 
     def _start_unpark(self, name, res):
         """받침대 → 홈 되돌리기 태스크를 불러와 튼다(29999 stop → task -p → play).
 
         30001 프로그램은 펜던트 변수(Park_*_joint)를 못 보고, 길도 펜던트 스크립트와 하나로 둔다 —
-        dus6_unpark.script 가 자세를 확인하고(자세 사이면 거절) 차량 고정(309)도 기다린다.
+        dus7_unpark.script 가 멈춘 자리에서 이어 가고 차량 고정(309)도 기다린다. 길에서 벗어났으면 틀지 않는다 —
+        태스크가 거절하면 펜던트 알림창에만 까닭이 남고 창을 누를 때까지 태스크가 도는 중으로 보인다.
         끝나면 스캔 태스크가 아니라 이 태스크가 올라가 있다 — 스캔을 틀 때 start_scan_task 가 다시 불러온다.
         """
+        off = self._off_park_path_reason()
+        if off:
+            res.success = False
+            res.message = f"[{name}] {off}"
+            self.get_logger().warn(res.message)
+            return res
         return self._run_park_task(name, 'unpark_task_path', self.UNPARK_MARK,
                                    "팔을 받침대에서 들어 홈으로 되돌립니다", res)
 
@@ -1332,7 +1414,7 @@ class RobotControlNode(Node):
         """홈에서 받침대 위로 팔을 올린다(dusan_v6_park, 2026-11-26).
 
         홈이거나 받침대 길(멈춘 자리에서 이어 간다)에서만 받는다 — 벽 앞에서 곧장 가면 길을 장담할
-        수 없다. 이미 받침대 위면 아무것도 안 한다. 태스크가 도는 중이면 거절한다.
+        수 없다. 이미 다 내려놓았으면 아무것도 안 한다(내려놓다 멈췄으면 마저 내린다). 태스크가 도는 중이면 거절한다.
         """
         if not self.connected:
             res.success = False
@@ -1346,13 +1428,19 @@ class RobotControlNode(Node):
             res.message = "[move_rest] 로봇 태스크가 도는 중이라 받침대로 보내지 않습니다."
             return res
         state = getattr(self, '_last_codes', {}).get('arm_park')
-        if state == self.ARM_PARKED and not self._at_home_now():
+        if state == self.ARM_PARKED and not self._at_home_now() and self._rest_fully_down():
             res.success = True
             res.message = "[move_rest] 팔이 이미 받침대 위에 있습니다."
             return res
         if not self._at_home_now() and not self._on_park_path():
             res.success = False
             res.message = "[move_rest] 홈에서만 받침대로 갈 수 있습니다 — 먼저 「로봇 홈」으로 보내세요."
+            return res
+        off = self._off_park_path_reason()
+        if off:
+            res.success = False
+            res.message = f"[move_rest] {off}"
+            self.get_logger().warn(res.message)
             return res
         return self._run_park_task("move_rest", 'park_task_path', self.PARK_MARK,
                                    "팔을 홈에서 받침대 위로 올립니다(파킹)", res)

@@ -2367,10 +2367,81 @@ class OperatorWindow(QMainWindow):
             return
         if self._robot_task_running() or getattr(self, "_arm_park", 0) == self.ARM_PARKED:
             return
-        self._rest_failed("파킹 동작이 멈췄지만 팔이 받침대 위에 놓이지 않았습니다 — 펜던트 알림창을 확인하세요")
+        self._rest_failed("파킹 동작이 멈췄지만 팔이 받침대 위에 놓이지 않았습니다 — 펜던트 알림창을 확인하세요."
+                          + self._park_resume_hint())
+
+    #: 노드가 팔이 받침대 길에서 벗어나 거절했다는 응답 표시(robot_control_node.OFF_PATH_MARK).
+    OFF_PATH_MARK = "파킹 경로에서 벗어나"
+    #: 일시정지된 받침대 태스크를 정지시키고 멈춘 것을 확인하는 한도 [ms] / 보는 주기.
+    PARK_STOP_WAIT_MS = 5000
+    PARK_STOP_POLL_MS = 200
+
+    def _stop_paused_park_then(self, label: str, retry) -> bool:
+        """파킹 · 되돌리기가 **일시정지**로 서 있으면 정지시킨 뒤 retry() 한다(2026-12-22). 처리했으면 True.
+
+        일시정지한 태스크는 살아 있어 홈 · 파킹이 「동작 중」으로 거절됐다. 정지하면 팔은 받침대 길 위에 서 있고,
+        받침대 태스크가 그 자리에서 이어 간다. RCS · ERUT 작업과 작업 끝 정리의 일시정지는 「재개」로만 잇는다.
+        """
+        if (getattr(self, "_robot_task_state", 0) != self._TASK_STATE_PAUSED or self._job_running()
+                or self._wrapup_active() or self._calibration_in_progress()):
+            return False
+        if not (self._arm_on_park_path() or getattr(self, "_rest_sent", False)
+                or getattr(self, "_unpark_sent", False)):
+            return False
+        self._stop_inspection()
+        self.main_screen.show_activity(f"일시정지된 로봇을 정지하고 {label}을(를) 이어 합니다.")
+        seq = self._park_retry_seq = getattr(self, "_park_retry_seq", 0) + 1
+        deadline = time.monotonic() + self.PARK_STOP_WAIT_MS / 1000.0
+
+        def check() -> None:
+            if seq != getattr(self, "_park_retry_seq", 0):
+                return                                    # 그 사이 정지를 눌렀거나 다시 눌렀다
+            if not self._robot_task_running():
+                retry()
+            elif time.monotonic() >= deadline:
+                self._popup_refusal(f"{label} 거절", "일시정지된 로봇 태스크가 정지되지 않았습니다 — 펜던트에서 "
+                                    "태스크를 정지한 뒤 다시 누르세요")
+            else:
+                _call_later(self, self.PARK_STOP_POLL_MS, check)
+        _call_later(self, self.PARK_STOP_POLL_MS, check)
+        return True
+
+    def _park_resume_hint(self) -> str:
+        """받침대 길에서 멈췄을 때 덧붙이는 안내. 길이 아니면 빈 문자열."""
+        if not self._arm_on_park_path() or getattr(self, "_arm_park", 0) == self.ARM_PARKED:
+            return ""
+        return " 「로봇 홈」이나 「로봇 파킹」을 누르면 멈춘 자리에서 이어 갑니다."
+
+    def _park_after_home(self) -> None:
+        """홈 밖(스캔 자세 등)에서 「로봇 파킹」 — 홈으로 먼저 보내고, 홈에 선 것을 본 뒤 파킹한다(2026-12-22 사용자).
+
+        「로봇 홈」 → 「로봇 파킹」을 차례로 누른 것과 같다. 정지 · 홈 거절 · 홈 실패 · 다른 명령이면 파킹하지 않는다.
+        """
+        self._drop_park_retry()
+        seq = self._park_retry_seq
+        self.main_screen.show_activity("로봇이 홈 밖에 있습니다 — 홈으로 먼저 보낸 뒤 받침대에 올립니다(파킹).")
+
+        def check() -> None:
+            if seq != self._park_retry_seq or self._wrapup_active():
+                return
+            if (getattr(self, "_robot_at_home", False) and not getattr(self, "_home_move_pending", False)
+                    and not self._robot_task_running() and self._robot_still()):
+                self._request_rest()
+            else:
+                _call_later(self, self.PARK_STOP_POLL_MS, check)
+        _call_later(self, self.PARK_STOP_POLL_MS, check)
+        if not getattr(self, "_home_move_pending", False) or self._robot_still():
+            self._send_home()                     # 이미 홈으로 가는 중이면 다시 보내지 않고 기다린다
+
+    def _drop_park_retry(self) -> None:
+        """이어 하려던 홈 · 파킹을 버린다(정지 · 홈 거절 · 홈 실패 · 새 명령)."""
+        self._park_retry_seq = getattr(self, "_park_retry_seq", 0) + 1
 
     def _request_rest(self) -> None:
-        """메인 화면 「로봇 거치」 — 로봇이 쉬고 있을 때만 받침대로 보낸다(홈 · 받침대 길에서)."""
+        """메인 화면 「로봇 거치」 — 로봇이 쉬고 있을 때만 받침대로 보낸다(홈 밖이면 홈부터 간다)."""
+        self._drop_park_retry()                    # 앞서 기다리던 홈 대신 파킹한다
+        if self._stop_paused_park_then("로봇 파킹", self._request_rest):
+            return
         if self._robot_busy():
             self.main_screen.show_activity(f"파킹 거절 — {HOME_BUSY_TEXT}")
             return
@@ -2378,15 +2449,17 @@ class OperatorWindow(QMainWindow):
         if why:
             self._popup_refusal("로봇 거치 거절", why)
             return
-        if self._arm_on_rest():
+        if self._arm_on_rest() and not self._vehicle_secured():
+            # 차량이 고정돼 있으면 노드에 보낸다 — 3 도 안에서 덜 내려놓고 멈춘 팔이면 마저 내리고, 다 내려놓았으면
+            # 노드가 「이미」라고만 답한다(2026-12-22).
             self.main_screen.show_activity("팔이 이미 받침대 위에 있습니다.")
-            return
-        if not getattr(self, "_robot_at_home", False) and not self._arm_on_park_path():
-            self.main_screen.show_activity("파킹은 홈에서만 합니다 — 먼저 「로봇 홈」을 누르세요.")
             return
         if not self._lift_at_zero():
             self.main_screen.show_activity(
                 f"파킹은 리프트 0 mm 에서만 합니다 — 지금 리프트 {self.lift.position:,.0f} mm.")
+            return
+        if not getattr(self, "_robot_at_home", False) and not self._arm_on_park_path():
+            self._park_after_home()
             return
         self._send_rest()
 
@@ -2399,7 +2472,9 @@ class OperatorWindow(QMainWindow):
         if name != "rest":
             return
         if not ok:
-            self._rest_failed(f"받침대 파킹를 못 했습니다 — {message}")
+            if self.OFF_PATH_MARK in str(message):
+                self._popup_refusal("로봇 파킹 거절", str(message))
+            self._rest_failed(f"받침대 파킹을 못 했습니다 — {message}")
             return
         sent_at = getattr(self, "_rest_sent_at", None)
         took = f" (응답 {time.monotonic() - sent_at:.1f} s)" if sent_at is not None else ""
@@ -2695,8 +2770,8 @@ class OperatorWindow(QMainWindow):
         why = self._vehicle_unsecured_reason()
         text = ("받침대 되돌리기 태스크가 홈에 닿기 전에 멈췄습니다 — "
                 + (f"차량 고정 확인(309)이 없었습니다({why})" if why
-                   else "펜던트 알림창(자세 사이 · 위치 미저장)이나 정지를 확인하세요"))
-        self.main_screen.show_activity(text + ".")
+                   else "펜던트 알림창(경로에서 벗어남 · 위치 미저장)이나 정지를 확인하세요"))
+        self.main_screen.show_activity(text + "." + self._park_resume_hint())
         if getattr(self, "_home_move_pending", False):
             # 홈 도착을 기다리던 중이면 지금 끝낸다 — 그대로 두면 한도가 지나 「N초 안에 로봇을 홈으로 거두지
             # 못했습니다」라는 엉뚱한 E2002 가 났다(2026-12-14).
@@ -2759,6 +2834,8 @@ class OperatorWindow(QMainWindow):
         """RCS 가 로봇에 새 동작을 시켰다 — 정지 확인 대기를 푼다(새 일은 다시 세우지 않는다)."""
         if name in self.ROBOT_MOTION_COMMANDS:
             self._robot_stop_wanted = False
+            if name not in ("home", "rest"):
+                self._drop_park_retry()            # 다른 동작을 시켰다 — 홈 뒤에 하려던 파킹은 버린다
 
     def _start_robot_scan(self) -> None:
         """로봇 태스크를 멈췄다가 제로점에서 다시 재생한다.
@@ -3238,6 +3315,7 @@ class OperatorWindow(QMainWindow):
     def _refuse_home(self, why: str) -> None:
         """로봇 홈을 보내지 않는다 — 팝업 · 알림, ERUT 홈 요청이 기다리고 있으면 바로 실패로 끝낸다(2026-12-14 —
         예전에는 HOME_TIMEOUT 120 초를 기다려 까닭 없이 실패를 냈다)."""
+        self._drop_park_retry()
         self._popup_refusal("로봇 홈 거절", why)
         self.cobot_manual_screen.activity_label.setText(why)
         if getattr(self.erut_session, "_home_req_id", ""):
@@ -3375,6 +3453,8 @@ class OperatorWindow(QMainWindow):
         self._home_move_pending = False
         if getattr(self, "_home_watch_timer", None) is not None:
             self._home_watch_timer.stop()
+        if self.OFF_PATH_MARK in str(message):
+            self._popup_refusal("로봇 홈 거절", str(message))
         self._raise_home_failed(f"로봇이 홈 명령을 거절했습니다 — {message}")
         self.erut_session.refresh_status()
 
@@ -3441,7 +3521,7 @@ class OperatorWindow(QMainWindow):
             self._unpark_sent = False
             self._unpark_task_seen = False
             self._cancel_home_wait()
-            self.main_screen.show_activity("정지 — 로봇 태스크를 멈췄습니다.")
+            self.main_screen.show_activity("정지 — 로봇 태스크를 멈췄습니다." + self._park_resume_hint())
 
     def _job_running(self) -> bool:
         """순회나 마킹이 돌고 있는가(일시정지 포함)."""
@@ -3457,6 +3537,7 @@ class OperatorWindow(QMainWindow):
         ERUT 는 오지 않을 complete 를 계속 기다린다(규격 탭2).
         """
         self._cancel_play()
+        self._drop_park_retry()                    # 이어 하려던 홈 · 파킹도 버린다
         self._stop_wrapup(robot=False)         # 작업 끝 정리 — ERUT 에는 아래 interrupt_active_job 이 실패로 알린다
         self._pending_motions.clear()          # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []              # 일시정지로 세워 둔 이동의 목표도 버린다
@@ -3501,6 +3582,9 @@ class OperatorWindow(QMainWindow):
         멈춘 뒤 누른다. ERUT 에서 온 홈 요청은 세션이 같은 문장으로 409
         응답한다(규격 20260914 탭4 E-1).
         """
+        self._drop_park_retry()                    # 앞서 기다리던 파킹 대신 홈으로 간다
+        if self._stop_paused_park_then("로봇 홈", self._request_home):
+            return
         if self._robot_busy():
             text = HOME_BUSY_TEXT
             if getattr(self, "_unpark_sent", False) and not self._vehicle_secured():
@@ -3814,6 +3898,7 @@ class OperatorWindow(QMainWindow):
         「아직 접는 중」 과 「접기가 멈춤」 을 ERUT 가 가릴 수 있게 한다. 초기화(reset)
         하면 다시 거둔다.
         """
+        self._drop_park_retry()                    # 홈에 못 갔다 — 뒤이은 파킹도 하지 않는다
         if "E2002" in self.erut_session.error_codes():
             return
         self.main_screen.show_activity(f"E2002 HOME_FAILED — {detail}")

@@ -205,7 +205,7 @@ class MainScreen(QWidget):
         self.home_button.clicked.connect(self.home_requested)
         self.rest_button = QPushButton("로봇 파킹")
         self.rest_button.setObjectName("HomeButton")
-        self.rest_button.setToolTip("홈에서 팔을 받침대 위(파킹 위치)로 올립니다 — 차량 주행 전 자세.")
+        self.rest_button.setToolTip("팔을 받침대 위(파킹 위치)로 올립니다 — 차량 주행 전 자세. 홈 밖이면 홈으로 먼저 갑니다.")
         self.rest_button.clicked.connect(self.rest_requested)
         bottom.addWidget(self.home_button)
         bottom.addWidget(self.rest_button)

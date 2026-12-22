@@ -115,12 +115,77 @@ def test_power_cycle_lost_register_still_finds_the_rest_by_joints():
     assert res.success and f"task -p {UNPARK}" in node.robot_dash.sent
 
 
-def test_stopped_between_park_poses_still_goes_to_the_unpark_task():
-    """올리다 멈췄다(360 = 1, 자세 사이) — 되돌리기 태스크가 자세를 보고 거절한다. 대기 위치 길로는 안 간다."""
-    between = [-0.7, -1.2, 1.5, -0.3, 1.57, 0.0]
-    node = _node(between, arm_park=1)
-    node.cb_move_home(None, FakeResponse())
-    assert node.robot_primary.scripts == [] and "play" in node.robot_dash.sent
+def _mid(a, b, t=0.5, off=0.0):
+    """두 자세를 잇는 관절 직선 위의 점 — off [rad] 만큼 J2 를 벗어나게 할 수 있다."""
+    q = [x + t * (y - x) for x, y in zip(a, b)]
+    q[1] += off
+    return q
+
+
+def test_stopped_between_park_poses_resumes_with_the_park_tasks():
+    """자세 사이에서 정지했다(2026-12-22) — 길 위면 홈은 되돌리기, 파킹은 파킹 태스크로 이어 간다."""
+    for a, b in ((HOME, REACH), (REACH, LIFT), (LIFT, REST)):
+        for state in (1, 3, 0):
+            node = _node(_mid(a, b), arm_park=state)
+            res = node.cb_move_home(None, FakeResponse())
+            assert res.success and f"task -p {UNPARK}" in node.robot_dash.sent, res.message
+            assert node.robot_primary.scripts == [], "스캔 대기 위치 길로 가지 않는다"
+            node = _rest_node(_mid(a, b), arm_park=state)
+            res = node.cb_move_rest(None, FakeResponse())
+            assert res.success and f"task -p {PARK}" in node.robot_dash.sent, res.message
+
+
+def test_an_arm_jogged_off_the_park_path_is_refused_with_the_nearest_pose():
+    """길에서 벗어났으면 태스크를 틀지 않고 어디로 옮길지 알린다."""
+    joints = _mid(HOME, REACH, 0.9, off=-0.2)
+    for make, call in ((_node, "cb_move_home"), (_rest_node, "cb_move_rest")):
+        node = make(joints, arm_park=1)
+        res = getattr(node, call)(None, FakeResponse())
+        assert not res.success and node.OFF_PATH_MARK in res.message
+        assert "「뻗기」" in res.message and "J2 " in res.message
+        assert node.robot_dash.sent == [] and node.robot_primary.scripts == []
+
+
+#: 실제 저장값처럼 받침대에서 8 도쯤 떨어진 들기 자세 — 받침대 위 판정(3 도)보다 멀다.
+LIFT_8DEG = [q + d for q, d in zip(REST, (-0.13, 0.06, 0.07, -0.136, -0.128, 0.0))]
+
+
+def test_on_the_rest_is_still_judged_within_three_degrees():
+    node = _node(_mid(LIFT_8DEG, REST, 0.7), arm_park=1)            # 2.3 도 떠 있다
+    node._settle_arm_rest()
+    assert node._last_codes['arm_park'] == 2
+    node = _node(_mid(LIFT_8DEG, REST, 0.5), arm_park=1)            # 3.9 도
+    node._settle_arm_rest()
+    assert node._last_codes['arm_park'] == 1
+
+
+def test_park_lowers_an_arm_that_stopped_just_above_the_rest():
+    """3 도 안이라 받침대 위(2)로 보여도, 덜 내려놓았으면 파킹 명령을 받아 마저 내린다. 홈 명령도 된다."""
+    joints = _mid(LIFT_8DEG, REST, 0.7)
+    node = _rest_node(joints, arm_park=2)
+    node.robot_dash.variables["Park_lift_joint"] = LIFT_8DEG
+    res = node.cb_move_rest(None, FakeResponse())
+    assert res.success and "이미" not in res.message, res.message
+    assert f"task -p {PARK}" in node.robot_dash.sent
+    node = _node(joints, arm_park=2)
+    node.robot_dash.variables["Park_lift_joint"] = LIFT_8DEG
+    res = node.cb_move_home(None, FakeResponse())
+    assert res.success and f"task -p {UNPARK}" in node.robot_dash.sent
+
+
+def test_an_arm_that_left_the_rest_is_no_longer_parked():
+    node = _node(LIFT_8DEG, arm_park=2)
+    node._settle_arm_rest()
+    assert node._last_codes['arm_park'] == 3 and (360, 3) in node.robot_modbus.writes
+
+
+def test_power_lost_between_poses_is_marked_as_on_the_park_path():
+    node = _node(_mid(REACH, LIFT), arm_park=0)
+    node._settle_arm_rest()
+    assert node._last_codes['arm_park'] == 3
+    node = _node(WALL, arm_park=0)
+    node._settle_arm_rest()
+    assert node._last_codes['arm_park'] == 0
 
 
 def test_home_from_the_wall_keeps_the_standby_path():
@@ -181,7 +246,7 @@ def test_lost_register_on_the_rest_settles_back_to_parked():
 
 
 def test_settle_to_parked_only_on_the_rest_and_with_the_task_stopped():
-    for joints, state, task in ((REACH, 0, 3), (HOME, 4, 3), (REST, 2, 3), (REST, 0, 1)):
+    for joints, state, task in ((WALL, 0, 3), (HOME, 4, 3), (REST, 2, 3), (REST, 0, 1)):
         node = _node(joints, arm_park=state)
         node._last_codes['task_state'] = task
         node._settle_arm_rest()

@@ -280,9 +280,10 @@ def test_rest_button(window) -> None:
     window.main_screen.rest_button.click()
     assert window.commands == ["rest"]
     window.commands.clear()
-    window._on_robot_at_home(False)                 # 벽 앞 — 홈에서만 거치한다
+    window._on_robot_at_home(False)                 # 벽 앞 — 받침대로 곧장 가지 않고 홈부터 간다
+    window._forget_rest()
     window.main_screen.rest_button.click()
-    assert window.commands == [] and "홈에서만" in window.main_screen.activity_label.text()
+    assert window.commands == ["home"]
 
 
 def test_no_home_command_while_the_rest_task_starts(window) -> None:
