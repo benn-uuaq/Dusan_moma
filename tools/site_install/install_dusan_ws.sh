@@ -12,7 +12,7 @@
 #
 # 하는 일: ① apt 패키지(ROS 2 Humble 등)를 USB 에서 설치 ② dusan_ws 받기(번들) ③ 현장 값 되살리기(로봇 위치 ·
 # RCS 설정 · 유선 랜 IP) ④ 파이썬 환경(.venv) ⑤ ROS 빌드 ⑥ authbind 502 · mosquitto · 장치 권한 ⑦ 바탕화면 아이콘
-# ⑧ 확인. 백업이 여러 개면 번호를 묻는다(Enter = 가장 최근, 또는 DUSAN_BACKUP=<백업 폴더 이름>). 다시 돌려도 된다 — 이미 된 것은 건너뛰고, 있는 dusan_ws · RCS 설정은 덮어쓰지 않는다.
+# ⑧ 확인. 백업이 여러 개면 묻지 않고 가장 최근 것을 쓴다(다른 것은 DUSAN_BACKUP=<백업 폴더 이름>). 다시 돌려도 된다 — 이미 된 것은 건너뛰고, 있는 dusan_ws · RCS 설정은 덮어쓰지 않는다.
 # 기록은 ~/dusan_install_<시각>.log 에 남는다.
 set -euo pipefail
 
@@ -61,7 +61,7 @@ BACKUP=""
 COUNT=0
 [ -d "$HERE/site_backup" ] && COUNT="$(find "$HERE/site_backup" -mindepth 1 -maxdepth 1 -type d -name '20*' | wc -l)"
 if [ "$COUNT" -gt 0 ]; then
-    echo "   현장 값 백업: ${COUNT}개(4단계에서 고릅니다 — 기본은 가장 최근)"
+    echo "   현장 값 백업: ${COUNT}개(4단계에서 가장 최근 것을 씁니다)"
 else
     echo "   현장 값 백업: 없음(로봇 위치 · RCS 설정은 새로 넣어야 합니다)"
 fi
@@ -69,6 +69,12 @@ fi
 echo
 echo "관리자(sudo) 비밀번호를 한 번 묻습니다 — 이 PC 에 로그인할 때 쓰는 비밀번호입니다."
 # 비밀번호 없이 되는 sudo(NOPASSWD)면 묻지 않는다 — sudo -v 는 그때도 비밀번호를 물을 수 있다.
+# USB 에 sudo_password.txt(첫 줄 = 로그인 비밀번호)가 있으면 그것으로 자동 입력한다 — 저장소에는 넣지 않는 파일이다.
+if ! sudo -n true 2>/dev/null && [ -f "$HERE/sudo_password.txt" ]; then
+    head -n 1 "$HERE/sudo_password.txt" | tr -d '\r' | sudo -S -p '' -v 2>/dev/null \
+        && echo "   비밀번호: USB 의 sudo_password.txt 로 자동 입력" \
+        || echo "   USB 의 sudo_password.txt 비밀번호가 맞지 않습니다 — 직접 입력하세요."
+fi
 sudo -n true 2>/dev/null || sudo -v || stop "sudo 권한이 없습니다 — 이 사용자가 관리자여야 합니다."
 ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
 KEEPALIVE=$!
@@ -138,8 +144,14 @@ elif [ ! -d "$HERE/site_backup" ] || [ -z "$(find "$HERE/site_backup" -mindepth 
 else
     # shellcheck disable=SC1090
     . "$LIB"
-    sv_pick_backup "$HERE" "${DUSAN_BACKUP:-}" || stop "고른 백업이 없습니다: ${DUSAN_BACKUP:-}"
-    BACKUP="$SV_PICKED"
+    # 묻지 않는다(터치 전용 PC) — 가장 최근에 만든 백업(폴더 수정 시각). DUSAN_BACKUP=<폴더 이름> 으로만 바꾼다.
+    if [ -n "${DUSAN_BACKUP:-}" ]; then
+        sv_pick_backup "$HERE" "$DUSAN_BACKUP" || stop "고른 백업이 없습니다: $DUSAN_BACKUP"
+        BACKUP="$SV_PICKED"
+    else
+        mapfile -t ALL_BACKUPS < <(sv_list_backups "$HERE")
+        BACKUP="$(ls -1dt -- "${ALL_BACKUPS[@]}" | head -n 1)"
+    fi
     echo "   현장 값 백업: $BACKUP"
     [ -f "$BACKUP/info.txt" ] && sed 's/^/      /' "$BACKUP/info.txt"
     if [ "$FRESH" -eq 1 ]; then
@@ -151,7 +163,7 @@ else
     fi
     sv_restore_settings "$BACKUP" keep
     [ "${SV_PASSWORD_BLANK:-0}" -eq 1 ] && PASSWORD_BLANK=1
-    sv_restore_network "$BACKUP" || warn "유선 랜 IP 를 넣다가 실패했습니다 — 직접 넣으세요."
+    SV_AUTO=1 sv_restore_network "$BACKUP" || warn "유선 랜 IP 를 넣다가 실패했습니다 — 직접 넣으세요."
 fi
 
 # ---- 5. 파이썬 환경 ---------------------------------------------------------------------------------

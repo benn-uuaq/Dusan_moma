@@ -395,7 +395,9 @@ sv_restore_network() {
         sv_warn "이 PC 에서 유선 랜 장치를 찾지 못했습니다 — 유선 랜 IP 는 직접 넣으세요."
         return 0
     fi
-    if ! sv_interactive; then
+    # SV_AUTO=1(설치) 이면 묻지 않는다: 예전과 같은 이름의 장치, 없고 유선 랜이 하나뿐이면 그것에 넣는다.
+    local auto="${SV_AUTO:-0}" used=" "
+    if [ "$auto" != "1" ] && ! sv_interactive; then
         echo "   (묻지 못하는 실행이라 유선 랜 IP 는 건너뜁니다 — 직접 넣으세요.)"
         return 0
     fi
@@ -403,14 +405,25 @@ sv_restore_network() {
         IFS=$'\t' read -r name olddev method addr gw dns <<< "$line"
         echo
         echo "   예전 PC 유선 랜 「$name」(${olddev:-?}): IP $addr · 게이트웨이 ${gw:-없음} · DNS ${dns:-없음}"
-        local i=1
-        for dev in "${devs[@]}"; do
-            echo "      $i) $dev — $(nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION device show "$dev" 2>/dev/null | cut -d: -f2 | paste -sd' ')"
-            i=$((i + 1))
-        done
-        read -r -p "   이 IP 를 넣을 유선 랜 번호(그냥 Enter = 건너뛰기): " choice || choice=""
-        [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#devs[@]}" ] || { echo "   건너뜀"; continue; }
-        dev="${devs[$((choice - 1))]}"
+        if [ "$auto" = "1" ]; then
+            dev=""
+            for choice in "${devs[@]}"; do [ "$choice" = "$olddev" ] && dev="$choice"; done
+            [ -z "$dev" ] && [ "${#devs[@]}" -eq 1 ] && dev="${devs[0]}"
+            if [ -z "$dev" ] || [[ "$used" == *" $dev "* ]]; then
+                sv_warn "유선 랜 IP $addr 를 넣을 장치를 정하지 못했습니다(유선 랜 ${#devs[@]}개) — 설정 화면에서 직접 넣으세요."
+                continue
+            fi
+            used+="$dev "
+        else
+            local i=1
+            for dev in "${devs[@]}"; do
+                echo "      $i) $dev — $(nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION device show "$dev" 2>/dev/null | cut -d: -f2 | paste -sd' ')"
+                i=$((i + 1))
+            done
+            read -r -p "   이 IP 를 넣을 유선 랜 번호(그냥 Enter = 건너뛰기): " choice || choice=""
+            [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#devs[@]}" ] || { echo "   건너뜀"; continue; }
+            dev="${devs[$((choice - 1))]}"
+        fi
         conn="dusan-$dev"
         args=(ipv4.method manual ipv4.addresses "$addr")
         [ -n "$gw" ] && args+=(ipv4.gateway "$gw")
