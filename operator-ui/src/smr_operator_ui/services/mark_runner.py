@@ -51,6 +51,8 @@ class MarkRunner(QObject):
     #: 점으로 가거나 물러나던 로봇을 그 자리에 세운다 / 잇는다(일시정지·재개).
     robot_pause_requested = pyqtSignal()
     robot_resume_requested = pyqtSignal()
+    #: 마킹이 일시정지됐다(True) · 이어 가거나 접혔다(False) — 화면의 「일시정지 / 재개」 버튼이 따른다.
+    paused_changed = pyqtSignal(bool)
 
     #: 점 하나에 주는 시간 [ms]. 프로브 3점 + 이동 + 홈이라 넉넉히.
     POINT_TIMEOUT_MS = 300_000
@@ -165,6 +167,8 @@ class MarkRunner(QObject):
         self._paused = False
         self._arrival_during_pause = ""
         if was_running:
+            self.paused_changed.emit(False)
+        if was_running:
             self._restore_scan_task()
             self.activity.emit("마킹을 중단했습니다.")
 
@@ -185,6 +189,7 @@ class MarkRunner(QObject):
             self._timer.stop()
         if self._step == "robot":
             self.robot_pause_requested.emit()
+        self.paused_changed.emit(True)
         self.activity.emit("마킹을 그 자리에 일시정지했습니다.")
 
     def resume(self) -> None:
@@ -195,6 +200,7 @@ class MarkRunner(QObject):
         if self._timer_left_ms:
             self._timer.start(self._timer_left_ms)
             self._timer_left_ms = 0
+        self.paused_changed.emit(False)
         self.activity.emit("마킹을 이어 갑니다.")
         arrived, self._arrival_during_pause = self._arrival_during_pause, ""
         if arrived:

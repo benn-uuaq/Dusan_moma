@@ -848,6 +848,7 @@ class OperatorWindow(QMainWindow):
         )
         self.ros_status.alarm_received.connect(lambda text: self._add_alarm("E9201", text))
         self.ros_status.alarm_received.connect(self._handle_robot_alarm)
+        self.ros_status.write_fault.connect(self._on_robot_write_fault)
         self.ros_status.joint_position_changed.connect(self._remember_joint)
         self.ros_status.command_result.connect(self._show_command_result)
         self.ros_status.connected_changed.connect(self.cobot_manual_screen.set_connected)
@@ -1106,6 +1107,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.finish_pause_requested.connect(self._pause_zone_finish)
         self.erut_session.finish_resume_requested.connect(self._resume_zone_finish)
         self.erut_session.job_dropped.connect(self._drop_erut_job)
+        self.erut_session.stop_fault.connect(self._on_stop_fault)
         self.ros_status.scan_arc_changed.connect(self._on_scan_arc)
         self.ros_status.scan_state_changed.connect(self._track_erut_contact)
         # 로봇이 다음에 움직일 방향 → ERUT evt/motion (if-0.11). 홀더 채널 수는 견주기만.
@@ -1140,6 +1142,9 @@ class OperatorWindow(QMainWindow):
         self.mark_runner.move_lift = self._move_lift_for_mark
         self.mark_runner.finished.connect(lambda *_args: self._wrap_vehicle_position())
         self.mark_runner.activity.connect(self.main_screen.show_activity)
+        self.mark_runner.paused_changed.connect(
+            lambda paused: self.main_screen.set_pause_override(paused if self.mark_runner.running else None))
+        self.mark_runner.finished.connect(lambda *_args: self.main_screen.set_pause_override(None))
         self.mark_runner.finished.connect(self.erut_session.finish_mark)
         # 마커는 ERUT 것이다: 자리에 붙으면 evt/mark_ready, mark_next 가 오면 다음 점.
         self.mark_runner.point_reached.connect(self.erut_session.mark_point_ready)
@@ -1286,6 +1291,7 @@ class OperatorWindow(QMainWindow):
         늘 `prepare_only=False` 로 부른다. 시퀀서의 READY 대기(hold_before_scan)는
         쓰지 않는다.
         """
+        self._zone_finish = None               # 앞 구역의 「리프트 0 뒤 완료」는 이 구역과 상관없다
         plan = self._fill_from_local_setup(plan)
         scan_h_mm = self._scan_band_mm(plan)
         # 로봇이 이번 구역에서 3점 측정을 시작할 때까지 290~299 는 지난 구역 값이다 —
@@ -1314,7 +1320,7 @@ class OperatorWindow(QMainWindow):
         벽에 눌린 채로 있으면 다음 차량 이동을 못 한다. 홈 이동은 TCP -Z 로
         먼저 물러난 뒤 올라가므로(노드 move_home) 곡면을 긁지 않는다.
         """
-        self._cancel_play()                 # 걸려 있던 play 가 뒤늦게 가지 않게
+        self._drop_robot_starts()           # 걸려 있던 play 가 뒤늦게 가지 않게
         self._stop_wrapup(robot=False)      # 작업 끝 정리도 멈춘다(로봇은 세션이 robot_stop_requested 로 세운다)
         self._pending_motions.clear()       # 미뤄 둔 차량·리프트 이동도 버린다
         self._paused_motions = []           # 일시정지로 세워 둔 이동의 목표도 버린다
@@ -1328,7 +1334,6 @@ class OperatorWindow(QMainWindow):
         self._calibration_lap = None
         self.main_screen.set_pause_override(None)
         self.sequencer.stop()
-        self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
         self._normal_waiters = []              # 로봇 정상 모드를 기다리던 태스크(홈 · 파킹)도 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
@@ -1338,6 +1343,13 @@ class OperatorWindow(QMainWindow):
         # 원점 대기 표시를 푼다. 로봇은 290 = 7 을 들고 멈추므로 표시가 남아
         # query 가 계속 ready 로 답했다.
         self._origin_waiting = False
+        why = self._system_mode_blocker()
+        if why:
+            # 자동이 아닐 때 받은 정지(2026-12-22) — 세우기만 한다. 사람이 조작반으로 차량을 다루는 중이라 팔 · 리프트를
+            # 스스로 움직이지 않는다.
+            self.main_screen.show_activity(
+                f"작업을 그 자리에서 정지했습니다 — {why}. 로봇 홈 · 리프트 0 은 자동으로 바꾼 뒤 하세요.")
+            return
         if self._arm_on_rest():
             # 받침대 위(파킹)는 이동 안전 자세다 — 되돌리지 않는다(2026-12-01). 홈은 스캔 전에만 간다.
             self.main_screen.show_activity("작업을 중단했습니다 — 팔은 받침대 위(파킹)에 그대로 둡니다.")
@@ -1388,15 +1400,24 @@ class OperatorWindow(QMainWindow):
         note = " · 리프트를 0 mm 로 내린 뒤" if last and self.lift.position > self.DRIVE_TOLERANCE_MM else ""
         self.main_screen.show_activity(f"구간 검사를 마쳤습니다 — 로봇이 홈에 들어간 뒤{note} ERUT 에 완료를 알립니다.")
 
+        # 완료는 이 구역 것만 낸다(2026-12-22). 리프트가 실패해 닫힌 구역의 「도착하면 완료」가 남아 있다가, 다음
+        # 구역의 리프트 도착에 스캔도 하지 않은 구역을 완료(200)로 알렸다. 정지 · 장애 · 새 구역이 표를 지운다.
+        token = self._zone_finish = object()
+
+        def complete() -> None:
+            if self._zone_finish is token and session._start_req_id:
+                self._zone_finish = None
+                session.on_job_complete()
+
         def after_home() -> None:
-            if not session._start_req_id:
+            if self._zone_finish is not token or not session._start_req_id:
                 return                             # 그사이 정지 · 장애로 닫혔다
             if last and self.lift.position > self.DRIVE_TOLERANCE_MM:
                 self.main_screen.show_activity("마지막 높이 구간 — 리프트를 0 mm 로 내린 뒤 ERUT 에 완료를 알립니다.")
-                self._once(self.lift.arrived, session.on_job_complete)
+                self._once(self.lift.arrived, complete)
                 self.lift.move_to(0.0, " mm", label="마지막 높이 구간 뒤 0 mm")
                 return
-            session.on_job_complete()
+            complete()
 
         self._defer_until_robot_idle("ERUT 구간 완료 통보", after_home)
 
@@ -2035,6 +2056,12 @@ class OperatorWindow(QMainWindow):
 
         reason = self._work_area_block_reason()
         if reason:
+            if not (self.erut_session.has_work() or self._job_running()):
+                # 하는 일이 없을 때(RCS 를 막 켰을 때 등)는 정상이다 — 빨간 알람으로 올리지 않는다(2026-12-22).
+                # 예전에는 켤 때마다 「보내지 못했습니다」가 빨갛게 떠서, 연결돼 보낸 뒤에도 남아 있었다.
+                self.main_screen.show_activity(
+                    f"작업 영역은 로봇이 준비되면 자동으로 보냅니다 — {reason}.")
+                return
             message = (f"작업 영역을 로봇에 보내지 못했습니다 — {reason}"
                        f"{self._task_state_note()}. "
                        f"조건이 풀리면 자동으로 다시 보냅니다.")
@@ -2050,10 +2077,19 @@ class OperatorWindow(QMainWindow):
                     "구간 설정을 아직 반영하지 못했습니다. 준비되면 자동으로 다시 반영합니다.")
             return
 
+        self._send_work_area_now(values)
+
+    def _send_work_area_now(self, values: list) -> None:
         self._send_scan_pitch()
         if self.ros_status.send_pose("work_area", values):
             self._pending_work_area = None
-            self.main_screen.show_activity("작업 영역을 로봇에 반영했습니다.")
+            self.main_screen.clear_error("M2002")       # 못 보냈다던 빨간 줄은 보냈으면 지운다
+            self.main_screen.show_activity("작업 영역을 로봇에 보냈습니다 — 로봇 태스크가 시작될 때 적용됩니다.")
+
+    def _on_robot_write_fault(self, text: str) -> None:
+        """제어 노드가 알린 진짜 쓰기 실패 — 연결된 채 거절됐거나, 태스크가 도는데도 보낸 값이 안 보인다."""
+        self.main_screen.show_activity(f"로봇에 값을 쓰지 못했습니다 — {text}")
+        self._add_alarm("E9210", f"로봇에 값을 쓰지 못했습니다 — {text}")
 
     def _send_scan_pitch(self) -> None:
         """좌·우 끝 이동높이(356 · 357)를 작업 영역보다 먼저 보낸다.
@@ -2097,14 +2133,46 @@ class OperatorWindow(QMainWindow):
         values = getattr(self, "_pending_work_area", None)
         if values is None or self._work_area_block_reason():
             return
-        self._send_scan_pitch()
-        if self.ros_status.send_pose("work_area", values):
-            self._pending_work_area = None
-            self.main_screen.show_activity("작업 영역을 로봇에 반영했습니다.")
+        self._send_work_area_now(values)
 
+    #: 작업 중 로봇 · 차량 연결이 이만큼 끊긴 채면 작업을 장애로 끝낸다 [ms]. 다시 붙기(2 초마다)를 기다려 준다.
+    LINK_LOST_FAULT_MS = 15_000
+
+    def _watch_job_link(self, which: str, up: bool) -> None:
+        """작업 중 연결이 끊기면 시간을 잰다 — 못 붙으면 ERUT 에도 알린다(2026-12-22, 예전에는 running 으로 남았다)."""
+        timers = self.__dict__.setdefault("_link_lost_timers", {})
+        timer = timers.get(which)
+        if timer is None:
+            timer = timers[which] = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._link_lost_too_long(which))
+        if up:
+            timer.stop()
+        elif self._job_running() or self.erut_session.has_work():
+            timer.start(self.LINK_LOST_FAULT_MS)
+
+    def _link_lost_too_long(self, which: str) -> None:
+        if not (self._job_running() or self.erut_session.has_work()):
+            return
+        code, name, what = (("E9205", "ROBOT_LINK_LOST", "로봇") if which == "robot"
+                            else ("E9311", "VEHICLE_LINK_LOST", "차량"))
+        text = f"{what} 연결이 {self.LINK_LOST_FAULT_MS // 1000}초 넘게 끊겨 작업을 멈췄습니다"
+        self.main_screen.show_activity(text)
+        self._add_alarm(code, text)
+        self.erut_session.raise_error({"code": code, "name": name, "level": "stop",
+                                       "recovery": "reset_required", "detail": text})
+        if self._job_running():
+            self._stop_job_locally()               # RCS 가 시작한 작업
+
+    def _on_vehicle_online_for_job(self, online: bool) -> None:
+        self._watch_job_link("vehicle", bool(online) or self.amr.active != "vehicle")
 
     def _on_robot_link_changed(self, connected: bool) -> None:
         self._robot_link_up = bool(connected)
+        self._watch_job_link("robot", self._robot_link_up)
+        if connected and getattr(self, "_robot_stop_wanted", False):
+            # 끊긴 동안 보낸 정지는 닿지 않았다 — 붙자마자 다시 세운다(상태가 「실행 중」 그대로면 알림이 안 온다).
+            _call_later(self, 500, self._enforce_robot_stop)
         self._retry_pending_work_area()
         if connected:
             # 노드가 다시 뜨면 파라미터가 기본값(센서판)으로 돌아가 있다.
@@ -2511,9 +2579,13 @@ class OperatorWindow(QMainWindow):
 
     def _robot_wait_ms(self) -> int:
         """미뤄 둔 이동이 로봇을 기다리는 한도 — 받침대로 오가는 중이면 그만큼 더 기다린다."""
+        # 홈으로 접는 동작도 속도 비율을 따른다 — 느리게 돌리면 그만큼 더 기다린다(2026-12-22 — 10 % 에서 접는 데
+        # 200 초인데 30 초만 기다려, 다 훑은 구역을 E2002 실패로 냈다).
+        percent = max(SPEED_MIN, min(SPEED_MAX, int(getattr(self, "_speed_scale_percent", 0) or 100)))
+        wait = int(self.ROBOT_TASK_WAIT_MS * 100 / percent)
         if getattr(self, "_unpark_sent", False) or getattr(self, "_rest_sent", False):
-            return self.ROBOT_TASK_WAIT_MS + self._unpark_extra_ms()
-        return self.ROBOT_TASK_WAIT_MS
+            return wait + self._unpark_extra_ms()
+        return wait
 
     def _unpark_extra_ms(self) -> int:
         percent = int(getattr(self, "_speed_scale_percent", 0) or 100)
@@ -2631,7 +2703,7 @@ class OperatorWindow(QMainWindow):
         if timed_out:
             self.main_screen.show_activity(
                 f"{reason or '로봇 태스크가 실행 중입니다'} — "
-                f"{self.ROBOT_TASK_WAIT_MS // 1000}초가 지나 그대로 진행합니다: "
+                f"{self._robot_wait_ms() // 1000}초가 지나 그대로 진행합니다: "
                 + ", ".join(label for label, _run, _kind in pending))
         for _label, run, _kind in pending:
             run()
@@ -2849,17 +2921,19 @@ class OperatorWindow(QMainWindow):
         play 명령의 응답값으로 성공을 판단하지 않는다. 실제 진행 여부는
         로봇이 레지스터에 쓰는 상태(`robot/status/scan_state`)로만 본다.
         """
-        if not self._work_area_ready_for_scan():
+        self._start_secure_waiting = False
+        if self._hold_robot_start("start_scan_task") or not self._work_area_ready_for_scan():
             return
         # 스캔 태스크는 차량 고정(309)을 기다린다 — 차량이 HOLD 가 아니면 RCS 가 먼저 고정한다(2026-12-09).
-        if self._secure_vehicle_then("로봇 스캔 시작", self._start_robot_scan):
+        if self._secure_vehicle_then(self.SCAN_START_LABEL, self._start_robot_scan):
+            self._start_secure_waiting = True
             return
         if self._uses_start_z() and not self._confirm_start_z():
             return
         if self._arm_on_park_path():
             # 받침대 위에서 스캔 태스크를 틀면 홈에서 나가는 길(대기 위치)로 받침대를 끌고 간다 —
             # 먼저 되돌리고(홈 명령 → 받침대 되돌리기 태스크) 홈에서 튼다(2026-11-26).
-            self._defer_until_robot_idle("로봇 스캔 시작", self._start_robot_scan, kind="robot")
+            self._defer_until_robot_idle(self.SCAN_START_LABEL, self._start_robot_scan, kind="robot")
             return
         # 지난 셀의 스캔 허가(267)가 남아 있으면 로봇이 원점에서 서지 않고
         # 그냥 지나간다 — 프로브 확인을 건너뛴 채 훑게 된다. 태스크는 시작할
@@ -2881,11 +2955,53 @@ class OperatorWindow(QMainWindow):
         self._schedule_play("start_scan_task")
         self._scan_task_loaded = True
         self._last_scan_command_failure = ""
-        # 다시 틀면(재개 · 다음 셀) 앞서 건 확인은 버린다 — 번호로 가린다.
+        self._scan_start_at = time.monotonic()
+        self._watch_robot_start(ROBOT_RESTART_DELAY_MS + ROBOT_START_TIMEOUT_MS)
+
+    def _watch_robot_start(self, within_ms: int) -> None:
+        """이만큼 뒤에 로봇이 출발했는지 본다. 다시 틀면(재개 · 다음 셀) 앞서 건 확인은 버린다 — 번호로 가린다."""
         self._start_watch_id = getattr(self, "_start_watch_id", 0) + 1
         watch_id = self._start_watch_id
-        _call_later(self, ROBOT_RESTART_DELAY_MS + ROBOT_START_TIMEOUT_MS,
-                    lambda: self._check_robot_started(watch_id))
+        _call_later(self, within_ms, lambda: self._check_robot_started(watch_id))
+
+    SCAN_START_LABEL = "로봇 스캔 시작"
+
+    def _hold_robot_start(self, command: str) -> bool:
+        """로봇 태스크를 틀기 직전에 그 일이 아직 살아 있는지 본다 — 틀면 안 되면 True(2026-12-22).
+
+        출발은 차량 고정 · 세이프가드 재설정을 기다렸다 나간다. 그사이 작업이 장애 · 정지로 끝났으면 버리고(예전에는
+        세이프가드가 풀리는 순간 끝난 작업의 로봇이 스스로 출발했다), 일시정지면 재개 때 처음부터 튼다.
+        """
+        if command == "start_scan_task":
+            if self.sequencer.state is SequencerState.PAUSED:
+                self._resume_needs_restart = self._paused_before_play = True
+                return True
+            dead = self.sequencer.state in (SequencerState.STOPPED, SequencerState.DONE)
+        elif command == "start_mark_task":
+            if self.mark_runner.paused:
+                self._mark_needs_restart = True
+                return True
+            dead = not self.mark_runner.running
+        else:
+            return False
+        if dead:
+            self.main_screen.show_activity("작업이 끝나 기다리던 로봇 출발을 버립니다.")
+        return dead
+
+    def _robot_start_waiting(self) -> bool:
+        """로봇 출발이 예약만 돼 있고 아직 보내지 않았는가 — play 대기 · 세이프가드 재설정 대기 · 차량 고정 대기."""
+        timer = getattr(self, "_play_timer", None)
+        return bool(timer is not None and timer.isActive()
+                    or getattr(self, "_play_after_safety", False)
+                    or getattr(self, "_start_secure_waiting", False))
+
+    def _drop_robot_starts(self) -> None:
+        """예약해 둔 로봇 출발을 모두 버린다 — play 대기 · 세이프가드 재설정 대기 · 차량 고정 뒤 하려던 일."""
+        self._cancel_play()
+        self._start_secure_waiting = False
+        self._mark_needs_restart = False
+        self._secure_seq = getattr(self, "_secure_seq", 0) + 1
+        self._start_watch_id = getattr(self, "_start_watch_id", 0) + 1
 
     def _check_robot_started(self, watch_id: int) -> None:
         """스캔을 틀었는데 로봇 태스크가 끝내 돌지 않았으면 장애로 끝낸다(Q-29).
@@ -2900,6 +3016,14 @@ class OperatorWindow(QMainWindow):
                 or getattr(self, "_scan_task_seen_running", False)):
             return
         failure = getattr(self, "_last_scan_command_failure", "")
+        if getattr(self, "_play_after_safety", False):
+            # 아직 보내지 않았다 — 세이프가드 재설정을 기다리는 중이다. 홈 · 파킹과 같은 한도까지 기다린다. 풀려서
+            # 보내면 그때부터 다시 잰다(_fire_play).
+            waited_ms = (time.monotonic() - getattr(self, "_scan_start_at", 0.0)) * 1000
+            if waited_ms < self.ROBOT_NORMAL_WAIT_MS:
+                _call_later(self, ROBOT_START_TIMEOUT_MS, lambda: self._check_robot_started(watch_id))
+                return
+            failure = self._robot_not_normal_reason() or failure
         cause = f" — {failure}" if failure else (
             " — 로봇이 연결돼 있는지, 펜던트에 태스크 파일이 있는지, 원격 제어 모드인지 확인하세요")
         text = (f"로봇 태스크가 {ROBOT_START_TIMEOUT_MS // 1000}초 안에 시작되지 않았습니다"
@@ -2968,9 +3092,12 @@ class OperatorWindow(QMainWindow):
         return True
 
     def _fire_play(self) -> None:
-        if self._defer_play_until_normal():      # 기다리는 사이 세이프가드가 걸렸다
+        command = getattr(self, "_play_command", "start_scan_task")
+        if self._hold_robot_start(command) or self._defer_play_until_normal():      # 기다리는 사이 세이프가드가 걸렸다
             return
-        self.ros_status.call_command(getattr(self, "_play_command", "start_scan_task"))
+        self.ros_status.call_command(command)
+        if command == "start_scan_task":
+            self._watch_robot_start(ROBOT_START_TIMEOUT_MS)
 
     def _cancel_play(self) -> None:
         timer = getattr(self, "_play_timer", None)
@@ -2984,6 +3111,7 @@ class OperatorWindow(QMainWindow):
         마커가 ERUT 것이라 점마다 자리에서 서서 mark_next 를 기다린다(hold).
         """
         width, height, _scan_h, _overlap = self.main_screen.rect_view.work_area()
+        self.main_screen.set_pause_override(False)          # 마킹 중에도 「일시정지」를 누를 수 있게
         self.mark_runner.start(points, width, height, hold=True)
 
     def _drive_guard_for_mark(self) -> str:
@@ -2998,12 +3126,20 @@ class OperatorWindow(QMainWindow):
         self._resume_waiting_drive()
 
     def _pause_mark_robot(self) -> None:
-        """점으로 가거나 물러나던 로봇을 그 자리에 세운다(29999 pause)."""
+        """점으로 가거나 물러나던 로봇을 그 자리에 세운다(29999 pause). 아직 출발 전이면 출발을 거둬 둔다."""
+        if self._robot_start_waiting():
+            self._drop_robot_starts()
+            self._mark_needs_restart = True
+            return
         self.ros_status.call_command("remote_control_on")
         self.ros_status.call_command("pause")
 
     def _resume_mark_robot(self) -> None:
-        """세워 둔 마킹 태스크를 그 자리에서 잇는다(29999 play)."""
+        """세워 둔 마킹 태스크를 그 자리에서 잇는다(29999 play). 출발 전에 멈췄으면 처음부터 튼다."""
+        if getattr(self, "_mark_needs_restart", False):
+            self._mark_needs_restart = False
+            self._start_mark_task()
+            return
         if getattr(self, "_robot_task_state", None) == self._TASK_STATE_PAUSED:
             self.ros_status.call_command("remote_control_on")
             self.ros_status.call_command("play")
@@ -3485,8 +3621,12 @@ class OperatorWindow(QMainWindow):
         태스크를 불러와 play 한다. 다 끝나면 MarkRunner 가 스캔 태스크를
         다시 불러 둔다. 팔이 받침대 길에 있으면 먼저 되돌린 뒤 튼다(2026-11-26).
         """
+        self._start_secure_waiting = False
+        if self._hold_robot_start("start_mark_task"):
+            return
         # 마킹 태스크도 차량 고정(309)을 기다린다 — 자동 모드면 RCS 가 먼저 고정한다(2026-12-14).
         if self._secure_vehicle_then("마킹 시작", self._start_mark_task):
+            self._start_secure_waiting = True
             return
         if self._arm_on_park_path():
             self._defer_until_robot_idle("마킹 시작", self._start_mark_task, kind="robot")
@@ -3536,7 +3676,8 @@ class OperatorWindow(QMainWindow):
         ERUT 가 시킨 작업이었으면 **ERUT 에 실패로 알린다** — 안 알리면
         ERUT 는 오지 않을 complete 를 계속 기다린다(규격 탭2).
         """
-        self._cancel_play()
+        self._drop_robot_starts()
+        self._zone_finish = None
         self._drop_park_retry()                    # 이어 하려던 홈 · 파킹도 버린다
         self._stop_wrapup(robot=False)         # 작업 끝 정리 — ERUT 에는 아래 interrupt_active_job 이 실패로 알린다
         self._pending_motions.clear()          # 미뤄 둔 차량·리프트 이동도 버린다
@@ -3555,13 +3696,41 @@ class OperatorWindow(QMainWindow):
         self._end_local_calibration("정지")
         self.simulator.stop_cycle()
         self.sequencer.stop()
+        # 찍은 점까지는 완료에 싣는다 — 접기 전에 받아 둔다.
+        mark_progress = self.mark_runner.progress() if self.mark_runner.running else None
         self.mark_runner.cancel()
-        self._secure_seq = getattr(self, "_secure_seq", 0) + 1     # 고정 뒤 하려던 일(홈 · 스캔)은 버린다
         self._normal_waiters = []              # 로봇 정상 모드를 기다리던 태스크(홈 · 파킹)도 버린다
         for adapter in (self.lift, self.amr, self.outrigger, self.retractor, self._vehicle_finish):
             adapter.cancel()
         self._origin_waiting = False
-        self.erut_session.interrupt_active_job(error=error)
+        self.erut_session.interrupt_active_job(error=error, mark_progress=mark_progress)
+
+    def _on_stop_fault(self, reason: str) -> None:
+        """멈춤 장애(stop · estop)가 났다 — 움직이던 차량 · 리프트도 세우고, 예약해 둔 일을 모두 버린다(2026-12-22).
+
+        로봇 정지와 ERUT 통보(evt/error · complete 5xx)는 세션이 이미 했다. 예전에는 로봇만 세워, 달리던 차량과
+        오르내리던 리프트는 가던 곳까지 갔고 세이프가드 재설정을 기다리던 출발은 남아 있었다.
+        작업과 상관없이 기다리던 홈(「로봇 홈」 등)은 그대로 둔다.
+        """
+        self._drop_robot_starts()
+        self._zone_finish = None
+        self._normal_waiters = [w for w in getattr(self, "_normal_waiters", None) or [] if not w[4]]
+        self._stop_wrapup(robot=False)
+        self._pending_motions.clear()
+        self._paused_motions = []
+        self._new_drive_generation()
+        self._auto_home_sent = False
+        self._motion_wait_timer.stop()
+        if getattr(self, "_calibration_lap", None) and not getattr(self, "_local_calibration", False):
+            self._cancel_measured_lap()
+            self._calibration_lap = None
+            self.main_screen.set_pause_override(None)
+        self._end_local_calibration(reason)
+        moving = [m for m in (self.amr, self.lift, self.outrigger, self.retractor, self._vehicle_finish) if m.moving]
+        for motion in moving:
+            motion.cancel()
+        if any(m in moving for m in (self.amr, self.lift)):
+            self.main_screen.show_activity(f"장애로 움직이던 차량 · 리프트를 세웠습니다 — {reason}")
 
     def _robot_busy(self) -> bool:
         """로봇이 동작 중인가 — 이때는 홈 명령을 거절한다.
@@ -4016,6 +4185,7 @@ class OperatorWindow(QMainWindow):
                 and getattr(self, "_robot_task_state", 0) != self._TASK_STATE_PAUSED):
             return False
         if (self.mark_runner.paused and self.mark_runner.step == "robot"
+                and not getattr(self, "_mark_needs_restart", False)
                 and getattr(self, "_robot_task_state", 0) != self._TASK_STATE_PAUSED):
             # 점으로 가던 로봇을 세웠는데 태스크가 일시정지가 아니다 — 못 잇는다.
             return False
@@ -4040,9 +4210,13 @@ class OperatorWindow(QMainWindow):
         play 를 아직 안 보냈으면(시작 직후 대기 중) 태스크는 이미 서 있다 —
         play 만 거둬 두고 재개 때 처음부터 튼다.
         """
-        timer = getattr(self, "_play_timer", None)
-        if timer is not None and timer.isActive():
-            timer.stop()
+        starting = self._robot_start_waiting()
+        waiting = [e for e in self._pending_motions if e[0] == self.SCAN_START_LABEL]
+        if not starting and waiting and not self._robot_task_running():    # 팔이 홈에 서기를 기다리던 출발
+            self._pending_motions = [e for e in self._pending_motions if e[0] != self.SCAN_START_LABEL]
+            starting = True
+        if starting:
+            self._drop_robot_starts()
             self._resume_needs_restart = True
             self._paused_before_play = True
             self.main_screen.show_activity("일시정지 — 로봇은 아직 출발 전입니다.")
@@ -4835,7 +5009,7 @@ class OperatorWindow(QMainWindow):
         캘리브레이션(RCS 「정렬 시작」 · ERUT calibrate) 중에는 **차량**을 세우고 잇는다 — 검사
         중에는 지금처럼 로봇 팔(태스크 pause · play)이다(2026-11-12).
         """
-        resuming = (self.sequencer.state is SequencerState.PAUSED
+        resuming = (self.sequencer.state is SequencerState.PAUSED or self.mark_runner.paused
                     or (self._calibration_in_progress() and self._calibration_paused()))
         if resuming and self.amr.active == "vehicle":
             # 수동 모드(코봇 · 주행)에서는 잇지 않는다 — 차량이 자동 명령을 모두 거절한다(ERUT resume 과 같다).
@@ -4845,6 +5019,9 @@ class OperatorWindow(QMainWindow):
                 return
         if self._calibration_in_progress():
             self._toggle_calibration_pause()
+            return
+        if self.mark_runner.running:
+            self._toggle_mark_pause()
             return
         state = self.sequencer.state
         if state is SequencerState.PAUSED:
@@ -4856,6 +5033,15 @@ class OperatorWindow(QMainWindow):
             self.simulator.pause_cycle()
         else:
             self.simulator.toggle_pause()
+
+    def _toggle_mark_pause(self) -> None:
+        """마킹 일시정지 · 재개 — ERUT pause · resume 과 같은 상태로 맞춘다(2026-12-22)."""
+        if self.mark_runner.paused:
+            self.erut_session.resume_mark_locally()
+            self._resume_erut_marking()
+        else:
+            self.erut_session.pause_mark_locally()
+            self.mark_runner.pause()
 
     def _apply_speed_ratio(self, raw: Any, source: str = "UI", remember_scan: bool = True) -> None:
         """로봇 전체 동작 속도 비율[%]을 로봇에 보낸다. 2~100.
@@ -5387,6 +5573,8 @@ class OperatorWindow(QMainWindow):
         8: ("E9108", "VEHICLE_HOLD_TIMEOUT", "차량 고정 확인을 못 받아 로봇이 멈췄습니다 — 아웃트리거 고정·차량 정지를 확인하세요", {}),
         # v6 — 줄 수가 펜던트 Loop 한도(200)를 넘었다. RCS 가 ERUT 요청을 먼저 거르므로
         # 보통은 펜던트에서 값을 직접 바꿨을 때만 난다.
+        # v7(2026-12-22) — RCS 생존 신호(364)가 15 초 멈춰 로봇이 스스로 섰다.
+        10: ("E9110", "RCS_SIGNAL_LOST", "RCS 신호가 끊겨 로봇이 스스로 멈췄습니다 — RCS PC · 로봇 통신을 확인하세요", {}),
         9: ("E9109", "SCAN_ROWS_OVER_LIMIT", "줄 수가 로봇 한도(200 줄)를 넘어 멈췄습니다 — 구역 높이·이동높이를 확인하세요", {}),
     }
 
@@ -5748,14 +5936,7 @@ class OperatorWindow(QMainWindow):
         if obstacle != getattr(self, "_vehicle_obstacle", False):
             self._vehicle_obstacle = obstacle
             if obstacle:
-                paused = False
-                if self.sequencer.state not in (SequencerState.IDLE, SequencerState.DONE,
-                                                SequencerState.STOPPED, SequencerState.PAUSED):
-                    self.sequencer.pause()
-                    paused = True
-                elif self._calibration_in_progress() and not self._calibration_paused():
-                    self._toggle_calibration_pause()
-                    paused = True
+                paused = self._pause_work_for_vehicle()
                 text = ("접근 감지로 차량이 섰습니다"
                         + (" — 작업을 일시정지했습니다. 주변을 확인하고 「재개」하세요." if paused else "."))
                 self.main_screen.show_activity(text)
@@ -5791,7 +5972,7 @@ class OperatorWindow(QMainWindow):
             self._toggle_calibration_pause()
             return True
         if self.mark_runner.running and not self.mark_runner.paused:
-            self.mark_runner.pause()
+            self._toggle_mark_pause()
             return True
         return False
 
@@ -7079,6 +7260,7 @@ class OperatorWindow(QMainWindow):
         # E2001 다음에 — 출발한 뒤 접힌 주행은 위치를 잃었다(원점 무효 E1003).
         self._vehicle_amr.problem.connect(self._on_drive_position_lost)
         self.vehicle.online_changed.connect(self._apply_vehicle_mode)
+        self.vehicle.online_changed.connect(self._on_vehicle_online_for_job)
         self.vehicle.online_changed.connect(self._hint_vehicle_available)
         # 형상값(SetParms) — RCS 가 켜져 노드와 이어질 때 · 차량 설정 「저장」 때만 넣는다(2026-12-11 사용자 결정).
         self.vehicle_parms = VehicleParmsSender(self.vehicle, parent=self)
@@ -7168,12 +7350,20 @@ class OperatorWindow(QMainWindow):
         self._vehicle_ready_timer.setInterval(self.VEHICLE_READY_MS)
         self._vehicle_ready_timer.timeout.connect(self._push_vehicle_ready)
         self._vehicle_ready_timer.start()
+        # RCS 생존 신호(364) — 로봇 태스크(v7)는 이 값이 15 초 멈추면 스스로 선다(2026-12-22). 화면 스레드의 타이머라
+        # RCS 가 얼어도 멈춘다.
+        self._rcs_alive_timer = QTimer(self)
+        self._rcs_alive_timer.setInterval(self.RCS_ALIVE_MS)
+        self._rcs_alive_timer.timeout.connect(self.ros_status.send_rcs_alive)
+        self._rcs_alive_timer.start()
 
     #: 차량 고정 확인을 다시 재는 주기 [ms].
     VEHICLE_READY_MS = 500
     #: 값이 그대로여도 다시 보내는 간격(위 주기의 배수). 로봇 노드가 다시
     #: 뜨면 레지스터가 0 으로 돌아가 있어 되풀이가 필요하다.
     VEHICLE_READY_REPEAT = 10
+    #: RCS 생존 신호를 보내는 간격 [ms].
+    RCS_ALIVE_MS = 1_000
 
     def _vehicle_secured(self) -> bool:
         """차량 쪽이 굳어 있는가 — 로봇이 팔을 뻗어도 되는 상태인가(레지스터 309 = 1).

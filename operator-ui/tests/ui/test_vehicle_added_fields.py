@@ -542,7 +542,8 @@ def test_badges_lean_toward_the_logo_and_the_battery_keeps_its_room(qtbot) -> No
 
 @pytest.mark.real_plc_mode
 def test_rcs_refuses_erut_and_local_starts_unless_the_plc_is_automatic(qtbot) -> None:
-    """PLC 시스템 모드가 자동이 아니면 — 모를 때도 — ERUT(query 빼고) · 「검사 시작」을 거절한다(2026-12-03)."""
+    """PLC 시스템 모드가 자동이 아니면 — 모를 때도 — ERUT(query · 세우는 명령 빼고) · 「검사 시작」을
+    거절한다(2026-12-03 · 12-22)."""
     window = _window(qtbot)
     res: list[dict] = []
     window.erut.publish_res = lambda req_id, action, status, error=None, **extra: res.append(
@@ -551,8 +552,11 @@ def test_rcs_refuses_erut_and_local_starts_unless_the_plc_is_automatic(qtbot) ->
 
     # 진단이 안 온다(차량 제어 「자동 (차량이 있으면 차량)」) — 모르니 거절.
     assert "알 수 없습니다" in window._system_mode_blocker()
-    session.handle_request("abort", {"req_id": "a1"})
+    session.handle_request("home", {"req_id": "h1"})
     assert (res[-1]["status"], res[-1]["error"].get("code")) == (409, "E6101")
+    for action in ("pause", "abort"):
+        session.handle_request(action, {"req_id": action})
+        assert res[-1]["status"] == 200, "모드를 몰라도 세울 수는 있어야 한다"
     session.handle_request("query", {"req_id": "q1"})
     assert res[-1]["status"] == 200
     window._start_inspection()

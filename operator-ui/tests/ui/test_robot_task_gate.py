@@ -149,6 +149,7 @@ def test_home_and_play_wait_while_the_brakes_are_locked_after_a_collision(window
 
 
 def test_play_waits_for_normal_even_if_the_stop_comes_late(window, qtbot) -> None:
+    window.mark_runner._points, window.mark_runner._index = [{"id": "1", "x": 0, "y": 0}], 0      # 마킹 중
     window._schedule_play("start_mark_task")
     _safety(window, 12)                      # play 를 쏘기 전에 세이프가드가 걸렸다
     qtbot.wait(window._play_timer.interval() + 200)
@@ -158,6 +159,7 @@ def test_play_waits_for_normal_even_if_the_stop_comes_late(window, qtbot) -> Non
 
 
 def test_deferred_play_keeps_its_command(window, qtbot) -> None:
+    window.mark_runner._points, window.mark_runner._index = [{"id": "1", "x": 0, "y": 0}], 0      # 마킹 중
     _safety(window, 12)
     window._play_command = "start_scan_task"
     window._schedule_play("start_mark_task")

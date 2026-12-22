@@ -785,6 +785,8 @@ class Robot_modbus():
         self.port = port
         self.client = None
         self.is_running = False
+        #: 마지막 쓰기를 되읽어 같은 값을 봤는가 — 쓰기 성공 여부(set_register 의 답)와 다르다.
+        self.confirmed = True
 
     def connect(self):
         self.client = ModbusClient(host=self.host, port=self.port, unit_id=255, timeout=1.0)
@@ -809,6 +811,15 @@ class Robot_modbus():
         print("[Robot Modbus] Disconnect")
 
     def set_register(self, address, value):
+        """레지스터 한 칸을 쓴다. 컨트롤러가 받아들였으면 True.
+
+        되읽은 값이 다른 것은 실패가 아니다(2026-12-22) — 로봇 태스크가 돌기 전에는 쓴 값이 되읽기에 안 보일 수
+        있다. 예전에는 그것도 실패로 돌려줘 뒤 칸과 플래그를 쓰지 않았다. 되읽어 봤는지는 confirmed 에 남긴다.
+        연결 전이면 소켓을 건드리지 않고 바로 False 다(시간 초과 1 초씩 노드가 멈추지 않게).
+        """
+        self.confirmed = False
+        if self.client is None or not self.is_running:
+            return False
         try:
             write_data = int(float(value))
         except ValueError:
@@ -820,10 +831,8 @@ class Robot_modbus():
         import time
         time.sleep(0.05)
 
-        signed_read_val = self.get_register(address)
-        if signed_read_val is not None and write_data == signed_read_val:
-            return True
-        return False
+        self.confirmed = self.get_register(address) == write_data
+        return True
 
     def get_all_registers(self, start_address, count) -> list:
         regs = self.client.read_holding_registers(start_address, count)

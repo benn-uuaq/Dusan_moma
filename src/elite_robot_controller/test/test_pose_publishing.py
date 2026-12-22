@@ -726,3 +726,133 @@ def test_start_z_goes_to_361_signed_with_the_use_flag_on_362():
     node.cb_start_z(Msg(-1500))
     node.cb_start_z(Msg(40000))
     assert node.robot_modbus.writes == [(361, -1500), (362, 1)]
+
+
+# ---- 쓰기 실패와 「아직 안 읽힘」을 가른다 (2026-12-22) ----------------------------
+
+AREA_MAP = {
+    "scale": {"position_per_count": 0.1, "rotation_per_count": 1.0},
+    "read": {},
+    "write": {
+        "work_area": {"address": 256, "count": 3, "kind": "raw"},
+        "param_src": {"address": 266, "count": 1},
+        "scan_go": {"address": 267, "count": 1},
+    },
+}
+
+
+class LateModbus(FakeModbus):
+    """쓰기는 받지만 태스크가 돌기 전에는 되읽기에 옛 값이 보이는 로봇."""
+
+    confirmed = False
+
+    def set_register(self, address, value):
+        self.writes.append((address, value))
+        return True
+
+
+class Area:
+    data = [400.0, 600.0, 30.0]
+
+
+def _late_node():
+    node = make_node(map_data=AREA_MAP)
+    node.robot_modbus = LateModbus()
+    node._links["modbus"] = True
+    node.pub_write_fault = FakePublisher()
+    return node
+
+
+def test_an_unread_value_does_not_stop_the_rest_of_the_block():
+    node = _late_node()
+    node.cb_work_area(Area)
+    assert node.robot_modbus.writes == [(256, 400), (257, 600), (258, 30), (266, 1)]
+    assert node._logger.warnings == [] and node.pub_write_fault.messages == []
+
+
+def _run_task(node, registers):
+    node.robot_modbus.registers = registers
+    node._last_codes = {"task_state": 1}
+    with patch("elite_robot_controller.robot.robot_control_node.time") as clock:
+        clock.monotonic.return_value = 100.0
+        node._check_unconfirmed()
+        assert node.pub_write_fault.messages == []
+        clock.monotonic.return_value = 103.0
+        node._check_unconfirmed()
+        node._check_unconfirmed()
+
+
+def test_values_seen_once_the_task_runs_are_fine():
+    node = _late_node()
+    node.cb_work_area(Area)
+    _run_task(node, {256: [400], 257: [600], 258: [30], 266: [1]})
+    assert node.pub_write_fault.messages == [] and node._unconfirmed == {}
+
+
+def test_a_value_still_wrong_while_the_task_runs_is_reported_once():
+    node = _late_node()
+    node.cb_work_area(Area)
+    _run_task(node, {256: [1110], 257: [600], 258: [30], 266: [1]})
+    assert len(node.pub_write_fault.messages) == 1
+    text = "".join(node.pub_write_fault.messages[0])
+    assert "256(work_area) 보낸 값 400 · 로봇 값 1110" in text
+
+
+def test_registers_the_task_clears_itself_are_not_checked():
+    node = _late_node()
+    node.write_register("scan_go", 1)
+    assert node._unconfirmed == {}
+
+
+def test_a_refused_write_is_reported_only_while_connected():
+    node = make_node(map_data=AREA_MAP)
+    node.pub_write_fault = FakePublisher()
+    node._logger.debug = node._logger.info
+    node.robot_modbus.write_result = False
+    node.cb_work_area(Area)
+    assert node.pub_write_fault.messages == [] and node._logger.warnings == []
+    node._links["modbus"] = True
+    node.robot_modbus.get_register = lambda address: None
+    node.cb_work_area(Area)
+    assert node.pub_write_fault.messages == [], "막 끊긴 순간 — 읽기도 안 된다"
+    node.robot_modbus.get_register = lambda address: 3
+    node.cb_work_area(Area)
+    assert len(node.pub_write_fault.messages) == 1
+    assert node.robot_modbus.writes == [(256, 400)] * 3, "거절되면 플래그를 세우지 않는다"
+
+
+def test_the_alive_signal_is_passed_on_without_alarms():
+    node = make_node(map_data={"scale": AREA_MAP["scale"], "read": {},
+                               "write": {"rcs_alive": {"address": 364, "count": 1}}})
+    node.pub_write_fault = FakePublisher()
+    node._links["modbus"] = True
+    node.cb_rcs_alive(type("Msg", (), {"data": 7}))
+    node.robot_modbus.write_result = False
+    node.cb_rcs_alive(type("Msg", (), {"data": 8}))
+    assert node.robot_modbus.writes == [(364, 7), (364, 8)]
+    assert node.pub_write_fault.messages == [] and node._logger.warnings == []
+
+
+class FakeClient:
+    def __init__(self, accept, shown):
+        self.accept, self.shown, self.calls = accept, shown, 0
+
+    def write_single_register(self, address, value):
+        self.calls += 1
+        return self.accept
+
+    def read_holding_registers(self, address, count):
+        return [self.shown]
+
+
+def test_driver_tells_acceptance_from_read_back():
+    from elite_robot_controller.robot.robot_driver import Robot_modbus
+
+    modbus = Robot_modbus("127.0.0.1", 502)
+    assert modbus.set_register(256, 5) is False, "연결 전 — 소켓을 건드리지 않는다"
+    modbus.is_running = True
+    cases = ((True, 5, 5, (True, True)), (True, 0, 5, (True, False)),
+             (False, 5, 5, (False, False)), (True, 65535, -1, (True, True)))
+    for accept, shown, value, answer in cases:
+        modbus.client = FakeClient(accept, shown)
+        assert (modbus.set_register(256, value), modbus.confirmed) == answer

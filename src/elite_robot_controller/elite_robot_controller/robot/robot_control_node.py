@@ -137,6 +137,8 @@ class RobotControlNode(Node):
         self.pub_connected = self.create_publisher(Bool, 'robot/status/connected', 10)
         # 어느 포트가 끊겼는지 · 다시 붙었는지(2026-11-24) — 「끊김 30001(Primary): 까닭」 · 「다시 연결됨 …」.
         self.pub_link_detail = self.create_publisher(String, 'robot/status/link_detail', 10)
+        # 레지스터에 쓰지 못했거나, 태스크가 도는데도 보낸 값이 안 보일 때만 낸다(2026-12-22).
+        self.pub_write_fault = self.create_publisher(String, 'robot/status/write_fault', 10)
         # 로봇 태스크가 쓰는 스캔 진행 상태(290~298). 운영 UI의 격자 순회가
         # 이 값으로 한 셀의 완료(state==5 && finished==1)를 판정한다.
         self.pub_scan_state = self.create_publisher(Int32MultiArray, 'robot/status/scan_state', 10)
@@ -264,6 +266,8 @@ class RobotControlNode(Node):
         # 태스크는 이 값이 1 이어야 움직인다(dus5_init / dus5_goto_zero).
         self.create_subscription(
             Int32, 'robot/command/vehicle_ready', self.cb_vehicle_ready, 10)
+        # RCS 생존 신호(364) — RCS 가 1 초마다 값을 바꿔 보낸다. 밀린 옛 값은 필요 없어 한 개만 든다.
+        self.create_subscription(Int32, 'robot/command/rcs_alive', self.cb_rcs_alive, 1)
         # 마킹 자리 [u, v] mm (268~269). 마킹 태스크를 틀기 전에 쓴다.
         self.create_subscription(
             Float32MultiArray, 'robot/command/mark_target', self.cb_mark_target, 10)
@@ -452,6 +456,7 @@ class RobotControlNode(Node):
         self.publish_raw('scan_arc', self.pub_scan_arc)
         self.publish_raw('scan_segment', self.pub_scan_segment)
         self.publish_code('task_state', self.pub_task_state)
+        self._check_unconfirmed()
         self.publish_code('arm_park', self.pub_arm_park)
         self._watch_home()
         self._settle_arm_rest()
@@ -650,8 +655,70 @@ class RobotControlNode(Node):
         except Exception as exc:
             return False, f"[{name}] 레지스터 쓰기 실패: {exc}"
         if not ok:
-            return False, f"[{name}] 레지스터 {entry.address} 쓰기를 확인하지 못했습니다."
+            return False, f"[{name}] 레지스터 {entry.address} 쓰기 실패 — 로봇이 받지 않았습니다."
+        self._note_unconfirmed(name, entry.address, value)
         return True, f"[{name}] 레지스터 {entry.address} <- {value}"
+
+    # ---- 쓴 값 확인 (2026-12-22) ---------------------------------------------------
+    #: RCS 만 쓰고 태스크는 읽기만 하는 값 — 태스크가 돈 뒤 다시 읽어 본다.
+    #: 태스크도 쓰는 칸(267 · 276 · 278 · 360 등)은 값이 달라지는 것이 정상이라 보지 않는다.
+    CONFIRM_LATER = frozenset({
+        'linear_speed', 'speed_ratio', 'scan_speed_ratio', 'scan_probe_speed',
+        'home_joint', 'home_src', 'standby_joint', 'start_pose', 'pose_src',
+        'work_area', 'param_src', 'scan_pitch', 'scan_z_offset', 'scan_y_base',
+        'start_z', 'mark_target'})
+    #: 태스크가 실행 중으로 이만큼 이어진 뒤에 본다 [s].
+    CONFIRM_AFTER_S = 2.0
+
+    def _note_unconfirmed(self, name, address, value):
+        """쓰기는 받아들여졌는데 되읽은 값이 다르다 — 실패가 아니라 「태스크가 돌면 확인」으로 적어 둔다."""
+        waiting = self.__dict__.setdefault('_unconfirmed', {})
+        if getattr(self.robot_modbus, 'confirmed', True) or name not in self.CONFIRM_LATER:
+            waiting.pop(address, None)
+        else:
+            waiting[address] = (name, int(value))
+
+    def _check_unconfirmed(self):
+        """태스크가 돌기 시작했으면 적어 둔 칸을 한 번 다시 읽는다. 그래도 다르면 그때만 알린다.
+
+        다시 쓰지는 않는다 — 태스크가 도는 중에 작업 영역을 바꾸면 다음 줄부터 다른 값으로 간다.
+        """
+        waiting = self.__dict__.setdefault('_unconfirmed', {})
+        if self.__dict__.get('_last_codes', {}).get('task_state') != self._TASK_RUNNING:
+            self._task_running_since = None
+            return
+        now = time.monotonic()
+        if getattr(self, '_task_running_since', None) is None:
+            self._task_running_since = now
+        if not waiting or now - self._task_running_since < self.CONFIRM_AFTER_S:
+            return
+        wrong = []
+        for address, (name, value) in list(waiting.items()):
+            read = self.robot_modbus.get_register(address)
+            if read is None:
+                return                              # 통신이 끊겼다 — 다음에 다시
+            del waiting[address]
+            if read != value:
+                wrong.append(f"{address}({name}) 보낸 값 {value} · 로봇 값 {read}")
+        if wrong:
+            self._report_write_fault("로봇 태스크가 도는데도 보낸 값이 적용되지 않았습니다 — " + ", ".join(wrong))
+
+    def _report_write_fault(self, text):
+        """진짜 쓰기 실패만 RCS 에 올린다. 연결 전 · 끊긴 동안에는 연결 표시가 이미 말해 준다."""
+        self.get_logger().warn(text)
+        publisher = getattr(self, 'pub_write_fault', None)
+        if publisher is not None:
+            publisher.publish(String(data=text))
+
+    def _write_failed(self, message):
+        """토픽으로 받은 쓰기가 실패했다. 연결돼 있지 않으면 알리지 않는다 — 붙으면 RCS 가 다시 보낸다.
+
+        막 끊긴 순간에는 연결 표시가 아직 「연결됨」이다 — 읽기도 안 되면 끊긴 것으로 본다(연결 감시가 알린다).
+        """
+        if self._links["modbus"] and self.robot_modbus.get_register(500) is not None:
+            self._report_write_fault(message)
+        else:
+            self.get_logger().debug(message)
 
     def _write_service(self, name, value, response):
         """Trigger 서비스 응답에 쓰기 결과를 채운다."""
@@ -666,7 +733,7 @@ class RobotControlNode(Node):
         """토픽으로 받은 값을 레지스터에 쓰고 실패만 기록한다."""
         success, message = self.write_register(name, int(msg.data))
         if not success:
-            self.get_logger().warn(message)
+            self._write_failed(message)
 
     def cb_linear_speed(self, msg):
         self._write_topic('linear_speed', msg)
@@ -731,7 +798,8 @@ class RobotControlNode(Node):
             raw = int(round(float(value) / scale))
             ok = self.robot_modbus.set_register(entry.address + offset, raw)
             if not ok:
-                return False, f"[{name}] 레지스터 {entry.address + offset} 쓰기 실패"
+                return False, f"[{name}] 레지스터 {entry.address + offset} 쓰기 실패 — 로봇이 받지 않았습니다."
+            self._note_unconfirmed(name, entry.address + offset, raw)
         return True, f"[{name}] 레지스터 {entry.address}~{entry.address + entry.count - 1} 갱신"
 
     def _write_pose_topic(self, name, msg, flag_name='pose_src'):
@@ -742,11 +810,13 @@ class RobotControlNode(Node):
         """
         success, message = self.write_pose(name, list(msg.data))
         if not success:
-            self.get_logger().warn(message)
+            self._write_failed(message)
             return
         flag_entry = self.registers.write_entry(flag_name)
         if flag_entry.available:
-            self.robot_modbus.set_register(flag_entry.address, 1)
+            success, message = self.write_register(flag_name, 1)
+            if not success:
+                self._write_failed(message)
         else:
             self.get_logger().warn(f"[{name}] {flag_name} 주소가 설정되지 않았습니다.")
 
@@ -820,7 +890,7 @@ class RobotControlNode(Node):
         """좌·우 끝 이동높이 [0.1 mm] 두 개를 356 · 357 에 쓴다(플래그는 work_area 가 세운다)."""
         success, message = self.write_pose('scan_pitch', list(msg.data))
         if not success:
-            self.get_logger().warn(message)
+            self._write_failed(message)
 
     def cb_scan_z_offset(self, msg):
         """팔을 들어 스캔할 높이 [mm] 를 358 에 쓴다. 음수는 0 으로."""
@@ -845,13 +915,13 @@ class RobotControlNode(Node):
             return
         success, message = self.write_pose('start_z', [value, 1])
         if not success:
-            self.get_logger().warn(message)
+            self._write_failed(message)
 
     def cb_mark_target(self, msg):
         """마킹 자리 [u, v] (mm)를 268~269 에 쓴다."""
         success, message = self.write_pose('mark_target', list(msg.data))
         if not success:
-            self.get_logger().warn(message)
+            self._write_failed(message)
 
     def _load_task(self, param_name, response):
         """29999 `task -p <경로>` 로 태스크를 불러온다.
@@ -948,6 +1018,11 @@ class RobotControlNode(Node):
     def cb_mark_go(self, msg):
         """마킹 끝 신호(278)를 쓴다. 로봇이 통과하며 스스로 0 으로 지운다."""
         self._write_topic('mark_go', msg)
+
+    def cb_rcs_alive(self, msg):
+        """RCS 생존 신호(1 씩 도는 수)를 364 에 그대로 쓴다 — 스캔 태스크가 이 값이 멈추면 선다(v7, 2026-12-22)."""
+        # 못 써도 알리지 않는다 — 1 초 뒤 또 온다. 계속 못 쓰면 로봇이 스스로 서고, 끊김은 연결 감시가 알린다.
+        self.write_register('rcs_alive', int(msg.data))
 
     def cb_vehicle_ready(self, msg):
         """차량 고정 확인을 레지스터 309 에 그대로 전한다(1 고정 / 0 아님)."""

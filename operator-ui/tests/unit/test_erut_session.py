@@ -2116,27 +2116,30 @@ def test_battery_limit_is_skipped_when_off_unknown_or_reached(session):
     assert _codes(client, "prepare")[-1] == 202
 
 
-# ---- 시스템 모드 — 자동이 아니면 query 말고 409 E6101 (2026-12-03) ------------------------------
+# ---- 시스템 모드 — 자동이 아니면 query · 세우는 명령 말고 409 E6101 (2026-12-03 · 12-22) ------------------------------
 MANUAL = "차량 PLC 시스템 모드가 「코봇」(수동)입니다 — 차량 조작반에서 자동으로 바꾼 뒤 다시 하세요"
 
 
-def test_manual_or_unknown_system_mode_refuses_everything_but_query(session):
+def test_manual_or_unknown_system_mode_only_takes_query_and_stops(session):
     s, client, _seq = session
     s.system_mode_blocker = lambda: MANUAL
 
     _start(s, req_id="s-man")
     _prepare(s, req_id="p-man")
     s.handle_request(*_req("calibrate", req_id="c-man", diameter=2500, height=6000))
-    for action in ("pause", "resume", "abort", "home", "reset"):
+    for action in ("resume", "home", "reset"):
         s.handle_request(*_req(action, req_id=f"{action}-man"))
     refused = [r for r in client.res if r["action"] != "query"]
-    assert len(refused) == 8
+    assert len(refused) == 6
     for r in refused:
         assert r["status_code"] == 409, r["action"]
         assert (r["error"]["code"], r["error"]["name"]) == ("E6101", "BUSY"), r["action"]
         assert r["error"]["detail"] == MANUAL
     s.handle_request(*_req("query", req_id="q-man"))
     assert client.res[-1]["status_code"] == 200, "상태 묻기는 받는다"
+    for action in ("pause", "abort"):
+        s.handle_request(*_req(action, req_id=f"{action}-man"))
+        assert client.res[-1]["status_code"] == 200, "세우는 명령은 언제나 받는다"
 
 
 def test_a_malformed_request_is_still_400_before_the_mode_check(session):

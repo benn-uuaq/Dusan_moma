@@ -164,7 +164,7 @@ _SEQ_IDLE = (SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
 _WORKING_ACTIVITIES = frozenset({"calibrating", "preparing", "running", "marking", "paused", "initializing"})
 #: prepare · start 의 모재 지름이 원점을 잡을 때 받은 지름과 이만큼 넘게 다르면 지금
 #: 시스템 모드(PLC 자동 · 수동)와 상관없이 받는 요청 — 상태 묻기뿐이다(2026-12-03).
-MODE_FREE_ACTIONS = ("query",)
+MODE_FREE_ACTIONS = ("query", "pause", "abort")
 #: 일을 시작하는 요청 — 시스템 모드는 요청 자체 검사 뒤 상태 검사(_refuse_by_state)에서 본다(R-17).
 MODE_CHECKED_IN_STATE = ("calibrate", "prepare", "start", "mark")
 
@@ -320,6 +320,8 @@ class ErutSession(QObject):
     initialize_requested = pyqtSignal()
     # initialize 를 받았다 — 원점 · 끝낸 구역 등 이번 검사의 정보를 비운다(2026-12-16 사용자). 앱이 화면을 비운다.
     work_forgotten = pyqtSignal()
+    #: 멈춤 장애(stop · estop)가 났다 — 까닭. 앱이 움직이던 차량 · 리프트를 세우고 예약해 둔 로봇 출발을 버린다.
+    stop_fault = pyqtSignal(str)
     initialize_pause_requested = pyqtSignal()
     initialize_resume_requested = pyqtSignal()
     # 구역 마감(스캔은 끝났고 로봇이 홈으로 접는 중 · 마지막 높이면 리프트 0) 중 일시정지 · 재개(Q-62, 2026-12-16).
@@ -478,6 +480,9 @@ class ErutSession(QObject):
         self._home_timer = QTimer(self)
         self._home_timer.setSingleShot(True)
         self._home_timer.setInterval(HOME_TIMEOUT_MS)
+        self._broker_lost_timer = QTimer(self)
+        self._broker_lost_timer.setSingleShot(True)
+        self._broker_lost_timer.timeout.connect(self._on_broker_lost)
         self._home_timer.timeout.connect(lambda: self.finish_home(False, "HOME_TIMEOUT"))
 
     @property
@@ -499,12 +504,19 @@ class ErutSession(QObject):
         self._progress_timer.start()
 
     def stop(self) -> None:
-        for timer in (self._status_timer, self._contact_timer, self._progress_timer):
+        for timer in (self._status_timer, self._contact_timer, self._progress_timer, self._broker_lost_timer):
             timer.stop()
+
+    #: ERUT(브로커)에서 끊긴 뒤 이만큼 안에 다시 붙지 못하면 하던 일을 일시정지한다 [ms].
+    BROKER_LOST_PAUSE_MS = 10_000
 
     def _on_broker_connected(self, connected: bool) -> None:
         if not connected:
+            # 잠깐 끊긴 것은 넘긴다. 오래 끊기면 브릿지가 사라진 것과 같다 — 지켜볼 쪽이 없고 정지도 받을 수 없다
+            # (2026-12-22 — 예전에는 브릿지 offline 만 봐서, 통신이 끊기면 스캔이 끝까지 갔다).
+            self._broker_lost_timer.start(self.BROKER_LOST_PAUSE_MS)
             return
+        self._broker_lost_timer.stop()
         self.publish_info()
         self._status_sig = None
         self.publish_status()
@@ -734,6 +746,8 @@ class ErutSession(QObject):
                 return "calibrating"
             if self._paused_work == "initialize":
                 return "initializing"
+            if self._paused_work == "mark":
+                return "marking"
             if self._paused_work == "finish":
                 return "running"
             return _ACTIVITY_MAP.get(self.sequencer.resume_state, "running")
@@ -782,7 +796,7 @@ class ErutSession(QObject):
         """
         if self._paused_work in ("initialize", "finish"):
             return self.pause_settled()          # 거두는 일 · 구역 마감 — 서기만 하면 그대로 잇는다
-        if not (self._paused_work == "calibrate"
+        if not (self._paused_work in ("calibrate", "mark")
                 or self.sequencer.state is SequencerState.PAUSED):
             return False
         return self.pause_settled() and self.pause_holds_position()
@@ -825,8 +839,9 @@ class ErutSession(QObject):
             return
         if self._expired(req_id, action, timestamp):
             return
-        # 시스템 모드가 자동이 아니면 query 말고는 받지 않는다(2026-12-03). 일을 시작하는 네 요청은 요청
-        # 자체 검사(400 · 501) 뒤 상태 검사에서 본다(R-17) — 여기서는 나머지(pause · resume · abort · home ·
+        # 시스템 모드가 자동이 아니면 query 와 **세우는 명령**(pause · abort — 2026-12-22, 모드를 모를 때도 로봇은
+        # 세울 수 있어야 한다) 말고는 받지 않는다(2026-12-03). 일을 시작하는 네 요청은 요청
+        # 자체 검사(400 · 501) 뒤 상태 검사에서 본다(R-17) — 여기서는 나머지(resume · home ·
         # reset · mark_next …)를 막는다.
         if action not in MODE_FREE_ACTIONS + MODE_CHECKED_IN_STATE and self._refuse_by_mode(req_id, action, key):
             self.refresh_status()
@@ -1107,6 +1122,25 @@ class ErutSession(QObject):
 
     def resume_calibration_locally(self) -> bool:
         if self._paused_work == "calibrate":
+            self._paused_work = ""
+            self.refresh_status()
+            return True
+        return False
+
+    def pause_mark_locally(self) -> bool:
+        """RCS 가 ERUT 마킹을 세웠다(「일시정지」 · 차량 수동 전환 · 접근 감지) — ERUT 에는 paused 로 보인다.
+
+        ERUT pause 와 같은 상태라 ERUT resume 로도, RCS 「재개」로도 잇는다. 예전에는 RCS 만 세우고 ERUT 에는
+        marking 으로 남아 resume 이 409 로 거절됐다(2026-12-22).
+        """
+        if self._mark_req_id and not self._paused_work:
+            self._paused_work = "mark"
+            self.refresh_status()
+            return True
+        return False
+
+    def resume_mark_locally(self) -> bool:
+        if self._paused_work == "mark":
             self._paused_work = ""
             self.refresh_status()
             return True
@@ -1977,7 +2011,8 @@ class ErutSession(QObject):
         self.refresh_status()
 
     # ---- 우리 쪽에서 끊었을 때 ------------------------------------------------
-    def interrupt_active_job(self, code: int = 500, error: dict | None = None) -> None:
+    def interrupt_active_job(self, code: int = 500, error: dict | None = None,
+                             mark_progress: tuple[list, list] | None = None) -> None:
         """ERUT 가 시킨 일을 **우리 쪽에서** 끊었다(작업자 정지·장애·홈 이동).
 
         ERUT 가 모르는 사이에 끊겼으므로 반드시 알린다 — 안 오면 브릿지가 계속
@@ -1988,8 +2023,10 @@ class ErutSession(QObject):
           mark       → evt/complete(action=mark)    5xx {marked, failed}
           home       → evt/complete(action=home)    5xx
         까닭(error)은 걸린 장애의 번호다 — 장애가 아니라 RCS 화면에서 작업자가
-        멈췄으면 E9401 STOPPED_BY_OPERATOR.
+        멈췄으면 E9401 STOPPED_BY_OPERATOR. mark_progress 는 (찍은 점, 못 찍은 점) — 이미 찍은 점까지 실패로
+        알리면 ERUT 가 같은 자리에 다시 찍는다. 모르면 모두 못 찍은 것으로 낸다.
         """
+        marked, failed = mark_progress or ([], list(self._mark_ids))
         if error is None:
             op_code, op_name = E_OPERATOR_STOPPED
             error = self._fault_error() or make_error(
@@ -2011,7 +2048,7 @@ class ErutSession(QObject):
         if self._mark_req_id:
             self.client.publish_event(
                 "complete", self._mark_req_id, "mark", code, error,
-                marked=[], failed=list(self._mark_ids))
+                marked=list(marked), failed=list(failed))
             self._record_last(self._mark_req_id, "mark", code)
         if self._home_req_id:
             self.client.publish_event(
@@ -2084,6 +2121,7 @@ class ErutSession(QObject):
             self.interrupt_active_job(500, make_error(code, name, detail or None))
             if self.sequencer.state not in _SEQ_IDLE:
                 self.job_dropped.emit()
+            self.stop_fault.emit(str(detail or name))
         self.refresh_status()
 
     def _clear(self, code: str) -> bool:
@@ -2376,6 +2414,18 @@ class ErutSession(QObject):
             self.activity.emit("ERUT 브릿지가 온라인입니다.")
             return
         self.activity.emit("ERUT 브릿지가 오프라인입니다. 하던 일을 일시정지합니다.")
+        self._pause_unwatched_work()
+
+    def _on_broker_lost(self) -> None:
+        """ERUT 와의 통신이 끊긴 채 BROKER_LOST_PAUSE_MS 가 지났다 — ERUT 가 시킨 일이면 일시정지한다."""
+        if not self.has_work():
+            return
+        self.activity.emit(
+            f"ERUT 연결이 {self.BROKER_LOST_PAUSE_MS // 1000}초 넘게 끊겨 하던 일을 일시정지합니다 — "
+            "다시 붙으면 ERUT 나 「재개」로 잇습니다.")
+        self._pause_unwatched_work()
+
+    def _pause_unwatched_work(self) -> None:
         if self._calibrate_req_id and not self._paused_work:
             self._paused_work = "calibrate"
             self.calibration_stop_requested.emit()

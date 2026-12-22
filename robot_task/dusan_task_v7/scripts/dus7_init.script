@@ -224,8 +224,38 @@ end
 # 제어주기마다 도는 발행 스레드. 이 뒤로는 평범한 movel 을 써도
 # 이동 중 좌표가 계속 나간다.
 def pub_thread():
+  # RCS 생존 신호(364) 감시는 스레드 안의 지역 값으로만 한다 — 태스크를 틀 때마다 새로 센다.
+  rw_last = read_port_register(364, True)
+  rw_tp = controller_timestamp()
+  rw_quiet = 0
+  rw_on = False
   while (True):
     pub_rel()
+    # ---- RCS 가 죽으면 선다 (2026-12-22) ---------------------------------------
+    # RCS 는 1 초마다 364 를 바꿔 쓴다. RCS PC 가 꺼지거나 통신이 끊기면 아무도 정지를 보낼 수 없는데
+    # 예전에는 로봇이 끝까지 훑었다. 값이 15 초 동안 그대로면 299 = 10 · 290 = 9 를 쓰고 멈춘다.
+    #   - 값이 바뀌는 것을 **한 번 본 뒤부터** 본다 — 신호를 안 쓰는 옛 RCS 나 펜던트 단독 실행은 그대로 돈다.
+    #   - 시각이 뛰면(일시정지했다 이음 · 시계 맞춤) 그 구간은 세지 않는다.
+    #   - 다 훑고 홈으로 접는 중(5 · 13 · 12)이거나 이미 오류로 선 것(9)은 건드리지 않는다.
+    rw_tn = controller_timestamp()
+    rw_dt = rw_tn - rw_tp
+    rw_tp = rw_tn
+    if (rw_dt > 0 and rw_dt < 1.0):
+      rw_quiet = rw_quiet + rw_dt
+    end
+    rw_now = read_port_register(364, True)
+    if (rw_now != rw_last):
+      rw_last = rw_now
+      rw_quiet = 0
+      rw_on = True
+    end
+    rw_st = read_port_register(290, True)
+    if (rw_on == True and rw_quiet > 15.0 and rw_st != 5 and rw_st != 9 and rw_st != 12 and rw_st != 13):
+      write_port_register(288, 0)
+      write_port_register(299, 10)
+      write_port_register(290, 9)
+      halt()
+    end
     sync()
   end
 end
@@ -709,7 +739,7 @@ write_port_register(295, 0)
 ini_w1(296, pitch * 10)
 write_port_register(297, 0)
 write_port_register(298, 0)
-write_port_register(299, 0)  # 0=정상, 1/2/3=probe_c/l/r 접촉 실패, 4=호 없음, 5=마킹 접촉 실패, 6=스캔 중 눌림 유지 실패, 7=호 경로 역기구학 해 없음
+write_port_register(299, 0)  # 0=정상, 1/2/3=probe_c/l/r 접촉 실패, 4=호 없음, 5=마킹 접촉 실패, 6=스캔 중 눌림 유지 실패, 7=호 경로 역기구학 해 없음, 10=RCS 신호 끊김
 write_port_register(304, 0)
 write_port_register(305, 0)
 hm_flag()        # 276 = 지금 홈에 있는가

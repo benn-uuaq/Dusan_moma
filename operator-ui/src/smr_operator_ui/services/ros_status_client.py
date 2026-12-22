@@ -112,6 +112,9 @@ class RosTopics:
     # 차량 고정 확인(레지스터 309). 차량 정지·아웃트리거 고정·리프트 정지를
     # RCS 가 확인해 1 을 쓴다. 로봇은 1 이어야 움직인다.
     VEHICLE_READY = "robot/command/vehicle_ready"
+    # RCS 생존 신호(레지스터 364) — v7 태스크는 이 값이 멈추면 스스로 선다(2026-12-22).
+    RCS_ALIVE = "robot/command/rcs_alive"
+    WRITE_FAULT = "robot/status/write_fault"
     JOG_TCP = "robot/command/jog_tcp"
     # 디지털 출력 하나 켜고 끄기: [번호, 값].
     DIGITAL_OUT_CMD = "robot/command/digital_out"
@@ -155,6 +158,8 @@ class RosStatusClient(QObject):
     control_method_changed = pyqtSignal(int, str)
     operation_mode_changed = pyqtSignal(int, str)
     alarm_received = pyqtSignal(str)
+    #: 로봇 레지스터에 쓰지 못했다 — 연결된 채 거절됐거나 태스크가 도는데도 보낸 값이 안 보인다(2026-12-22).
+    write_fault = pyqtSignal(str)
     connected_changed = pyqtSignal(bool)
     #: 「끊김 30001(Primary): 까닭」 · 「다시 연결됨 30001(Primary)」 · 「연결됨」(2026-11-24).
     link_detail_changed = pyqtSignal(str)
@@ -365,6 +370,9 @@ class RosStatusClient(QObject):
                 String, RosTopics.LINK_DETAIL, lambda msg: self.link_detail_changed.emit(str(msg.data)), 10
             )
             self._node.create_subscription(
+                String, RosTopics.WRITE_FAULT, lambda msg: self.write_fault.emit(str(msg.data)), 10
+            )
+            self._node.create_subscription(
                 Int32MultiArray, RosTopics.SCAN_STATE, self._on_scan_state, 10
             )
             self._node.create_subscription(
@@ -430,6 +438,7 @@ class RosStatusClient(QObject):
                 "mark_go": self._node.create_publisher(Int32, RosTopics.MARK_GO, 10),
                 "vehicle_ready": self._node.create_publisher(
                     Int32, RosTopics.VEHICLE_READY, 10),
+                "rcs_alive": self._node.create_publisher(Int32, RosTopics.RCS_ALIVE, 1),
                 "digital_out": self._node.create_publisher(
                     Int32MultiArray, RosTopics.DIGITAL_OUT_CMD, 10),
             }
@@ -538,6 +547,18 @@ class RosStatusClient(QObject):
             return True
         self._vehicle_ready_last = ready
         publisher.publish(Int32(data=1 if ready else 0))
+        return True
+
+    def send_rcs_alive(self) -> bool:
+        """RCS 생존 신호를 한 번 보낸다(1~30000 을 돈다). 1 초마다 부른다 — 통신 기록에는 남기지 않는다.
+
+        제어 노드가 이 칸을 모르면(옛 노드) 보내지 않는다 — 로봇 태스크는 바뀌는 것을 못 보면 감시하지 않는다.
+        """
+        publisher = self._publishers.get("rcs_alive")
+        if publisher is None or not self.writable("rcs_alive"):
+            return False
+        self._rcs_alive = getattr(self, "_rcs_alive", 0) % 30000 + 1
+        publisher.publish(Int32(data=self._rcs_alive))
         return True
 
     def send_digital_out(self, index: int, on: bool) -> bool:
