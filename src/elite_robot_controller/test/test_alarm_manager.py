@@ -15,21 +15,21 @@ def test_same_alarm_reported_again_after_dedup_window():
     mgr = AlarmManager(dedup_window=2.0)
     alarm = AlarmData(msg="PROBE_R: NO IK SOLUTION")
 
-    with patch("elite_robot_controller.robot.robot_driver.time.time", return_value=1000.0):
+    with patch("elite_robot_controller.robot.robot_driver.time.monotonic", return_value=1000.0):
         assert mgr.process(alarm) is True
 
     # 창 안에서 같은 알람이 또 오면(패킷이 쪼개져 들어온 경우 등) 눌러야 한다.
-    with patch("elite_robot_controller.robot.robot_driver.time.time", return_value=1000.5):
+    with patch("elite_robot_controller.robot.robot_driver.time.monotonic", return_value=1000.5):
         assert mgr.process(alarm) is False
 
     # 창이 지난 뒤 같은 알람이 다시 발생하면 새로 알려야 한다 — 예전 버그는
     # 여기서 영원히 False였다.
-    with patch("elite_robot_controller.robot.robot_driver.time.time", return_value=1003.0):
+    with patch("elite_robot_controller.robot.robot_driver.time.monotonic", return_value=1003.0):
         assert mgr.process(alarm) is True
 
 
 def test_different_alarms_are_never_deduped_against_each_other():
     mgr = AlarmManager(dedup_window=2.0)
-    with patch("elite_robot_controller.robot.robot_driver.time.time", return_value=1000.0):
+    with patch("elite_robot_controller.robot.robot_driver.time.monotonic", return_value=1000.0):
         assert mgr.process(AlarmData(msg="A")) is True
         assert mgr.process(AlarmData(msg="B")) is True

@@ -511,7 +511,7 @@ class AlarmManager:
 
     def process(self, alarm):
         key = (alarm.code, alarm.sub, alarm.msg)
-        now = time.time()
+        now = time.monotonic()          # 시스템 시각이 뒤로 가도 재발한 알람을 거르지 않게
         last = self._last_seen.get(key)
         if last is not None and (now - last) < self.dedup_window:
             return False

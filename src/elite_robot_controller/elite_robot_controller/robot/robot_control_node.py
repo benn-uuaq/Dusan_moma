@@ -4,6 +4,7 @@ import threading
 import time
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from std_msgs.msg import Bool, String, Int32, Int32MultiArray, Float32MultiArray
 from std_srvs.srv import Trigger
@@ -292,7 +293,9 @@ class RobotControlNode(Node):
         self.create_service(Trigger, 'robot/dashboard/load_scan_task', self.cb_load_scan_task)
 
         # 10Hz 주기로 모드버스 데이터 갱신 및 30001 알람 수집
-        self.timer = self.create_timer(0.1, self.update_robot_loop)
+        # 기본 타이머는 시스템 시계라 시각이 뒤로 가면 그만큼 폴링이 멈춘다 — 단조 시계로 돌린다(2026-12-23).
+        self.timer = self.create_timer(0.1, self.update_robot_loop,
+                                       clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info("[DEBUG]] ELITE Robot 제어 ROS2 노드가 활성화되었습니다.")
 
         # 기동 시 한 번 붙어 본다. 실패해도 노드는 살아 있어야 운영 UI에서
