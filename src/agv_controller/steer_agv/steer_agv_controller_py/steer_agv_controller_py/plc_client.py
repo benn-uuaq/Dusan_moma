@@ -43,8 +43,8 @@ class FastFeedback:
 
     @property
     def lift_parked(self) -> bool:
-        """아웃트리거 해제에는 실제 높이 0 mm와 리프트 정지 피드백이 모두 필요하다."""
-        return self.lift_height_m == 0.0 and not self.lift_busy
+        """아웃트리거 해제에는 실제 높이 0 mm 이하(처진 음수 포함)와 리프트 정지 피드백이 모두 필요하다."""
+        return self.lift_height_m <= 0.0 and not self.lift_busy
 
     def permits_initialization(self, stop_speed_tolerance):
         if self.state not in (0, 2):

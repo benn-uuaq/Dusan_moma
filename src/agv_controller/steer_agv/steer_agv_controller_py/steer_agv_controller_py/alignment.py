@@ -10,7 +10,7 @@ from .plc_client import PlcCodec
 
 @dataclass(frozen=True)
 class MarkerObservation:
-    stamp: float  # ROS 촬영 시각(초)
+    stamp: float  # 촬영 시각(초, 단조 시계)
     error_x: float
     pose: tuple[float, float, float]  # 마커 지면 좌표계에서 본 차체 자세
 

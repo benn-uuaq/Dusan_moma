@@ -168,6 +168,13 @@ def test_drive_manual_survives_ready_edges_and_stops_on_estop(monkeypatch):
     assert writes == [(120, 1), (120, 0)]
 
 
+@pytest.mark.parametrize("height_mm, busy, parked", [(0, 0, True), (-1, 0, True), (-12, 0, True), (1, 0, False), (-12, 1, False)])
+def test_release_is_allowed_at_or_below_zero(height_mm, busy, parked):
+    words = [0] * 40
+    words[26], words[27], words[33] = height_mm & 0xFFFF, 0xFFFF if height_mm < 0 else 0, busy
+    assert PlcCodec.decode_fast_data(tuple(words)).lift_parked is parked
+
+
 @pytest.mark.parametrize("change", [{"lift_height_m": 0.001}, {"lift_busy": True}])
 def test_release_is_revoked_until_new_request_after_lift_motion(monkeypatch, change):
     client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True)

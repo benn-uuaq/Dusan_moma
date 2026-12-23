@@ -241,6 +241,12 @@ def test_automatic_lift_requires_hold_throughout_motion():
     words = jobs.outputs(stopped, None, 0., 0.01)
     jobs.apply_lift_stop(words, stopped)
     assert jobs.lift is None and words[108] == 0
+    # 0 아래로 처진 높이에서 멈춰도 오류 없이 0 mm로 고정한다.
+    jobs.set_lift("low", 0.1, 0.1, held)
+    low = replace(s, fast=replace(stopped.fast, lift_height_m=-0.012))
+    words = jobs.outputs(low, None, 0., 0.01)
+    jobs.apply_lift_stop(words, low)
+    assert jobs.lift is None and words[108] == 0
     jobs.set_lift("paused", 0.1, 0.1, held)
     jobs.outputs(replace(s, fast=replace(held.fast, lift_busy=True)), None, 0., 0.01)
     jobs.outputs(replace(s, fast=replace(held.fast, state=4)), None, 0., 0.01)
@@ -269,6 +275,23 @@ def test_manual_lift_uses_outrigger_feedback_until_completion(mode):
     with pytest.raises(ValueError, match="DM025"):
         jobs.set_manual(request, released, 0.2)
     assert jobs.lift_state == "STOP"
+
+
+@pytest.mark.parametrize("height_m", [-0.012, 0., 0.3])
+def test_outrigger_clamp_does_not_depend_on_lift_height(height_m):
+    """처진(음수) 리프트를 초기화로 되돌리려면 먼저 고정할 수 있어야 한다."""
+    jobs = JobManager(dict(max_lift_height=1.5, lift_tolerance=0.003, manual_timeout=0.4, stop_speed_tolerance=0.005))
+    s = snapshot()
+    low = replace(s, fast=replace(s.fast, mode=0, state=0, outrig=False, lift_height_m=height_m))
+    request = SimpleNamespace(cmd_mv_lift=0, lift_height=0., cmd_init=0, cmd_outrg_set=2,
+                              cmd_mv_fwd=False, cmd_mv_rear=False, cmd_trn_left=False, cmd_trn_right=False)
+    jobs.set_manual(request, low, 0.)
+    assert jobs.outrigger_request.address == 126
+    jobs.clear_manual()
+    fixed = replace(low, fast=replace(low.fast, outrig=True))
+    request.cmd_outrg_set, request.cmd_init = 0, 1
+    jobs.set_manual(request, fixed, 0.)
+    assert jobs.init_request is not None and not jobs.init_request.done()
 
 
 def test_lift_state_tracks_dm033_for_the_current_job():

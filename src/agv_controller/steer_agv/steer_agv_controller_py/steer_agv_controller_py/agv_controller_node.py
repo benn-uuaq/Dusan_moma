@@ -8,6 +8,7 @@ from geometry_msgs.msg import PointStamped, PoseStamped
 from message_filters import Subscriber, TimeSynchronizer
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
+from rclpy.clock import Clock, ClockType
 from rclpy.parameter import Parameter
 from rclpy.node import Node
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
@@ -76,7 +77,7 @@ class AgvControllerNode(Node):
             self.create_timer(1.0, self.discover_debug_topics)
         self.add_on_set_parameters_callback(self.validate_parameters)#파라미터 변경요청 검사 함수 지정
         self.observation = None
-        self.marker_received_at = 0.0
+        self.marker_stamp = None  # 마지막으로 받은 관측의 ROS 촬영 시각(중복·역순 거르기)
         self.marker_sync = TimeSynchronizer([
             Subscriber(self, PointStamped, cfg["qr_topic"]),
             Subscriber(self, PoseStamped, cfg["marker_pose_topic"]),
@@ -95,8 +96,11 @@ class AgvControllerNode(Node):
         self._dm_monitor = self.create_publisher(DiagnosticArray, "/vehicle/plc_dm", 1)#ui에 주는 plc raw data 토픽
         self.job_feedback = self.create_publisher(DiagnosticStatus, cfg["job_feedback_topic"], JOB_QOS)
         self._plc = None
-        self.create_timer(0.01, self.control_tick)
-        self.create_timer(0.1, self._publish_status)
+        # 기본 타이머는 시스템 시계를 쓴다. 시간 동기화로 시계가 뒤로 가면 그만큼 제어 주기가 멈춰
+        # command_timeout에 걸리고 주행이 오류 없이 STOP된다. 단조 시계로 돌린다.
+        steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.01, self.control_tick, clock=steady)
+        self.create_timer(0.1, self._publish_status, clock=steady)
         for name, kind, handler in (
             ("set_job", SetJob, self.set_job),
             ("parameters", SetParms, self.set_geometry_parameters),
@@ -195,23 +199,24 @@ class AgvControllerNode(Node):
     def marker_observed(self, point, pose):
         """같은 프레임의 광학 X와 마커 기준 AGV 자세만 정렬에 사용한다."""
         stamp = point.header.stamp.sec + point.header.stamp.nanosec * 1e-9
-        if self.observation and self.observation.stamp >= stamp:
+        now = self.get_clock().now().nanoseconds * 1e-9
+        # 앞 관측의 시각이 지금보다 미래면 시스템 시계가 뒤로 간 것이다. 역순으로 보지 않고 새 관측을 받는다.
+        if stamp > now or self.marker_stamp is not None and stamp <= self.marker_stamp <= now:
             return
         p, q = pose.pose.position, pose.pose.orientation
         if (point.header.frame_id != self.config["optical_frame"] or pose.header.frame_id != self.config["marker_frame"]
                 or not all(map(isfinite, (point.point.x, point.point.z, p.x, p.y, q.z, q.w)))
                 or point.point.z <= 0 or abs(q.z*q.z + q.w*q.w - 1) > 0.001):
-            self.observation = None
+            self.observation = self.marker_stamp = None
             return
         yaw = atan2(2*q.z*q.w, 1-2*q.z*q.z)
-        self.observation = MarkerObservation(stamp, point.point.x, (p.x, p.y, yaw))
-        self.marker_received_at = monotonic()
+        self.marker_stamp = stamp
+        # 이후의 신선도·정착 시간은 시스템 시계 변경에 흔들리지 않게 단조 시계 촬영 시각으로 잰다.
+        self.observation = MarkerObservation(monotonic() - (now - stamp), point.point.x, (p.x, p.y, yaw))
 
     def fresh_marker(self):
         obs = self.observation
-        timeout = self.config["align_marker_timeout"]
-        if (obs and monotonic() - self.marker_received_at <= timeout
-                and 0 <= self.get_clock().now().nanoseconds * 1e-9 - obs.stamp <= timeout):
+        if obs and monotonic() - obs.stamp <= self.config["align_marker_timeout"]:
             return obs
         return None
 

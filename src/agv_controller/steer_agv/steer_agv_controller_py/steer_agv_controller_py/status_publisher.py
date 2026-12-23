@@ -194,6 +194,7 @@ def plc_status(
         "life": fast.life,
         "mode": fast.mode,
         "state": fast.state,
+        "busy": fast.busy,
         "error_code": fast.error_code,
         "estop": fast.estop,
         "outrig": fast.outrig,

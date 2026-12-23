@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PointStamped, PoseStamped
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
@@ -71,7 +72,8 @@ class MarkerLocalizer(Node):
         self.qr_pub = self.create_publisher(PointStamped, cfg["qr_topic"], 1)
         self.camera_status_pub = self.create_publisher(Bool, "/vehicle/marker_camera/available", 1)
         self.camera = Camera(cfg["device"], cfg["baudrate"], self.size, self.get_clock(), self.get_logger())
-        self.create_timer(1/20, self.tick)
+        # 시스템 시계가 뒤로 가도 카메라 신호가 끊기지 않게 단조 시계로 돌린다.
+        self.create_timer(1/20, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.camera.thread.start()
 
     def publish_image(self, publisher, image, stamp):

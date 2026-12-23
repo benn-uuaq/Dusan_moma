@@ -4,12 +4,15 @@ import socketserver
 import struct
 import threading
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 import rclpy
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PointStamped, PoseStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
@@ -56,6 +59,10 @@ class MockPlc(socketserver.StreamRequestHandler):
                         state, speed = 0, 0
                     words[:3] = [int(now*1000) % 65536, self.server.mode, state]
                     words[25] = int(state == 2 if self.server.mode == 2 else self.server.manual_outrig)
+                    if getattr(self.server, "auto_outrig", None) is not None:
+                        words[25] = int(self.server.auto_outrig)
+                    if getattr(self.server, "initializing", False):
+                        words[2], words[3] = 16, 1  # 초기화 동안 INITIALIZE · AGV_BUSY
                     words[31] = int(self.server.auto_ready)
                     words[32] = speed & 0xffff
                     words[33] = int(self.server.lift_busy)
@@ -198,7 +205,7 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
             optical.publish(point)
             ground.publish(pose)
 
-        camera = peer.create_timer(0.05, marker)
+        camera = peer.create_timer(0.05, marker, clock=Clock(clock_type=ClockType.STEADY_TIME))
         until(lambda: controller.fresh_marker())
         def start_align(job_id):
             return call(MeasureLap, "measure_lap", job_id=job_id, mode="ALIGN", speed=0.03, standoff=0.9)
@@ -408,14 +415,14 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: statuses[-1].lift_h == 0.097 and statuses[-1].lift_state == "FINISH")
         assert call(ManualCommand, "manual_command", cmd_mv_lift=1, lift_height=0.1).success
         assert controller.jobs.lift is None
-        for height_mm in (97, 1, -1):
+        for height_mm in (97, 1):
             server.lift_feedback_mm = height_mm
             until(lambda: controller.sample().fast.lift_height_m == height_mm / 1000)
             result = call(ManualCommand, "manual_command", cmd_outrg_set=1)
             assert not result.success and "DM026~027" in result.message
         assert (127, 1) not in server.writes
-        server.lift_feedback_mm = 0
-        until(lambda: controller.sample().fast.lift_height_m == 0)
+        server.lift_feedback_mm = -12  # 0 아래로 처져 있어도 해제한다
+        until(lambda: controller.sample().fast.lift_height_m == -0.012)
         assert call(ManualCommand, "manual_command", cmd_outrg_set=1).success
         until(lambda: server.writes.count((127, 1)) == 1)
         assert server.registers[127] == 0
@@ -491,3 +498,114 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
     assert any(r["last_tx_DM106_ack"] == "OK" and float(r["RR_distance_m"]) < 0 for r in reverse)
     assert any(r["requested_DM103"] == "2" and abs(float(r["remaining_m"])) <= 0.005 for r in reverse)
     assert reverse[-1]["phase"] == "end"
+
+
+def test_auto_initialization_after_a_hold_job_then_finish(monkeypatch, tmp_path):
+    """작업 끝 정리: HOLD → 리프트 0 → 초기화(AGV_BUSY 1→0, 리프트 ±50 mm) → STOP·고정 유지 → FINISH로 해제."""
+    monkeypatch.setattr("steer_agv_controller_py.plc_client.read_cpu_temperature_word", lambda: 527)
+    monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "163")
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), MockPlc)
+    for name, value in dict(registers={}, writes=[], mode=2, obstacle=0, hold_finish_feedback=False, auto_ready=True,
+                            coast_mm=0, wheel_speed_override=None, guide_done=0, manual_outrig=False, drop_reads=False,
+                            lift_feedback_mm=-12, lift_busy=False, manual_height_mm=0, reject_reset=False,
+                            reset_failures=0, auto_outrig=None, initializing=False).items():
+        setattr(server, name, value)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    rclpy.init(args=["--ros-args", "-p", "plc_enabled:=true", "-p", "plc_writes_enabled:=true",
+                     "-p", "plc_host:=127.0.0.1", "-p", f"plc_port:={server.server_address[1]}",
+                     "-p", f"debug_log_dir:={tmp_path}"])
+    controller = AgvControllerNode()
+    peer = Node("steer_agv_init_peer")
+    executor = SingleThreadedExecutor()
+    executor.add_node(controller)
+    executor.add_node(peer)
+    statuses, busy = [], []
+    peer.create_subscription(RobotStatus, "/vehicle/robot_status", statuses.append, 10)
+    peer.create_subscription(DiagnosticArray, "/diagnostics", lambda m: busy.extend(
+        v.value for item in m.status for v in item.values if v.key == "busy"), 10)
+
+    def until(check, timeout=6):
+        deadline = monotonic() + timeout
+        while not check():
+            assert monotonic() < deadline, (statuses[-1:] or server.registers)
+            executor.spin_once(timeout_sec=0.02)
+
+    def call(kind, name, **fields):
+        client = peer.create_client(kind, "/vehicle/"+name)
+        until(client.service_is_ready)
+        future = client.call_async(kind.Request(**fields))
+        until(future.done)
+        return future.result()
+
+    try:
+        until(lambda: statuses and statuses[-1].state == "STOP" and busy)
+        # 시스템 시계가 뒤로 가도 제어·상태 주기가 멈추지 않아야 한다.
+        assert [t.clock.clock_type for t in controller.timers
+                if t.timer_period_ns in (10_000_000, 100_000_000)] == [ClockType.STEADY_TIME] * 2
+        # 처진 리프트(-12 mm)로도 거리 0 작업으로 고정한다.
+        assert call(SetJob, "set_job", job_id="hold", set_dist=0.0, set_speed=0.0, radius=1.0, standoff=1.0).success
+        until(lambda: call(RobotControl, "robot_control", state="RUNNING").success)
+        until(lambda: statuses[-1].state == "HOLD" and statuses[-1].hold == "SET")
+        assert call(SetMvLift, "lift_control", job_id="zero", set_height=0.0, set_speed=0.1).success
+        until(lambda: statuses[-1].lift_state == "RUNNING")
+        server.lift_feedback_mm, server.lift_busy = 0, False
+        until(lambda: statuses[-1].lift_state == "FINISH")
+
+        assert call(ManualCommand, "manual_command", cmd_init=1).success
+        until(lambda: (105, 1) in server.writes)
+        server.auto_outrig, server.initializing, server.lift_busy = True, True, True
+        until(lambda: statuses[-1].state == "INITIALIZE" and busy[-1] == "True")
+        first = len(server.writes)
+        for height_mm in (50, -50, 0):
+            server.lift_feedback_mm = height_mm
+            until(lambda: statuses[-1].lift_h == height_mm / 1000)
+            assert statuses[-1].error_code == 0, "초기화 동안의 음수 높이는 오류가 아니다"
+        assert not call(SetMvLift, "lift_control", job_id="busy", set_height=0.1, set_speed=0.1).success
+        assert not call(SetJob, "set_job", job_id="busy", set_dist=0.1, set_speed=0.1, radius=1.0).success
+        assert not call(RobotControl, "robot_control", state="FINISH").success
+        server.initializing = server.lift_busy = False
+        until(lambda: statuses[-1].state == "STOP" and busy[-1] == "False")
+        assert statuses[-1].hold == "SET" and statuses[-1].error_code == 0, "고정은 그대로 — 로봇이 파킹할 수 있다"
+        moves = [w for w in server.writes[first:] if w[0] in (105, 108, 124, 126, 127) or w[0] in (103, 106) and w[1]]
+        assert moves == [], "초기화 중에는 리프트·주행·아웃트리거를 건드리지 않는다"
+
+        assert call(RobotControl, "robot_control", state="FINISH").success
+        until(lambda: server.registers[103] == 32)
+        server.auto_outrig = False
+        until(lambda: statuses[-1].state == "FINISH" and statuses[-1].hold == "RELEASE")
+        assert statuses[-1].error_code == 0
+    finally:
+        controller.close()
+        executor.shutdown()
+        peer.destroy_node()
+        controller.destroy_node()
+        rclpy.shutdown()
+        server.shutdown()
+        server.server_close()
+
+
+def test_marker_observations_survive_a_system_clock_step():
+    """시스템 시계가 뒤로 가도 새 관측을 받고, 역순·중복·오래된 관측은 그대로 거른다."""
+    clock = {"now": 100.0}
+    node = SimpleNamespace(
+        observation=None, marker_stamp=None,
+        config=dict(optical_frame="cam", marker_frame="tag", align_marker_timeout=0.3),
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=round(clock["now"] * 1e9))))
+
+    def see(stamp, x):
+        point, pose = PointStamped(), PoseStamped()
+        point.header.frame_id, pose.header.frame_id = "cam", "tag"
+        point.header.stamp = Time(nanoseconds=round(stamp * 1e9)).to_msg()
+        point.point.x, point.point.z, pose.pose.orientation.w = x, 0.9, 1.0
+        AgvControllerNode.marker_observed(node, point, pose)
+        fresh = AgvControllerNode.fresh_marker(node)
+        return fresh and fresh.error_x
+
+    assert see(99.95, 0.01) == 0.01
+    assert see(99.95, 0.02) == 0.01 and see(99.90, 0.03) == 0.01, "중복·역순은 버린다"
+    clock["now"] = 98.3                       # 시계가 1.7초 뒤로 갔다
+    assert see(100.01, 0.04) == 0.01, "바뀌기 전에 찍힌 미래 시각은 쓰지 않는다"
+    assert see(98.25, 0.05) == 0.05, "바뀐 시계의 새 관측을 바로 받는다"
+    clock["now"] = 99.0
+    assert see(98.5, 0.06) is None, "찍은 지 0.3초 넘은 관측은 쓰지 않는다"

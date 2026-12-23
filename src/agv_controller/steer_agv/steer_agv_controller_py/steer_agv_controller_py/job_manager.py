@@ -189,7 +189,8 @@ class JobManager:
     def apply_lift_stop(self, words, sample):
         """리프트 중단 시 현재 높이를 목표값으로 고정해 낙하·추가 이동을 막는다."""
         if self.halt_lift:
-            self.hold_height = PlcCodec.encode_scaled(sample.fast.lift_height_m, 1000)
+            # DM108은 UINT라 음수를 쓸 수 없다. 0 아래로 처진 높이는 0 mm로 고정한다.
+            self.hold_height = PlcCodec.encode_scaled(max(sample.fast.lift_height_m, 0.0), 1000)
             self.halt_lift = False
         if self.hold_height is not None:
             words[108] = self.hold_height
@@ -249,7 +250,7 @@ class JobManager:
             raise ValueError("initialization write pending")
         if r.cmd_outrg_set:
             if r.cmd_outrg_set == 1 and not f.lift_parked:
-                raise ValueError("outrigger release requires lift height 0 mm (DM026~027) and idle lift (DM033=0)")
+                raise ValueError("outrigger release requires lift height 0 mm or below (DM026~027) and idle lift (DM033=0)")
             if r.cmd_mv_lift or max(abs(w.speed_mps) for w in f.wheels) > self.config["stop_speed_tolerance"]:
                 raise ValueError("outrigger requires stationary wheels and no simultaneous lift request")
             # 수동 디버깅: DM025가 이미 고정이면 리프트 완료 대기 중에도 고정을 다시 보낼 수 있다.
