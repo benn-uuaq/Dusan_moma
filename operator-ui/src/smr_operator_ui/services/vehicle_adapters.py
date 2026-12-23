@@ -278,6 +278,9 @@ class VehicleAmrAdapter(_JobStep):
     COMMAND = "set_job"
     #: 도착 허용 오차 [m] — AGV 노드는 5 mm 안에서 서면 도착으로 친다(distance_tolerance 0.005).
     TOLERANCE_M = 0.006
+    #: 목표 거리에서 이 속도[m/s] 아래로 이만큼[s] 서 있으면 차량이 아웃트리거를 내리는 중으로 본다(2026-12-23).
+    ARRIVED_SPEED_MPS = 0.005
+    ARRIVED_SETTLE_S = 0.5
 
     #: 제한 시간 = TIMEOUT_MS + 달릴 시간 × 이 배수 — 주행 속도가 느리거나(기본 0.1 m/s) 한 바퀴
     #: (캘리브레이션)처럼 먼 이동이 고정 120 초에 걸려 실패하지 않게(2026-11-12).
@@ -300,6 +303,8 @@ class VehicleAmrAdapter(_JobStep):
         self._coast_job = ""
         #: 이번 move_to 로 차량에 보낸 작업(없으면 "") — 세울 때 이것만 따라간다(지난 이동의 작업은 아니다).
         self._live_job = ""
+        self._stopped_since: float | None = None      # 목표 거리에 서기 시작한 때(monotonic)
+        self._securing_told = False                   # 이번 이동에서 「아웃트리거 고정 중」을 알렸다
 
     #: AGV 노드가 받는 가장 느린 주행 속도 [m/s](agv_math.MIN_DRIVE_SPEED_MPS, 2026-11-30) — 더 느리면
     #: SetJob · ALIGN 을 거절한다. 전체 속도 비율을 낮춰도 이 아래로는 보내지 않는다.
@@ -363,6 +368,7 @@ class VehicleAmrAdapter(_JobStep):
         speed = self.effective_speed_mps
         travel_ms = (abs(delta_mm) / 1000.0 / speed * 1000.0 * self.TRAVEL_MARGIN
                      if speed > 0 else 0.0)
+        self._stopped_since, self._securing_told = None, False
         # 차량에 보내는 것은 지금 자리에서의 거리(set_dist)다 — 알림에도 그 값을 보인다(2026-12-10).
         self._begin(label or f"{target:g}{unit}",
                     int(timeout_ms) if timeout_ms else self.TIMEOUT_MS + int(travel_ms),
@@ -397,6 +403,7 @@ class VehicleAmrAdapter(_JobStep):
         travel_ms = (remaining_mm / 1000.0 / speed * 1000.0 * self.TRAVEL_MARGIN
                      if speed > 0 else 0.0)
         self._begin(f"{label} (재개)", self.TIMEOUT_MS + int(travel_ms))
+        self._stopped_since, self._securing_told = None, False
         self._running_seen = False
         self._run_pending = True
         self._try_run(self._client.last_status)
@@ -448,6 +455,28 @@ class VehicleAmrAdapter(_JobStep):
             self._coast_job = self._live_job = ""
             self.position_changed.emit(self._position)
             self._finish(True)
+            return
+        self._tell_securing(status, mv_m)
+
+    def _tell_securing(self, status: dict, mv_m: float) -> None:
+        """목표 거리에 섰는데 아직 HOLD 가 아니다 — 차량이 아웃트리거를 내리는 중이라고 한 번 알린다(2026-12-23 사용자).
+
+        PLC 는 아웃트리거가 고정된 뒤에야 HOLD 를 보고해, 그동안 알림이 「AMR → …」(차량 이동)에 머물렀다. 알리기만
+        한다 — 도착 판정(HOLD)은 그대로다.
+        """
+        if self._securing_told or not self._running_seen:
+            return
+        if (abs(mv_m - self._set_dist) > self.TOLERANCE_M or status.get("hold") == "SET"
+                or status.get("state") not in ("RUNNING", "STOP")
+                or abs(float(status.get("speed", 0.0) or 0.0)) > self.ARRIVED_SPEED_MPS):
+            self._stopped_since = None
+            return
+        now = time.monotonic()
+        if self._stopped_since is None:
+            self._stopped_since = now
+        if now - self._stopped_since >= self.ARRIVED_SETTLE_S:
+            self._securing_told = True
+            self.activity.emit("[차량] 이동 완료 — 아웃트리거 고정 중입니다.")
 
 
 class VehicleOutriggerAdapter(_JobStep):
@@ -715,7 +744,8 @@ class VehicleLiftAdapter(_VehicleStep):
         if vehicle_auto(self._client) and not vehicle_held(status):
             return                             # HOLD 가 아니면 차량이 이미 리프트를 세웠다
         self._count += 1
-        self._client.lift(f"RCS-L{self._count:04d}", self._position / 1000.0, self._speed())
+        # 0 mm 아래(음수)는 차량이 거절한다(lift height out of range) — 0 mm 에 세운다(2026-12-23).
+        self._client.lift(f"RCS-L{self._count:04d}", max(self._position, 0.0) / 1000.0, self._speed())
 
     def _track(self, status: dict) -> None:
         self._position = float(status.get("lift_h", 0.0)) * 1000.0

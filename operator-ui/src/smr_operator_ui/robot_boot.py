@@ -516,6 +516,7 @@ class RobotRecovery(QObject):
         self._started = 0.0
         self._healthy_since: float | None = None
         self._brake_lock_seen = False
+        self._idle_expected = False
         self._said = ""
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -586,8 +587,12 @@ class RobotRecovery(QObject):
             return not self._safety_stop
         return self._safety in SAFETY_NORMAL_MODES
 
-    def start(self) -> bool:
-        """리셋 — 알람 창을 닫고, 정상이 아니면 되살리기 시작. 되살리는 중이면 True."""
+    def start(self, idle_expected: bool = False) -> bool:
+        """리셋 — 알람 창을 닫고, 정상이 아니면 되살리기 시작. 되살리는 중이면 True.
+
+        `idle_expected` — 작업 준비 중 브레이크가 잠겨 있어(IDLE) RCS 가 스스로 건 리셋이다(2026-12-23). 충돌 정지가
+        아니므로 brakes_locked 를 내지 않는다(작업을 이어 간다).
+        """
         if self._active:
             return True
         if not self._connected:
@@ -601,6 +606,7 @@ class RobotRecovery(QObject):
         self._sent = {"close_safety_dialog": self._started}
         self._healthy_since = None
         self._brake_lock_seen = False
+        self._idle_expected = bool(idle_expected)
         self._said = ""
         self.activity.emit("로봇 리셋 — 로봇 알람을 풀고 RUNNING(정상)까지 되살립니다.")
         self._timer.start()
@@ -688,7 +694,7 @@ class RobotRecovery(QObject):
         elif mode == MODE_POWER_OFF:
             self._send_once("power_on", f"팔 전원을 켭니다(전원 ON) — {self._modes()}.")
         elif mode == MODE_IDLE:
-            if not self._brake_lock_seen and not ({"power_on", "safety_reset"} & self._sent.keys()):
+            if not self._idle_expected and not self._brake_lock_seen and not ({"power_on", "safety_reset"} & self._sent.keys()):
                 # 켜져 있던 팔이 브레이크를 잠갔다 — 충돌 정지. 브레이크를 풀기 전에 작업부터 정지시킨다.
                 self._brake_lock_seen = True
                 self.brakes_locked.emit()

@@ -287,6 +287,9 @@ class ErutSession(QObject):
     #: 받은 구역의 모재 geometry {shape, diameter, height[, width]} [mm] (prepare · start, 실려
     #: 왔을 때만 — 2026-11-12, if-0.13 묶음).
     target_reported = pyqtSignal(dict)
+    #: ERUT 명령(prepare · start · mark)이 왔다 — 화면에서 바꿔 넣은 검사 대상을 마지막으로 받은 ERUT 모재로 되돌린다
+    #: (2026-12-23 사용자 — 지름은 ERUT 값이 먼저다).
+    target_restore_requested = pyqtSignal(dict)
     #: 받은 geometry.mount_height(거치 높이 — 바닥 → 지그 윗면) [mm] (calibrate · prepare · start 를 받아들일 때 geometry
     #: 가 실려 왔으면 — 칸이 없으면 0, if-0.16 Q-61). RCS 는 「스캔 시작 높이」(받침대 높이)로 넣는다.
     mount_height_reported = pyqtSignal(float)
@@ -366,6 +369,8 @@ class ErutSession(QObject):
         # 지금 원점을 잡을 때 받은 geometry {shape, diameter, height[, width]} [mm]. prepare ·
         # start 의 geometry 와 견준다(모양 · 지름이 다르면 409 E6104).
         self._calibrated_geometry: dict = {}
+        # 마지막으로 받아들인 요청의 모재 — 화면에서 바꿨어도 다음 ERUT 명령 때 이 값으로 되돌린다(2026-12-23).
+        self._erut_geometry: dict = {}
         # abort 를 받고 장비가 다 서기를 기다리는 중 — 그동안 activity 는 running,
         # 다 서면 idle(if-0.10 탭11 Q-35 — idle 은 「다 섰다」는 신호다).
         self._stopping = False
@@ -1085,6 +1090,7 @@ class ErutSession(QObject):
         self._drop_prepared()
         self._calibrate_req_id = req_id
         self._calibrate_target = dict(geometry)
+        self._erut_geometry = dict(geometry)
         self._calibrated = False
         self._answer(req_id, "calibrate", 202)
         self.activity.emit(f"ERUT 캘리브레이션 — {describe_geometry(geometry)} — " + (
@@ -1197,6 +1203,7 @@ class ErutSession(QObject):
         바로 evt/ready 를 낸다(activity ready). start 를 받으면 그때 차량 이동 →
         아웃트리거 고정 → 리프트 → 로봇 순으로 간다.
         """
+        self._restore_erut_target()
         parsed = self._parsed_plan(req_id, "prepare", content)
         if parsed is None:
             return
@@ -1234,6 +1241,7 @@ class ErutSession(QObject):
         온 경우 등) 준비를 버리고 새로 돈다 — 다른 구역 이름으로 검사하지 않게.
         prepare 없이 온 start 도 같다(「prepare 가 없으면 query 다음에 바로 start」).
         """
+        self._restore_erut_target()
         job_id = str(content.get("job_id", "")).strip()
         if self._refuse_done_job(req_id, "start", content):
             return
@@ -1259,6 +1267,7 @@ class ErutSession(QObject):
             self._plan = plan
             self._apply_speed(content)
             self._take_holder(content)
+            self._take_target(geometry)
             self._take_mount_height(geometry)
             self._prepared = False
         else:
@@ -1314,9 +1323,18 @@ class ErutSession(QObject):
         self._apply_speed(content)
         self._take_holder(content)
         # 모재 모양 · 크기를 RCS 에 남긴다 — RCS 「검사 시작」도 마지막으로 받은 모재로 돈다.
-        if geometry:
-            self.target_reported.emit(dict(geometry))
+        self._take_target(geometry)
         self._take_mount_height(geometry)
+
+    def _take_target(self, geometry: dict | None) -> None:
+        if geometry:
+            self._erut_geometry = dict(geometry)
+            self.target_reported.emit(dict(geometry))
+
+    def _restore_erut_target(self) -> None:
+        """ERUT 명령이 왔다 — 속도 · 구역 한계를 셈하기 전에 검사 대상을 마지막 ERUT 모재로 되돌린다."""
+        if self._erut_geometry:
+            self.target_restore_requested.emit(dict(self._erut_geometry))
 
     def _take_mount_height(self, geometry: dict | None) -> None:
         """받아들인 요청의 거치 높이(geometry.mount_height)를 RCS 에 넘긴다(if-0.16 Q-61).
@@ -1840,6 +1858,7 @@ class ErutSession(QObject):
         """
         self._calibrated = False
         self._calibrated_geometry = {}
+        self._erut_geometry = {}
         self._calibrate_target = {}
         self._last_job = None
         self._progress = 0
@@ -1920,6 +1939,7 @@ class ErutSession(QObject):
           ERUT 가 찍음 → req/mark_next{req_id, point_id, marked} → 다음 점
           다 끝 → evt/complete{marked[], failed[]}
         """
+        self._restore_erut_target()
         points = content.get("points")
         if not isinstance(points, list) or not points:
             self._refuse(req_id, "mark", E.BAD_REQUEST, "points 가 없습니다")

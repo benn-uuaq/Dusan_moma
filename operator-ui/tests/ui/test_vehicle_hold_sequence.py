@@ -288,13 +288,16 @@ def test_drive_manual_refuses_outriggers_and_lift(window, plc) -> None:
 
 
 def test_cobot_manual_release_needs_the_lift_at_zero(window, plc) -> None:
-    """코봇 수동의 아웃트리거 고정(Set)은 늘 되고, 해제(Reset)는 리프트가 0 mm 에 서 있을 때만(허용 오차 없음)."""
+    """코봇 수동의 아웃트리거 고정(Set)은 늘 되고, 해제(Reset)는 리프트가 1 mm 이상 올라가 있으면 거절한다(2026-12-23)."""
     plc(0)
     _status(window, state="STOP", hold="SET", lift_h=0.3)
     assert window._manual_blocker("outrigger_set") == ""
     assert "리프트가 300 mm 에 있습니다" in window._manual_blocker("outrigger_release")
-    _status(window, state="STOP", hold="SET", lift_h=0.0005)
-    assert "리프트가 0.5 mm 에 있습니다" in window._manual_blocker("outrigger_release")
+    _status(window, state="STOP", hold="SET", lift_h=0.001)
+    assert "리프트가 1 mm 에 있습니다" in window._manual_blocker("outrigger_release")
+    for height in (0.0005, -0.03):
+        _status(window, state="STOP", hold="SET", lift_h=height)
+        assert window._manual_blocker("outrigger_release") == ""
     _status(window, state="STOP", hold="SET", lift_h=0.0, lift_state="RUNNING")
     assert "리프트가 움직이는 중" in window._manual_blocker("outrigger_release")
     _status(window, state="STOP", hold="SET", lift_h=0.0, lift_state="FINISH")

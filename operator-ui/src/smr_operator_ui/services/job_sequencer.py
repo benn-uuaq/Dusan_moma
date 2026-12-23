@@ -308,6 +308,9 @@ class JobSequencer(QObject):
         # 일시정지 동안 도착한 차량·리프트·아웃트리거. 재개할 때 이어 받는다 —
         # 버리면 재개 뒤 이미 끝난 도착을 영영 기다린다.
         self._arrival_during_pause = None
+        #: 차량이 고정된 뒤 · 리프트를 구역 높이로 올리기 전에 할 일(2026-12-23) — 앱이 넣는다(음수 리프트 0 mm ·
+        #: 로봇 정상 모드). 끝나면 넘긴 함수를 부른다. 없으면 바로 간다.
+        self.after_secured = None
 
     def _set_state(self, state: SequencerState) -> None:
         """상태를 바꾸고 알린다. 상태 변경은 반드시 여기를 거친다."""
@@ -467,6 +470,17 @@ class JobSequencer(QObject):
     def secured(self) -> None:
         """아웃트리거 고정이 끝났다(1단계 완료). 수평 보정으로 넘어간다."""
         if self._held_by_pause(self.secured, SequencerState.SECURING):
+            return
+        if self._state is not SequencerState.SECURING:
+            return
+        if self.after_secured is not None:
+            self.after_secured(self._secured_ready)
+            return
+        self._secured_ready()
+
+    def _secured_ready(self) -> None:
+        """고정 뒤 준비까지 끝났다 — 이번 행 높이로 리프트를 보낸다."""
+        if self._held_by_pause(self._secured_ready, SequencerState.SECURING):
             return
         if self._state is not SequencerState.SECURING:
             return

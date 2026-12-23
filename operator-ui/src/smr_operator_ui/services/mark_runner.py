@@ -94,6 +94,8 @@ class MarkRunner(QObject):
         #: 리프트를 점 높이로 — 앱이 넣는다(팔이 받침대 위면 먼저 되돌리고, v7 은 리프트 · 플랜지 Z 를 함께
         #: 정한다, 2026-12-16). 받은 뒤 리프트가 도착(arrived)하면 다음 단계로 간다. 없으면 y 를 그대로 리프트로.
         self.move_lift: Callable[[dict], object] | None = None
+        #: 차량이 고정된 뒤 · 리프트를 점 높이로 보내기 전에 할 일(2026-12-23) — 스캔과 같다(JobSequencer.after_secured).
+        self.after_secured: Callable[[Callable[[], object]], object] | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
@@ -258,11 +260,11 @@ class MarkRunner(QObject):
             self._step = "secure"
             self._outrigger.move_to(1, " 고정")
         elif arrived == "secure":
-            self._step = "lift"
-            if self.move_lift is not None and "lift_mm" not in pt:
-                self.move_lift(pt)
+            if self.after_secured is not None:
+                index = self._index
+                self.after_secured(lambda: self._go_lift(index))
             else:
-                self._lift.move_to(float(pt["lift_mm"] if "lift_mm" in pt else pt["y"]), " mm")
+                self._go_lift(self._index)
         elif arrived == "lift":
             self._step = "robot"
             self._saw_busy = False
@@ -275,6 +277,20 @@ class MarkRunner(QObject):
             self.activity.emit(f"마킹 {pt['id']}: 로봇이 프로브 후 마킹 자리로 갑니다.")
         elif arrived == "retract":
             self._next_point()
+
+    def _go_lift(self, index: int) -> None:
+        """고정 뒤 준비까지 끝났다 — 리프트를 점 높이로. 그사이 접었거나 다음 점으로 넘어갔으면 버린다."""
+        if not self.running or index != self._index or self._step != "secure":
+            return
+        if self._paused:
+            self._arrival_during_pause = "secure"      # 재개 때 다시 본다
+            return
+        pt = self._point()
+        self._step = "lift"
+        if self.move_lift is not None and "lift_mm" not in pt:
+            self.move_lift(pt)
+        else:
+            self._lift.move_to(float(pt["lift_mm"] if "lift_mm" in pt else pt["y"]), " mm")
 
     def handle_scan_state(self, values: list[int]) -> None:
         """로봇 상태(290)로 이 점이 어디까지 왔는지 본다."""
