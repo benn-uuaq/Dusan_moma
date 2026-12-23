@@ -1,4 +1,4 @@
-"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.16).
+"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.20).
 
 시뮬레이터는 RCS 코드에 기대지 않는 단독 도구라, 여기서 그 요청을 RCS 의 ErutSession 에 넣어 본다 —
 원통 · 곡판 모두 calibrate 202, prepare 202(evt/ready) 여야 한다.
@@ -165,7 +165,7 @@ def test_sim_follows_the_rcs_device_id() -> None:
         link=types.SimpleNamespace(device="robot1"), conn_text=Var(),
         v={"device": Var("robot1"), "host": Var("127.0.0.1"), "port": Var("5532")},
         _log=lambda tag, text: logs.append((tag, text)), _result=lambda *a: None,
-        _match_wait=lambda *a: matched.append(a))
+        _see_activity=lambda activity: None, _match_wait=lambda *a: matched.append(a))
     app._adopt_device = lambda device: sim.ErutSimApp._adopt_device(app, device)
     res = {"status_code": 200, "content": {"req_id": "r1", "action": "query"}}
     sim.ErutSimApp._on_message(app, "erut/old/res", res, True)
@@ -200,7 +200,8 @@ def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
         root=types.SimpleNamespace(after=lambda *a: None),
         send=lambda action: sent.append(action) or f"r{len(sent)}",
         _auto_next=lambda: advanced.append(True), _log=lambda tag, text: logs.append(text),
-        _result=lambda *a: None, _auto_stop=lambda why: logs.append(why), _check_deadline=lambda: None)
+        _result=lambda *a: None, _auto_stop=lambda why: logs.append(why), _check_deadline=lambda: None,
+        _see_activity=lambda activity: None, _schedule_redraw=lambda: None)
     for name in ("_auto_home_check", "_home_gate", "_expect", "_match_wait", "_on_message"):
         setattr(app, name, getattr(sim.ErutSimApp, name).__get__(app))
 
@@ -252,6 +253,83 @@ def test_sim_initialize_is_taken_by_rcs(session):
     assert s.activity_state() == "initializing"
 
 
-def test_sim_is_if_0_18_and_compares_versions_field_by_field():
+def test_sim_is_if_0_20_and_compares_versions_field_by_field():
     assert sim.INTERFACE_VERSION == "0.20"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()
+
+
+def test_scan_speed_and_travel_ratio_are_sent_as_two_separate_values():
+    """if-0.20(Q-84) — speed_mm_s 는 스캔 줄, speed_pct 는 그 밖의 동작. 서로 계산하지 않고 비운 칸은 싣지 않는다."""
+    def scan(**values):
+        plan = sim.Plan(**values)
+        return sim.Requests().content("start", plan, plan.sections()[0])["scan"]
+    both = scan(speed_mm_s=40, speed_pct=50)
+    assert (both["speed_mm_s"], both["speed_pct"]) == (40, 50)
+    assert "speed_pct" not in scan(speed_mm_s=40, speed_pct=None)
+    assert "speed_mm_s" not in scan(speed_mm_s=None, speed_pct=50)
+    assert "하나는" in " ".join(sim.Plan(speed_mm_s=None, speed_pct=None).problems())
+    assert sim.Plan(speed_mm_s=150).problems(150) == []
+    assert "최고 150" in " ".join(sim.Plan(speed_mm_s=151).problems(150))
+
+
+def test_old_saved_speed_keeps_the_same_scan_speed():
+    assert sim.split_old_speed({"speed_pct": "20"}) == {"speed_pct": "20", "speed_mm_s": "30"}
+    new = {"speed_pct": "20", "speed_mm_s": ""}
+    assert sim.split_old_speed(new) == new and sim.split_old_speed({"host": "x"}) == {"host": "x"}
+
+
+def test_rcs_answers_the_new_speed_and_top_face_like_the_spec(session):
+    """if-0.20 — 최고 속도 초과는 400 E6001, 원통 상단면은 shapes 에 없어 501 E6501."""
+    s, _client = session
+    top = sim.Plan(shape="cylinder_top", thickness=50, cell_h=50, rows=1)
+    assert top.problems() == [] and top.surface_width() == pytest.approx(math.pi * 2450)
+    calibrate = sim.Requests().content("calibrate", top, None)
+    assert calibrate["geometry"] == {"shape": "cylinder_top", "diameter": 2500, "height": 6000, "thickness": 50,
+                                     "mount_height": 0}
+    answer = _send(session, "calibrate", calibrate)
+    assert (answer["status_code"], answer["error"]["code"]) == (501, "E6501")
+    assert sim.Requests().content("start", top, top.sections()[0])["surface"] == "top"
+    assert "벽 두께" in " ".join(sim.Plan(shape="cylinder_top", thickness=2000).problems())
+
+    fast = sim.Plan(speed_mm_s=1000)
+    s._calibrated, s._calibrated_geometry = True, dict(fast.geometry())
+    answer = _send(session, "start", sim.Requests().content("start", fast, fast.sections()[0]))
+    assert (answer["status_code"], answer["error"]["code"]) == (400, "E6001")
+
+
+def test_area_is_whole_mm_and_compared_with_the_device_limit():
+    plan = sim.Plan(start_x=0.4, cell_w=600.3)
+    area = sim.Requests().content("start", plan, plan.sections()[0])["area"]
+    assert all(isinstance(v, int) for point in area.values() for v in point.values())
+    limit = {"diameter": 2500, "max_width": 500, "max_height": 900}
+    assert "구역 가로" in " ".join(sim.Plan().problems(area_limit=limit))
+    assert sim.Plan().problems(area_limit={**limit, "diameter": 1690}) == [], "다른 지름의 한계는 보지 않는다"
+
+
+def test_sim_reports_a_stop_that_never_happens(monkeypatch):
+    """if-0.19 — pause · abort 의 2xx 는 「받았다」뿐이다. 정지 시간이 지나면 query 로 한 번 묻고 E7203 감을 알린다."""
+    import types
+
+    now, sent, logs = [100.0], [], []
+    monkeypatch.setattr(sim.time, "time", lambda: now[0])
+    app = types.SimpleNamespace(
+        last_status={"activity": "running"}, stop_latency_s=10.0, initialize_stop_latency_s=120.0, _stop_watch=None,
+        root=types.SimpleNamespace(after=lambda *a: None), send=sent.append, _log=lambda tag, text: logs.append(text))
+    for name in ("_watch_stop", "_see_activity", "_check_stop_watch"):
+        setattr(app, name, getattr(sim.ErutSimApp, name).__get__(app))
+    app._watch_stop("pause")
+    now[0] += 11
+    app._check_stop_watch()
+    assert sent == ["query"] and logs == []
+    now[0] += 11
+    app._check_stop_watch()
+    assert "E7203" in logs[-1] and app._stop_watch is None
+
+    app._watch_stop("pause")
+    app._see_activity("paused")
+    assert app._stop_watch is None, "섰다"
+    app.last_status = {"activity": "initializing"}
+    app._watch_stop("abort")
+    now[0] += 60
+    app._check_stop_watch()
+    assert app._stop_watch and sent == ["query"], "초기화 중에는 initialize_stop_latency_ms 까지 기다린다"
