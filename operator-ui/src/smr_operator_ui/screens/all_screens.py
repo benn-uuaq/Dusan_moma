@@ -133,6 +133,7 @@ class ManualScreen(BaseScreen):
         self._enabled = False
         self._interlock = False
         self._interlock_reason = ""
+        self._auto_lock = False              # PLC 자동 모드 — 수동 버튼을 잠근다(2026-12-23)
         # 리프트만 따로 잠근다(2026-11-26) — 팔이 받침대 위면 주행은 되지만 리프트는 안 된다.
         self._lift_interlock = False
         self._lift_interlock_reason = ""
@@ -299,16 +300,26 @@ class ManualScreen(BaseScreen):
         self._lift_interlock_reason = lift_reason or reason
         self._refresh_enabled()
 
+    def set_auto_lock(self, on: bool) -> None:
+        """차량 PLC 가 자동 모드다 — 「정지」만 남기고 수동 버튼을 모두 잠근다(2026-12-23 사용자)."""
+        if bool(on) != self._auto_lock:
+            self._auto_lock = bool(on)
+            self._refresh_enabled()
+
     def _refresh_enabled(self, reason: str = "") -> None:
-        # 버튼은 잠그지 않는다(2026-12-09) — 차량에 보낼 수 있으면 다 연다. 안 되는 것은 누를 때 거절 · 안내.
+        # 차량에 보낼 수 있으면 다 연다 — 안 되는 것은 누를 때 거절 · 안내(2026-12-09). 자동 모드만 잠근다(2026-12-23).
         for b in (*self.jog_buttons.values(), self.outrigger_release_button, self.pose_button, self.lift_button,
-                  self.outrigger_set_button, self.reset_button, self.init_button, self.stop_button):
-            b.setEnabled(self._enabled)
-        if (not self._enabled or self._interlock) and self._held is not None:
+                  self.outrigger_set_button, self.reset_button, self.init_button):
+            b.setEnabled(self._enabled and not self._auto_lock)
+        self.stop_button.setEnabled(self._enabled)
+        if (not self._enabled or self._interlock or self._auto_lock) and self._held is not None:
             self._release()                     # 조그 중에 로봇이 움직이기 시작했다 — 놓는다
         if not self._enabled:
             self.set_hold_lamp(None)
             self.notice.setText(reason or "차량 상태가 들어오지 않습니다 — 차량 제어 노드를 확인하세요.")
+        elif self._auto_lock:
+            self.notice.setText("차량이 자동 모드라 수동 버튼을 잠갔습니다(「정지」만 됩니다) — 쓰려면 차량 조작반에서 "
+                                "「코봇 수동」이나 「주행 수동」으로 바꾸세요.")
         elif self._interlock:
             why = getattr(self, "_interlock_reason", "") or "로봇이 동작 중입니다"
             self.notice.setText(
@@ -316,7 +327,7 @@ class ManualScreen(BaseScreen):
         elif self._lift_interlock:
             why = self._lift_interlock_reason or "로봇이 홈 위치에 있지 않습니다"
             self.notice.setText(
-                f"안전 인터락 — {why}. 지금은 리프트 이동을 거절합니다 — "
+                f"안전 인터락 — {why}. 지금은 리프트 이동을 거절합니다(0 아래로 처진 리프트를 0 mm 로 올리는 것은 됩니다) — "
                 "「로봇 홈」으로 팔을 받침대에서 되돌린 뒤 움직이세요.")
         else:
             self.notice.setText("")
@@ -517,6 +528,9 @@ class CobotManualScreen(BaseScreen):
 
         power,p=self.surface("전원 · 브레이크")
         self.power_buttons: dict[str, QPushButton] = {}
+        self.program_buttons: dict[str, QPushButton] = {}
+        self._auto_lock = False              # 차량 PLC 자동 모드 — 「정지」만 남긴다(2026-12-23)
+        self._brake_ok = True
         p.addLayout(self._button_row(self._POWER, self.power_buttons))
         # 전원 ON 뒤 로봇이 IDLE 이 될 때까지 기다렸다가 브레이크를 풀어야 한다.
         # 로봇 모드(레지스터 66)를 보고 지금 무엇을 누를 차례인지 바로 보여 준다.
@@ -527,8 +541,8 @@ class CobotManualScreen(BaseScreen):
         top.addWidget(power,0,1)
 
         program,pg=self.surface("프로그램 제어")
-        pg.addLayout(self._button_row(self._PROGRAM))
-        pg.addWidget(self._note("정지는 프로그램을 처음으로 되돌립니다."))
+        pg.addLayout(self._button_row(self._PROGRAM, self.program_buttons))
+        pg.addWidget(self._note("정지는 프로그램을 처음으로 되돌립니다. 차량이 자동 모드면 정지만 됩니다."))
         pg.addStretch()
         # 이동 카드(조립 위치 이동)가 있던 넷째 열까지 쓴다 — 아래 로봇 상태 카드와 폭이 같다.
         top.addWidget(program,0,2,1,2)
@@ -665,7 +679,19 @@ class CobotManualScreen(BaseScreen):
         self.power_guide.setObjectName(kind)
         self.power_guide.style().unpolish(self.power_guide)
         self.power_guide.style().polish(self.power_guide)
-        self.power_buttons["brake_release"].setEnabled(brake)
+        self._brake_ok = bool(brake)
+        self._refresh_buttons()
+
+    def set_auto_lock(self, on: bool) -> None:
+        """차량 PLC 가 자동 모드다 — 「정지」만 남기고 수동 버튼을 모두 잠근다(2026-12-23 사용자)."""
+        self._auto_lock = bool(on)
+        self._refresh_buttons()
+
+    def _refresh_buttons(self) -> None:
+        for command, button in {**self.power_buttons, **self.program_buttons}.items():
+            if command == "stop":
+                continue
+            button.setEnabled(not self._auto_lock and (command != "brake_release" or self._brake_ok))
 
     def apply_status(self, values: dict[str, str]) -> None:
         """robot/status/* 토픽에 대응하는 표시값을 갱신한다."""
@@ -740,11 +766,12 @@ class SettingsMenuScreen(BaseScreen):
         self.setObjectName("SettingsScreen")
         grid=QGridLayout(); grid.setSpacing(14); self.body.addLayout(grid,1)
         items=(("manual","수동 제어","AMR·리프트·아웃트리거"),("cobot_manual","Cobot 수동 제어","연결·전원·프로그램 제어"),("scan_setup","스캔 작업 설정","시작 높이·로봇 베이스·홀더 치수"),("io","I/O 상태","로봇·PLC 입출력 진단"),("connection","연결 설정","협동로봇·PLC·ERUT"),("system","시스템 설정","장비·기록 위치·보존 기간"),("cobot","Cobot 설정","검사 작업 슬롯"),("vehicle","차량 설정","센서 거리·모재 거리·리프트·속도"),("tpac_bridge","TPAC 설정 / TCP 인코딩","로봇 값을 외부 Modbus로 중계"),("errors","오류 로그","활성 오류 해제·과거 기록"),("logs","로그 파일","기록 파일 보기·내보내기·삭제"),("modes","운전 모드 저장","작업 조건 묶음 저장·불러오기"))
+        self.tiles: dict[str, QPushButton] = {}
         for i,(key,title,desc) in enumerate(items):
             # key를 기본 인자로 고정한다. 그렇지 않으면 모든 lambda가
             # 반복문의 마지막 key만 참조하게 된다.
             # 1024x768(4:3) 에서는 4열이면 타일이 좁아 설명이 잘린다 — 3열로 둔다.
-            b=QPushButton(f"{title}\n{desc}"); b.setObjectName("SettingsTile"); b.clicked.connect(lambda _,k=key:self.navigate.emit(k)); grid.addWidget(b,i//self.COLUMNS,i%self.COLUMNS)
+            b=QPushButton(f"{title}\n{desc}"); b.setObjectName("SettingsTile"); self.tiles[key]=b; b.clicked.connect(lambda _,k=key:self.navigate.emit(k)); grid.addWidget(b,i//self.COLUMNS,i%self.COLUMNS)
 
 
 class IOStatusScreen(BaseScreen):

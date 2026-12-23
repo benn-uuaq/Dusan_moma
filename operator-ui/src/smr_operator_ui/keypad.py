@@ -128,6 +128,10 @@ class NumericKeypadDialog(QDialog):
         self.maximum = maximum
         self.decimals = decimals
         self.result_value = value
+        #: 아직 숫자를 누르지 않았다 — 첫 숫자는 지금 값 뒤에 붙지 않고 새 값으로 시작한다(2026-12-23). 예전에는
+        #: 1.669 에 2 를 누르면 1.6692 가 되고, 확인하면 소수 셋째 자리로 반올림돼 1.669 그대로였다.
+        self._fresh = True
+        self._signed = False
         self.setWindowTitle(title)
         self.setModal(True)
         self.setMinimumWidth(420)
@@ -198,7 +202,17 @@ class NumericKeypadDialog(QDialog):
     def _append(self, token: str) -> None:
         """소수점 중복을 막으면서 유효한 숫자 토큰을 추가한다."""
         current = self.display.text()
-        if token == "." and (self.decimals == 0 or "." in current):
+        if token == "." and self.decimals == 0:
+            return
+        if self._fresh:
+            current = "-" if self._signed and current.startswith("-") else ""
+            if token == ".":
+                current += "0"
+            self._fresh = False
+        if token == "." and "." in current:
+            return
+        if "." in current and len(current.split(".", 1)[1]) + len(token) > self.decimals:
+            self.error.setText(f"소수 {self.decimals}자리까지 넣습니다.")
             return
         if current in ("0", "-0") and token != ".":
             current = "-" if current.startswith("-") else ""
@@ -206,14 +220,17 @@ class NumericKeypadDialog(QDialog):
         self.error.clear()
 
     def _backspace(self) -> None:
+        self._fresh = False
         self.display.setText(self.display.text()[:-1])
         self.error.clear()
 
     def _clear(self) -> None:
+        self._fresh = False
         self.display.clear()
         self.error.clear()
 
     def _toggle_sign(self) -> None:
+        self._signed = True
         text = self.display.text()
         self.display.setText(text[1:] if text.startswith("-") else f"-{text}")
         self.error.clear()

@@ -55,9 +55,12 @@ class MainScreen(QWidget):
     #: 알림 상자에 보이는 줄 수 — 맨 위 최신 알림 1 줄 + 안 풀린 장애(2026-12-17).
     NOTICE_LINES = 4
     #: 작업자 모드의 검사 대상 · 작업 영역 창 — 시작 열 · 층만 고르고 치수는 잠근다(2026-12-17).
+    DIAMETER_TEXT = "지름은 바꿀 수 있습니다 — ERUT 명령이 오면 ERUT 값으로 바뀝니다. 모양 · 높이는 관리자 모드에서만."
     EDIT_LOCKED_TEXT = "치수는 관리자 모드에서만 바꿀 수 있습니다 — 시작 구역만 고르세요."
     #: 검사 대상 · 작업 영역 치수를 바꿔도 되는가 — app 이 권한(관리자 모드)으로 바꿔 단다.
     edit_allowed = staticmethod(lambda: True)
+    #: 검사 대상 치수를 지금 바꾸면 안 되는 까닭(ERUT 일 · 작업 중) — app 이 바꿔 단다. 괜찮으면 "".
+    target_blocker = staticmethod(lambda: "")
     #: 시작 구역으로 고를 수 있는 (열 수, 층 수) — app 이 검사 대상 · 작업 영역 · 높이 한계로 셈해 바꿔 단다.
     zone_counts = staticmethod(lambda: (0, 1))
 
@@ -256,6 +259,17 @@ class MainScreen(QWidget):
         self.speed_bar.speed_changed.connect(self.speed_changed)
         root.addWidget(self.speed_bar)
 
+    AUTO_LOCK_TEXT = "차량이 자동 모드라 잠겨 있습니다 — 쓰려면 차량 조작반에서 「코봇 수동」으로 바꾸세요."
+
+    def set_auto_lock(self, on: bool) -> None:
+        """차량 PLC 가 자동 모드다 — 「로봇 홈」 · 「로봇 파킹」을 잠근다(2026-12-23 사용자). 검사 시작 · 정렬 시작 ·
+        일시정지 · 정지와 설정/로그 · 알람 리셋은 그대로 쓴다."""
+        for button in (self.home_button, self.rest_button):
+            if not hasattr(button, "_free_tip"):
+                button._free_tip = button.toolTip()
+            button.setEnabled(not on)
+            button.setToolTip(self.AUTO_LOCK_TEXT if on else button._free_tip)
+
     #: 검사 대상 모양 — (ERUT geometry.shape, 화면 이름). 곡판은 판 가로도 받는다(2026-11-18).
     TARGET_SHAPES = (("cylinder", "원통"), ("curved_plate", "곡판"))
 
@@ -295,7 +309,8 @@ class MainScreen(QWidget):
 
     def _edit_target_dimensions(self) -> None:
         """터치 전용 숫자 필드로 검사 대상의 모양 · 지름 · 높이(곡판은 가로)를 입력받는다."""
-        locked = not self.edit_allowed()
+        blocker = self.target_blocker()
+        locked = bool(blocker) or not self.edit_allowed()      # 지름 말고 다른 칸
         before = self.selected_zone()
         dialog = QDialog(self)
         dialog.setWindowTitle("검사 대상 · 시작 열")
@@ -346,8 +361,10 @@ class MainScreen(QWidget):
         shape_input.currentIndexChanged.connect(lambda _i: show_width())
         show_width()
         if locked:
-            for field in (shape_input, diameter_input, height_input):
+            for field in (shape_input, height_input):
                 field.setEnabled(False)
+        diameter_input.setEnabled(not blocker)       # 작업자도 넣는다(2026-12-23)
+        shown_diameter = diameter_input.value()
         columns, _rows = self._zone_limits()
         column_input = _zone_combo(
             [(self.CURRENT_SPOT, 0)] + [(f"{i}열", i) for i in range(1, columns + 1)], before[0])
@@ -364,7 +381,7 @@ class MainScreen(QWidget):
         column_note.setWordWrap(True)
         layout.addWidget(column_note)
         if locked:
-            locked_note = QLabel(self.EDIT_LOCKED_TEXT)
+            locked_note = QLabel(f"{blocker}." if blocker else self.DIAMETER_TEXT)
             locked_note.setObjectName("Muted")
             locked_note.setWordWrap(True)
             layout.addWidget(locked_note)
@@ -378,8 +395,23 @@ class MainScreen(QWidget):
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.set_start_zone(column=int(column_input.currentData() or 0))
-            if locked:
+            typed = diameter_input.value() != shown_diameter
+            if blocker or (locked and not typed):
                 self._announce_zone(before)
+                return
+            if (self.target_blocker() or self.orbit_view.target_dimensions() != (diameter_m, height_m)
+                    or self.orbit_view.target_shape() != (shape, width_m)):
+                # 창을 열어 둔 사이 ERUT 명령이 왔다 — ERUT 값을 덮지 않는다.
+                self._announce_zone(before)
+                self.show_activity("창을 연 사이 ERUT 값이 들어왔거나 작업이 시작돼 치수를 바꾸지 않았습니다.")
+                return
+            if locked:                                # 작업자 — 지름만
+                typed_m = diameter_input.value()
+                self.set_target_dimensions(typed_m, height_m)
+                self.target_dimensions_changed.emit(typed_m, height_m)
+                self._announce_zone(before)
+                self.show_activity(f"검사 대상 지름을 {typed_m * 1000:,.0f} mm 로 바꿨습니다 — "
+                                   "ERUT 명령이 오면 ERUT 값으로 바뀝니다.")
                 return
             # 화면에는 값을 즉시 반영하고, 같은 값의 비동기 저장은
             # 애플리케이션 계층에 요청한다.

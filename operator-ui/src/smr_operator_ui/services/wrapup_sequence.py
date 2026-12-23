@@ -232,11 +232,11 @@ class WrapUpSequence(QObject):
     # 2. 리프트 0
     def _tick_lift_zero(self) -> None:
         if not self._sent:
-            if self._lift_mm() <= LIFT_ZERO_MM and not self.hooks.lift.moving:
+            if abs(self._lift_mm()) <= LIFT_ZERO_MM and not self.hooks.lift.moving:
                 self._next()
                 return
             self._sent = True
-            self.activity.emit(f"작업 끝 정리 — 리프트를 0 mm 로 내립니다(지금 {self._lift_mm():,.0f} mm).")
+            self.activity.emit(f"작업 끝 정리 — 리프트를 0 mm 로 보냅니다(지금 {self._lift_mm():,.0f} mm).")
             self.hooks.lift.move_to(0.0, " mm", label="작업 끝 정리 0 mm")
             return
         if self._elapsed_ms() > self.LIFT_STEP_MS:

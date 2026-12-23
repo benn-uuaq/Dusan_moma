@@ -1,6 +1,6 @@
 """수동 제어 화면 리프트 카드의 「리프트 초기화」(2026-12-16).
 
-ManualCommand(cmd_init = 1) → PLC DM105. AGV 판 2026-12-15 부터 자동 모드에서도 받는다. 리프트가 짧게 오르내리므로
+ManualCommand(cmd_init = 1) → PLC DM105. 자동 모드에서는 수동 버튼이 잠긴다(2026-12-23). 리프트가 짧게 오르내리므로
 로봇 팔이 홈이어야 하고, 차량은 정지(STOP) · HOLD 로 서 있어야 한다 — 안 되면 보내지 않고 까닭을 팝업으로 알린다.
 """
 
@@ -17,7 +17,7 @@ def window(qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not w._initial_scopes, timeout=5000)
     for motion in (w.amr, w.lift, w.outrigger):
         motion.select("vehicle")
-    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 2))
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: 0))   # 자동은 버튼이 잠긴다(12-23)
     w.sent = []
     w.vehicle.manual = lambda **fields: w.sent.append(fields) or True
     manual = w.screens["manual"]
@@ -47,7 +47,7 @@ def test_the_button_sits_in_the_lift_card_and_sends_cmd_init(window) -> None:
     _status(window)
     _home(window)
     manual.init_button.click()
-    assert window.sent == [{"cmd_init": 1}], "자동 모드에서도 ManualCommand 로 보낸다"
+    assert window.sent == [{"cmd_init": 1}], "ManualCommand 로 보낸다"
 
 
 def test_it_is_refused_while_the_robot_is_off_home(window) -> None:

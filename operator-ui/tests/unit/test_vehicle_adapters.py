@@ -105,6 +105,57 @@ def test_amr_sets_a_job_then_runs_and_arrives_on_hold(car, qtbot) -> None:
     assert said[-1] == "[차량] AMR 2구역 (영점에서 900 mm) 도착", "도착 문구는 그대로"
 
 
+@pytest.fixture
+def driving(car, monkeypatch):
+    """700 mm 를 달리는 차량 — (AMR, 알림, 시계). 시계를 밀어 서 있던 시간을 만든다."""
+    clock = [100.0]
+    monkeypatch.setattr("smr_operator_ui.services.vehicle_adapters.time.monotonic", lambda: clock[0])
+    amr = VehicleAmrAdapter(car, speed_mps=0.2)
+    car.status(state="STOP")
+    amr.move_to(700.0, " mm")
+    car.command_result.emit("set_job", True, "accepted")
+    said: list[str] = []
+    amr.activity.connect(said.append)
+
+    def at(mv, seconds=0.0, **values):
+        clock[0] += seconds
+        car.status(**{"state": "RUNNING", "job_id": "RCS-0001", "set_dist": 0.7, "mv_dist": mv, "speed": 0.0, **values})
+
+    return amr, said, at
+
+
+SECURING = "[차량] 이동 완료 — 아웃트리거 고정 중입니다."
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "STOP"])
+def test_amr_says_the_outriggers_are_coming_down_after_the_drive(driving, state) -> None:
+    """PLC 는 아웃트리거가 고정된 뒤에야 HOLD 를 보고한다 — 그 사이 「이동」에 머물지 않는다(2026-12-23)."""
+    amr, said, at = driving
+    at(0.35, speed=0.2)
+    at(0.698, 1.0, speed=0.01)
+    assert said == [], "아직 구른다"
+    at(0.699)                                          # 달리는 것을 본 뒤에 섰다
+    at(0.699, 0.2, state=state)
+    assert said == []
+    at(0.699, 0.4, state=state)
+    at(0.699, 5.0, state=state)
+    assert said == [SECURING] and amr.moving, "한 번만 — 도착은 HOLD 로 본다"
+    at(0.699, 1.0, state="HOLD", hold="SET")
+    assert said == [SECURING, "[차량] AMR 700 mm 도착"]
+
+
+@pytest.mark.parametrize("values", [
+    {"mv": 0.35},                                      # 길 가운데에 섰다(장애물 등)
+    {"mv": 0.7, "state": "PAUSE"}, {"mv": 0.7, "speed": 0.02},
+])
+def test_amr_does_not_say_so_anywhere_else(driving, values) -> None:
+    _amr, said, at = driving
+    at(0.3, speed=0.2)
+    for _ in range(3):
+        at(values["mv"], 1.0, **{k: v for k, v in values.items() if k != "mv"})
+    assert SECURING not in said
+
+
 def test_amr_waits_for_stop_after_registering_in_finish(car, qtbot) -> None:
     """FINISH 에서 작업을 등록하면 차량이 곧 STOP 이 된다 — 그 전에 RUNNING 을 보내면 거절된다."""
     amr = VehicleAmrAdapter(car)

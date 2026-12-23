@@ -240,7 +240,7 @@ def test_operator_picks_only_the_start_zone_in_the_target_and_work_area_popups(w
     window.main_screen._edit_work_area()                   # 로봇 격자 쪽 — 시작 층
     assert window.main_screen.selected_zone() == (3, 4)
     assert emitted == [], "작업자는 치수를 바꾸지 않는다"
-    assert [(zone_on, any(others)) for zone_on, others, _title in seen] == [(True, False), (True, False)]
+    assert [(zone_on, any(others)) for zone_on, others, _title in seen] == [(True, True), (True, False)], "작업자는 지름만 더 연다(12-23)"
     assert [title for *_x, title in seen] == ["검사 대상 · 시작 열", "작업 영역 · 시작 층"]
     assert "시작 구역: 3열 · 4층" in window.main_screen.activity_label.text()
 
