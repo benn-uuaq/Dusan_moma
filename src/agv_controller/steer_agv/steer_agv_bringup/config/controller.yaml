@@ -12,9 +12,9 @@ QUAD_STEER_AGV_CONTROLLER:
     turn_sign: 1  # 원 중심은 차체 왼쪽(+Y)의 레이저 가이드 센서 방향
     jerk_ratio: 1.0
     body_offset: 0.6
-    standoff: 1.0  # 프로그램 시작 시 DM110 초기 목표 [m]
+    standoff: 0.85  # 프로그램 시작 시 DM110 초기 목표 [m]
     radius: 1.25  # 프로그램 시작 시 DM111 초기 목표 [m]
-    align_x_tolerance: 0.005  # 곡판 중앙 허용 오차 (m)
+    align_x_tolerance: 0.005  # marker_ground 기준 차체 중심 |Y| 허용 오차 (m)
     align_max_speed: 0.05  # 정렬 속도 상한 (m/s)
     align_marker_timeout: 1.0  # 촬영 시각 기준 (s)
     align_timeout: 30.0  # 가이드 대기를 포함한 정렬 시간 (s)

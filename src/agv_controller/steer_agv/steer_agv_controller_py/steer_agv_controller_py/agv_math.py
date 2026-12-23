@@ -9,6 +9,13 @@ from .math_types import CalcResult, Vector3
 MIN_DRIVE_SPEED_MPS = 0.01
 
 
+def alignment_error(pose):
+    """마커 바닥 좌표에서 판 중앙까지의 부호 있는 거리(m)를 구한다."""
+    # 인쇄면 오른쪽이 +Y이고 왼쪽 카메라가 판을 정면으로 볼 때 차체 yaw는 +90°다.
+    # 광학 X는 차체가 회전해도 변하므로 차체 중심의 Y를 직접 사용한다.
+    return -pose[1]
+
+
 def drive_speed_magnitude(speed, limit):
     """이동 지령에 하한을 적용하고 DM106 반올림 후에도 요청 상한을 넘지 않게 한다."""
     if not isfinite(speed) or speed < 0:

@@ -43,8 +43,8 @@ class FastFeedback:
 
     @property
     def lift_parked(self) -> bool:
-        """아웃트리거 해제에는 실제 높이 0 mm 이하(처진 음수 포함)와 리프트 정지 피드백이 모두 필요하다."""
-        return self.lift_height_m <= 0.0 and not self.lift_busy
+        """아웃트리거 해제는 리프트가 0 mm 이하에서 정지했을 때 허용한다."""
+        return isfinite(self.lift_height_m) and self.lift_height_m <= 0.0 and not self.lift_busy
 
     def permits_initialization(self, stop_speed_tolerance):
         if self.state not in (0, 2):
@@ -249,6 +249,7 @@ class PendingOutput(NamedTuple):
     manual_command: bool
     lift_departures: int
     stop_speed_tolerance: float
+    clamp_from_state: int | None  # HOLD를 보낼 때의 DM002(정렬 뒤 0, 정렬 없이 1). 고정 대기가 아니면 None
 
     def permits_trigger(self, sample):
         if self.trigger_address == 105:
@@ -396,8 +397,11 @@ class PlcClient:
                 # 서비스 요청만 DM108을 한 번 더 쓰며, 취소되거나 바뀐 목표는 폐기한다.
                 if lift_request is not None and (previous is None or previous.lift_request != lift_request):
                     self._lift_writes.append(lift_request)
+                awaiting_clamp = (mode == 2 and sample.fast.state in (0, 1) and not sample.fast.outrig
+                                  and words.get(103) == 2 and words.get(106) == words.get(109) == 0)
                 self._desired = PendingOutput(sample.interlock_epoch, now, dict(words), lift_request,
-                                              trigger, address, manual_command, departures, stop_speed_tolerance)
+                                              trigger, address, manual_command, departures, stop_speed_tolerance,
+                                              sample.fast.state if awaiting_clamp else None)
 
     def request_reset(self):
         """RESET 1회 쓰기를 예약하고 PLC OK 결과를 받을 Future를 반환한다."""
@@ -480,19 +484,23 @@ class PlcClient:
             desired, reset, sample = self._desired, self._reset, self._snapshot
             lift_write = self._lift_writes[0] if self._lift_writes else None
         now = monotonic()
-        active = desired and desired.epoch == sample.interlock_epoch and now - desired.submitted_at < self._command_timeout
+        fresh = desired is not None and now - desired.submitted_at < self._command_timeout
+        active = fresh and desired.epoch == sample.interlock_epoch
         words = desired.words if active else stopped_words()
-        if (not active and sample.fast.auto_ready and (desired is None or (desired.words.get(103) == 2
-                and now-desired.submitted_at < self._command_timeout)) and sample.fast.mode == 2
-                and sample.fast.state == 2 and sample.fast.outrig and not sample.fast.estop
-                and not sample.fast.error_code and not sample.slow.obstacle_stop):
-            # PLC는 HOLD 승인 과정에서 OUTRIG를 설정한다. ROS가 그 전이를 인식할
-            # 동안 이동 출력은 중립으로 두고 HOLD 클램프만 유지한다.
+        # 도착 후 DM025가 DM002보다 먼저 바뀔 수 있다. 이때 직전 세대에서
+        # PLC가 이미 수락한 HOLD만 유지하고 이동 출력과 단발 요청은 차단한다.
+        clamp_first = (fresh and desired.clamp_from_state is not None and cache.get(103) == 2
+                       and sample.interlock_epoch == desired.epoch + 1
+                       and sample.fast.state == desired.clamp_from_state)
+        if (not active and sample.fast.auto_ready and sample.fast.mode == 2 and sample.fast.outrig
+                and (sample.fast.state == 2 or clamp_first)
+                and (desired is None or (fresh and desired.words.get(103) == 2))
+                and not (sample.fast.estop or sample.fast.error_code or sample.fast.measurement_fault
+                         or sample.slow.obstacle_stop)):
             words[103] = 2
         if (not active and sample.fast.auto_ready and sample.fast.state == 32 and sample.fast.mode == 2
                 and not (sample.fast.estop or sample.fast.error_code or sample.slow.obstacle_stop)
-                and (desired is None or (desired.words.get(103) == 32
-                     and now - desired.submitted_at < self._command_timeout))):
+                and (desired is None or (fresh and desired.words.get(103) == 32))):
             # OUTRIG 해제 에지에서 ROS가 새 스냅샷을 읽기 전까지 FINISH를 유지한다.
             words[103] = 32
         # 먼저 출력을 중립화하고 목표값을 쓴 뒤, 마지막에 RUN을 활성화한다.

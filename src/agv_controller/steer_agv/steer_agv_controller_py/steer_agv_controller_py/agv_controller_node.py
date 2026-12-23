@@ -1,6 +1,6 @@
 """ROS 서비스, PLC 피드백, 작업 제어를 연결하는 AGV 주 제어 노드."""
 
-from math import atan2, isfinite
+from math import atan2, degrees, isfinite
 from pathlib import Path
 from time import monotonic
 
@@ -18,7 +18,7 @@ from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, Rob
 
 from .agv_math import MIN_DRIVE_SPEED_MPS
 from .alignment import Alignment, MarkerObservation
-from .job_manager import GuideAlignError, JobManager
+from .job_manager import DEFAULT_STANDOFF_M, GuideAlignError, JobManager
 from .debug_feed import DebugFeed, DriveFaultLog
 from .odometry_estimator import OdometryEstimator
 from .plc_client import PlcClient, PlcCodec, stopped_words
@@ -38,7 +38,7 @@ class AgvControllerNode(Node):
             plc_fast_period=0.01, plc_slow_period=0.1, plc_response_timeout=0.2,
             plc_retry_period=1.0, plc_feedback_timeout=0.5, plc_life_timeout=3.0,
             startup_grace=3.0, command_timeout=0.25, manual_timeout=0.4,
-            body_offset=0.6, standoff=1.0, radius=1.25,
+            body_offset=0.6, standoff=DEFAULT_STANDOFF_M, radius=1.25,
             camera_required=False, camera_frame_timeout=1.0,
             turn_sign=1, acceleration=0.1, deceleration=0.1, jerk_ratio=1.0, obstacle_slow_speed=0.05,
             drive_progress_timeout=5.0,
@@ -78,6 +78,7 @@ class AgvControllerNode(Node):
         self.add_on_set_parameters_callback(self.validate_parameters)#파라미터 변경요청 검사 함수 지정
         self.observation = None
         self.marker_stamp = None  # 마지막으로 받은 관측의 ROS 촬영 시각(중복·역순 거르기)
+        self.last_align_log = None
         self.marker_sync = TimeSynchronizer([
             Subscriber(self, PointStamped, cfg["qr_topic"]),
             Subscriber(self, PoseStamped, cfg["marker_pose_topic"]),
@@ -212,7 +213,8 @@ class AgvControllerNode(Node):
         yaw = atan2(2*q.z*q.w, 1-2*q.z*q.z)
         self.marker_stamp = stamp
         # 이후의 신선도·정착 시간은 시스템 시계 변경에 흔들리지 않게 단조 시계 촬영 시각으로 잰다.
-        self.observation = MarkerObservation(monotonic() - (now - stamp), point.point.x, (p.x, p.y, yaw))
+        self.observation = MarkerObservation(monotonic() - (now - stamp), point.point.x, (p.x, p.y, yaw),
+                                             point.point.z)
 
     def fresh_marker(self):
         obs = self.observation
@@ -334,6 +336,11 @@ class AgvControllerNode(Node):
                 if (self.safety.current_fault(s, monotonic()) or self.camera_fault(monotonic())
                         or s.fast.estop or s.slow.obstacle_stop):
                     raise ValueError("PLC accepted RESET but fault is still active")
+                # PLC RESET 승인 뒤 실패한 ALIGN을 정리한다. 402는 새 마커 관측도 필요하다.
+                if self.jobs.align and self.jobs.align.error_code == 402:
+                    if self.fresh_marker() is None:
+                        raise ValueError("PLC accepted RESET but 402 remains: waiting for fresh marker feedback")
+                    self.jobs.align = None
                 self.safety.latched = 0
             response.success, response.message = True, "accepted"
         except ValueError as exc:
@@ -382,6 +389,9 @@ class AgvControllerNode(Node):
                 raise ValueError("FINISH waits for a new job or job_cancel")
         if r.job_cancel or r.state == "STOP":
             self.jobs.stop(discard=bool(r.job_cancel))
+            # 이미 실패한 작업을 취소하면 해당 작업의 오류 보고도 종료한다.
+            if r.job_cancel and not active_align and align and align.state == "FAILED":
+                self.jobs.align = None
             self.feedback.demo_lap_result = None
         elif r.state == "PAUSE":
             self.jobs.pause()
@@ -496,6 +506,28 @@ class AgvControllerNode(Node):
             row[label + "_distance_m"] = wheel.distance_m if wheel else None
         self.drive_log.profile(row, flush=ended)
 
+    def record_alignment(self, align, observation, sample, words):
+        """새 영상과 지령·상태 변경을 기록한다. 날짜별 파일 쓰기는 로그 스레드가 맡는다."""
+        fast = sample.fast if sample else None
+        guide_requested = align.guide_request is not None
+        key = (align.job_id, align.state, observation.stamp if observation else None,
+               words[103], words[106], guide_requested, fast.guide_done if fast else None)
+        if self.last_align_log == key:
+            return
+        self.last_align_log = key
+        detail = "marker=unavailable"
+        if observation:
+            x, y, yaw = observation.pose
+            detail = (f"stamp={observation.stamp:.6f} qr_x_mm={observation.error_x*1000:.2f} "
+                      f"qr_z_mm={observation.optical_z*1000:.2f} base_x_mm={x*1000:.2f} "
+                      f"base_y_mm={y*1000:.2f} yaw_deg={degrees(yaw):.2f} error_mm={-y*1000:.2f}")
+        steer = ",".join(f"{degrees(w.angle_rad):.2f}" for w in fast.wheels) if fast else "-"
+        self.log_feed.record("align", (
+            f"job={align.job_id} state={align.state} {detail} path_mm={align.path*1000:.2f} "
+            f"steer_deg={steer} cmd_DM103={words[103]} cmd_DM106_mmps={PlcCodec.decode_int16(words[106])} "
+            f"DM032_mmps={fast.feedback_speed_mmps if fast else '-'} guide_requested={int(guide_requested)} "
+            f"DM035={int(fast.guide_done) if fast else '-'} code={align.error_code} reason={align.error}"))
+
     def control_tick(self):
         """피드백 판정, odom 갱신, 작업 계산, PLC 제출을 한 주기로 수행한다."""
         now = monotonic()
@@ -525,6 +557,9 @@ class AgvControllerNode(Node):
             if self.config["plc_enabled"] and (fault != 701 or now-self.boot >= self.config["startup_grace"] or old and old.connected):
                 self.safety.latched = fault
         words = stopped_words()
+        align = self.jobs.align
+        tracking_align = align is not None and align.active
+        observation = self.fresh_marker() if tracking_align else None
         manual_command = False
         driving = self.jobs.command == 1
         moved = sample_dt = None
@@ -544,7 +579,6 @@ class AgvControllerNode(Node):
                 self.jobs.halt_lift = False
             if old and old.fast and old.fast.state == 1 and s.fast.state != 1 and self.jobs.command == 1:
                 self.jobs.stop()
-            align = self.jobs.align
             if (align and align.active and align.drive_requested and old and old.fast
                     and old.fast.state == 1 and s.fast.state != 1):
                 align.fail("PLC left RUNNING during ALIGN")
@@ -571,7 +605,7 @@ class AgvControllerNode(Node):
             if not blocked and (s.fast.auto_ready or manual_command):
                 try:
                     if align and align.active:
-                        words.update(align.outputs(s, self.fresh_marker(), now, self.config))
+                        words.update(align.outputs(s, observation, now, self.config))
                         if align.state == "DONE":
                             self.set_odometry(align.reset_pose, self.config["marker_frame"], clear_path=False)
                     else:
@@ -600,7 +634,6 @@ class AgvControllerNode(Node):
         if self._plc and s:
             # outputs()가 DM033의 완료 전이 또는 인터록 해제를 확인하면 lift는 종료된다.
             lift_request = self.jobs.lift.write_id if self.jobs.lift is not None else None
-            align = self.jobs.align
             guide = align.guide_request if align and align.state == "RUNNING" else None
             if self.jobs.arrival is not None:
                 guide = self.jobs.arrival.request
@@ -610,6 +643,8 @@ class AgvControllerNode(Node):
                              stop_speed_tolerance=self.config["stop_speed_tolerance"])
         if self._plc and (driving or self.profile_job is not None):
             self.record_drive_profile(s, words, now, driving, moved, sample_dt, fault or self.safety.latched)
+        if tracking_align:
+            self.record_alignment(align, observation, s, words)
 
     def _publish_status(self):
         """진단과 외부 RobotStatus를 100 ms마다 발행한다."""
@@ -635,9 +670,8 @@ class AgvControllerNode(Node):
             self._dm_monitor.publish(message)
         fault = self.safety.current_fault(s, now) or self.camera_fault(now) or self.safety.latched
         align = self.jobs.align
-        if (not fault and align and align.state == "FAILED"
-                and align.error == "ALIGN marker observation lost or stale"):
-            fault = 402
+        if not fault and align:
+            fault = align.error_code
         if fault == 701 and not self.safety.latched and now-self.boot < self.config["startup_grace"]:
             fault = 0
         self.feedback.publish_status(s, self.odom, self.jobs, fault, stamp)

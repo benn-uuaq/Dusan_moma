@@ -147,6 +147,70 @@ def test_dm031_stop_discards_queued_run_and_ready_does_not_restart(monkeypatch):
     assert not any(value == 1 for address, value in writes if address == 103)
 
 
+@pytest.mark.parametrize("hold_from", [1, 0])  # 0 = 가이드 정렬을 마친 STOP
+def test_arrival_hold_survives_outrig_before_plc_hold(monkeypatch, hold_from):
+    client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True)
+    fast = replace(PlcCodec.decode_fast_data((0,) * 40), mode=2, state=hold_from, auto_ready=True)
+    sample = PlcSnapshot(1, True, fast, PlcCodec.decode_slow_data((0,) * 50))
+    client._publish(sample)
+    running = client.take_latest_snapshot()
+    cache = {**stopped_words(), 103: hold_from}
+    hold = {**stopped_words(), 103: 2}
+    write = Mock()
+    monkeypatch.setattr(client, "_write", write)
+    client.submit(running, hold)
+    client._flush_one(None, cache, float("inf"))
+
+    # PLC 통신 스레드가 ROS 제어 스캔보다 먼저 DM025=1을 읽는 순서를 재현한다.
+    for state in (hold_from, hold_from, 2):
+        client._publish(replace(sample, fast=replace(fast, state=state, outrig=True)))
+        client._flush_one(None, cache, float("inf"))
+        assert cache == hold
+    clamped = client.take_latest_snapshot()
+    assert clamped.interlock_epoch == running.interlock_epoch + 1
+    client.submit(clamped, hold)
+    client._flush_one(None, cache, float("inf"))
+    write.assert_called_once_with(None, 103, 2)
+
+
+@pytest.mark.parametrize("case", [
+    "startup", "run", "unacknowledged", "timeout", "stop", "external_stop", "estop",
+    "plc_error", "measurement_fault", "obstacle", "mode_change", "interlock_recovery",
+])
+@pytest.mark.parametrize("hold_from", [1, 0])
+def test_outrig_before_hold_does_not_override_stop(monkeypatch, case, hold_from):
+    now = 0.0
+    monkeypatch.setattr("steer_agv_controller_py.plc_client.monotonic", lambda: now)
+    client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True, command_timeout=0.25)
+    fast = replace(PlcCodec.decode_fast_data((0,) * 40), mode=2, state=hold_from, auto_ready=True)
+    slow = PlcCodec.decode_slow_data((0,) * 50)
+    sample = PlcSnapshot(1, True, fast, slow)
+    client._publish(sample)
+    cache = {**stopped_words(), 103: 2}
+    if case in ("run", "unacknowledged"):
+        cache.update({103: 1, 106: 100})
+    if case != "startup":
+        command = {"run": 1, "stop": 0}.get(case, 2)
+        client.submit(client.take_latest_snapshot(), {**stopped_words(), 103: command})
+    if case == "interlock_recovery":
+        client._publish(replace(sample, fast=replace(fast, auto_ready=False)))
+    if case == "timeout":
+        now = 0.25
+    changes = {
+        "external_stop": {"auto_ready": False}, "estop": {"estop": True},
+        "plc_error": {"error_code": 103}, "measurement_fault": {"lift_height_m": float("nan")},
+        "mode_change": {"mode": 0},
+    }
+    fast = replace(fast, outrig=True, **changes.get(case, {}))
+    slow = replace(slow, front_obstacle=int(case == "obstacle"))
+    client._publish(replace(sample, fast=fast, slow=slow))
+    write = Mock()
+    monkeypatch.setattr(client, "_write", write)
+    client._flush_one(None, cache, float("inf"))
+    assert write.call_args_list[0].args == (None, 103, 0)
+    assert cache == stopped_words()
+
+
 def test_drive_manual_survives_ready_edges_and_stops_on_estop(monkeypatch):
     client = PlcClient("mock", 8501, 0.2, 1.0, writes_enabled=True)
     feedback = [0] * 40

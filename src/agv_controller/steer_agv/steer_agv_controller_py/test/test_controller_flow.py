@@ -63,7 +63,9 @@ class MockPlc(socketserver.StreamRequestHandler):
                         words[25] = int(self.server.auto_outrig)
                     if getattr(self.server, "initializing", False):
                         words[2], words[3] = 16, 1  # 초기화 동안 INITIALIZE · AGV_BUSY
+                    words[30] = int(self.server.estop)
                     words[31] = int(self.server.auto_ready)
+                    words[21] = self.server.fl_steer_centideg & 0xffff
                     words[32] = speed & 0xffff
                     words[33] = int(self.server.lift_busy)
                     words[35] = self.server.guide_done
@@ -108,9 +110,11 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
     server.registers = {}
     server.writes = []
     server.mode, server.obstacle = 2, 0
+    server.estop = False
     server.hold_finish_feedback = False
     server.auto_ready, server.coast_mm = True, 0
     server.wheel_speed_override = None
+    server.fl_steer_centideg = 0
     server.guide_done = 1  # 이전 ALIGN 완료 피드백이 남은 상황
     server.manual_outrig = False
     server.drop_reads = False
@@ -158,7 +162,8 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert statuses[-1].lift_state == "STOP"
         assert start_requests[-1].data is True
         # DM031이 계속 0인 동안 실제 PLC에 거리·반경을 쓰고 이동 출력은 중립으로 유지한다.
-        until(lambda: server.registers.get(110) == 1000 and server.registers.get(111) == 1250)
+        assert controller.get_parameter("standoff").value == pytest.approx(0.85)
+        until(lambda: server.registers.get(110) == 850 and server.registers.get(111) == 1250)
         server.auto_ready = False
         until(lambda: controller.sample().fast.auto_ready is False)
         # AUTO에서는 DM031=0이어도 초기화만 허용한다. 다른 스위치와 섞으면 전체를 거부한다.
@@ -178,9 +183,9 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         initialize()
         until(lambda: controller.jobs.init_request is None)
         assert server.writes.count((105, 1)) == 1
-        result = call(SetParms, "parameters", body_offset=0.8, standoff=0.85, radius=1.2)
+        result = call(SetParms, "parameters", body_offset=0.8, standoff=0.8, radius=1.2)
         assert result.success
-        until(lambda: server.registers.get(110) == 850 and server.registers.get(111) == 1200)
+        until(lambda: server.registers.get(110) == 800 and server.registers.get(111) == 1200)
         assert all(server.registers[dm] == 0 for dm in (103, 106, 120, 121, 122, 123))
         server.auto_ready = True
         until(lambda: controller.sample().fast.auto_ready)
@@ -193,14 +198,15 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         # 실제 서비스, ROS 동기화, PLC TCP 쓰기 순서와 odom/TF 초기화까지 확인한다.
         optical = peer.create_publisher(PointStamped, "/sensor/qr", 1)
         ground = peer.create_publisher(PoseStamped, "/vehicle/marker_pose", 1)
-        error_x = 0.080
+        error_x = -0.0034  # 카메라에서 중앙으로 보이더라도 차체는 중앙을 벗어날 수 있다.
+        base_y = -0.080
 
         def marker():
             point, pose = PointStamped(), PoseStamped()
             point.header.frame_id, pose.header.frame_id = "cam_optical_frame", "marker_ground"
             point.header.stamp = pose.header.stamp = peer.get_clock().now().to_msg()
             point.point.x, point.point.z = error_x, 0.9
-            pose.pose.position.x, pose.pose.position.y = 1.35, -0.45
+            pose.pose.position.x, pose.pose.position.y = 1.35, base_y
             pose.pose.orientation.z, pose.pose.orientation.w = 0.6, 0.8
             optical.publish(point)
             ground.publish(pose)
@@ -229,14 +235,14 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         until(lambda: server.registers[106] == 30 and controller.jobs.align.path >= .003)
         assert call(RobotControl, "robot_control", state="PAUSE").success
         until(lambda: controller.previous.fast.state == 4 and statuses[-1].lap_state == "PAUSED")
-        error_x = -0.04
-        until(lambda: controller.fresh_marker() and controller.fresh_marker().error_x < 0)
+        base_y = 0.04
+        until(lambda: controller.fresh_marker() and controller.fresh_marker().pose[1] == base_y)
         assert call(RobotControl, "robot_control", state="RUNNING").success
         until(lambda: server.registers[106] == 65536-30)
-        for error_x, word in [(-.006, 65536-10), (.006, 10)]:
-            until(lambda: server.registers[106] == word)
+        base_y = 0.006
+        until(lambda: server.registers[106] == 65536-10)
         assert all(addr != 130 for addr, _ in server.writes)
-        error_x = 0.003
+        base_y = 0.003
         until(lambda: (130, 1) in server.writes)
         guide_start = server.writes.index((130, 1))
         reverse = server.writes.index((106, 65536-30))
@@ -246,6 +252,7 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert controller.jobs.align.state == "RUNNING"
         # 이전 DM035=1은 무시한다. 가이드 후에는 QR X가 달라져도 휠 정지만 확인한다.
         error_x = 0.02
+        base_y = -0.45
         until(lambda: controller.fresh_marker() and controller.fresh_marker().error_x == error_x)
         server.guide_done = 0
         until(lambda: not controller.previous.fast.guide_done)
@@ -262,8 +269,10 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
             executor.spin_once(timeout_sec=0.01)
         assert controller.get_parameter("standoff").value == pytest.approx(1.0)
         assert controller.jobs.target_standoff_word == 900
-        assert server.registers[110] == 900  # ALIGN 후 시작 기본값 1000으로 되돌리지 않는다.
+        assert server.registers[110] == 900  # ALIGN 후 마지막 거리 목표를 유지한다.
         error_x = 0.003
+        base_y = 0.003
+        until(lambda: controller.fresh_marker() and controller.fresh_marker().pose[1] == base_y)
         assert statuses[-1].lap_origin_ok and statuses[-1].lap_path_m > 0
         assert (server.registers[103], server.registers[106]) == (0, 0)
         until(lambda: tf_buffer.can_transform("marker_ground", "base_footprint", Time()))
@@ -275,7 +284,53 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         camera.cancel()
         until(lambda: statuses[-1].lap_state == "FAILED")
         assert not statuses[-1].lap_origin_ok and "stale" in statuses[-1].lap_error
+        assert statuses[-1].error_code == 402 and controller.previous.fast.error_code == 0
+        # DM104는 PLC로 전달하되 마커 미복구 또는 비상정지 중에는 402를 유지한다.
+        result = call(RobotControl, "robot_control", reset=1)
+        assert not result.success and "402" in result.message
+        server.estop = True
+        camera.reset()
+        until(lambda: statuses[-1].estop and controller.fresh_marker())
+        assert not call(RobotControl, "robot_control", reset=1).success
+        assert statuses[-1].error_code == 402
+        server.estop = False
+        until(lambda: not statuses[-1].estop)
+        assert call(RobotControl, "robot_control", reset=1).success
+        until(lambda: statuses[-1].lap_state == "IDLE" and statuses[-1].error_code == 0)
+        assert not statuses[-1].lap_error and not statuses[-1].job_id
+        assert server.writes.count((104, 1)) == 3
+        assert (server.registers[103], server.registers[106]) == (0, 0)
         assert [v for a, v in server.writes if a == 130] == [1, 1]
+        # 초기 오차와 조향각에 관계없이 현재 차체 Y에 따라 정렬한다.
+        base_y = 0.38
+        server.fl_steer_centideg = 1100
+        until(lambda: controller.fresh_marker().pose[1] == base_y
+              and controller.sample().fast.wheels[0].angle_rad > 0.18)
+        assert start_align("plate-steer").success
+        until(lambda: server.registers[106] == 65536-30)
+        server.fl_steer_centideg = 2900
+        base_y = 0.02
+        until(lambda: controller.sample().fast.wheels[0].angle_rad > 0.5 and server.registers[106] == 65536-20)
+        assert controller.jobs.align.state == "RUNNING"
+        base_y = 0.003
+        until(lambda: server.registers[103] == server.registers[106] == 0)
+        base_y = -0.01
+        until(lambda: server.registers[106] == 10)
+        assert controller.jobs.align.state == "RUNNING" and controller.safety.latched == 0
+        assert server.writes.count((130, 1)) == 2
+        assert call(RobotControl, "robot_control", state="STOP", job_cancel=1).success
+        server.fl_steer_centideg = 0
+        until(lambda: controller.sample().fast.wheels[0].angle_rad == 0 and controller.sample().fast.state == 0)
+        base_y = 0.003
+        until(lambda: controller.fresh_marker().pose[1] == base_y)
+        # 실패한 작업은 마커가 보이지 않는 상태에서도 명시적으로 폐기할 수 있다.
+        assert start_align("plate-cancel").success
+        camera.cancel()
+        until(lambda: statuses[-1].error_code == 402)
+        assert call(RobotControl, "robot_control", job_cancel=1).success
+        until(lambda: statuses[-1].lap_state == "IDLE" and statuses[-1].error_code == 0)
+        assert not statuses[-1].lap_error and not statuses[-1].job_id
+        assert not start_align("no-marker").success
         assert call(ResetOdometry, "reset_odometry", x=1.0).success
         assert not call(MeasureLap, "measure_lap", mode="LAP").success
         assert call(SetJob, "set_job", job_id="reverse", set_dist=-0.04,
@@ -324,9 +379,10 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         server.lift_busy = False
         until(lambda: statuses[-1].lift_state == "FINISH")
         assert (124, 1) not in server.writes
+        reset_start = len(server.writes)
         for _ in range(2):
             assert call(RobotControl, "robot_control", reset=1).success
-        assert [v for a,v in server.writes if a == 104] == [1, 1]
+        assert [v for a,v in server.writes[reset_start:] if a == 104] == [1, 1]
         assert not any(a == 102 for a, v in server.writes)
         assert server.writes.count((105, 1)) == 1
         initialize()
@@ -436,11 +492,18 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
             until(lambda: controller.sample().fast.lift_height_m == height_mm / 1000)
             result = call(ManualCommand, "manual_command", cmd_outrg_set=1)
             assert not result.success and "DM026~027" in result.message
+        server.lift_feedback_mm = -1
+        server.lift_busy = True
+        until(lambda: controller.sample().fast.lift_height_m == -0.001 and controller.sample().fast.lift_busy)
+        assert not call(ManualCommand, "manual_command", cmd_outrg_set=1).success
         assert (127, 1) not in server.writes
-        server.lift_feedback_mm = -12  # 0 아래로 처져 있어도 해제한다
-        until(lambda: controller.sample().fast.lift_height_m == -0.012)
-        assert call(ManualCommand, "manual_command", cmd_outrg_set=1).success
-        until(lambda: server.writes.count((127, 1)) == 1)
+        server.lift_busy = False
+        for count, height_mm in enumerate((-1, 0), start=1):
+            server.lift_feedback_mm = height_mm
+            until(lambda: controller.sample().fast.lift_height_m == height_mm / 1000
+                  and not controller.sample().fast.lift_busy)
+            assert call(ManualCommand, "manual_command", cmd_outrg_set=1).success
+            until(lambda: server.writes.count((127, 1)) == count)
         assert server.registers[127] == 0
         server.manual_outrig = False
         until(lambda: not controller.sample().fast.outrig)
@@ -466,7 +529,8 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         assert not call(RobotControl, "robot_control", reset=1).success
         until(lambda: controller.sample().connected and controller.sample().generation > 1)
         assert server.reset_failures == 1
-        assert [(a, v) for a, v in server.writes if a in (126, 127)] == [(126, 1), (126, 1), (127, 1)]
+        assert [(a, v) for a, v in server.writes if a in (126, 127)] == [
+            (126, 1), (126, 1), (127, 1), (127, 1)]
         assert server.writes.count((108, 100)) == 2
         assert [item for item in server.writes if item[0] in (108, 124)] == [
             (108, 150), (108, 200), (124, 1), (108, 100), (124, 1), (108, 100), (124, 1)]
@@ -503,6 +567,10 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
     assert "SERVICE RX /vehicle/set_job" in rcs and "SERVICE TX /vehicle/set_job" in rcs
     assert "CONNECTED " in plc and "TX b'RDS " in plc and "RX b'OK" in plc
     assert "TX b'WRS DM100.U 2 1 527" in plc
+    alignment = "".join(p.read_text() for p in tmp_path.glob("align_*.txt"))
+    assert "qr_x_mm=-3.40" in alignment and "base_y_mm=-80.00" in alignment
+    assert "steer_deg=29.00" in alignment
+    assert "job=plate-steer state=RUNNING" in alignment and "code=105" not in alignment
 
     with (tmp_path / "drive_profile.csv").open(newline="") as stream:
         reverse = [r for r in csv.DictReader(stream) if r["job_id"] == "reverse"]
@@ -525,7 +593,8 @@ def test_auto_initialization_after_a_hold_job_then_finish(monkeypatch, tmp_path)
     for name, value in dict(registers={}, writes=[], mode=2, obstacle=0, hold_finish_feedback=False, auto_ready=True,
                             coast_mm=0, wheel_speed_override=None, guide_done=0, manual_outrig=False, drop_reads=False,
                             lift_feedback_mm=-12, lift_busy=False, manual_height_mm=0, reject_reset=False,
-                            reset_failures=0, auto_outrig=None, initializing=False).items():
+                            reset_failures=0, auto_outrig=None, initializing=False, estop=False,
+                            fl_steer_centideg=0).items():
         setattr(server, name, value)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     rclpy.init(args=["--ros-args", "-p", "plc_enabled:=true", "-p", "plc_writes_enabled:=true",

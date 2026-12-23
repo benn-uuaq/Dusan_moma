@@ -12,7 +12,7 @@ from vehicle_interfaces.msg import RobotStatus
 from vehicle_interfaces.srv import ManualCommand, RobotControl, SetJob, SetMvLift
 from .dm_labels import LABELS
 from .input_keypad import InputKeypad
-from .job_manager import MANUAL_DRIVE_DMS, manual_switch
+from .job_manager import DEFAULT_STANDOFF_M, MANUAL_DRIVE_DMS, manual_switch
 from rcl_interfaces.msg import ParameterDescriptor
 from .status_publisher import JOB_QOS
 
@@ -113,10 +113,11 @@ class Panel(W.QWidget):
         grid.addWidget(W.QLabel("직접 입력"), 0, 1)
         self.receipt = W.QLabel("최근 작업 요청 · 수신 대기")
         grid.addWidget(self.receipt, 0, 2, 1, 2)
+        standoff = debug.params.get("standoff", DEFAULT_STANDOFF_M) if debug is not None else DEFAULT_STANDOFF_M
         for row, (key, label, value) in enumerate((
                 ("job_id", "작업 ID", ""), ("set_dist", "목표 거리 (m, 후진은 음수)", ""),
                 ("set_speed", "주행 속도 (m/s)", "0.1"), ("radius", "기준 반경 (m)", ""),
-                ("standoff", "이격 거리 (m)", "0"), ("set_height", "리프트 목표 높이 (m)", ""),
+                ("standoff", "이격 거리 (m)", str(standoff)), ("set_height", "리프트 목표 높이 (m)", ""),
                 ("lift_speed", "리프트 속도 (m/s)", "0.05"))):
             grid.addWidget(W.QLabel(label), row+1, 0)
             self.inputs[key] = W.QLineEdit(value)

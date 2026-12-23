@@ -37,7 +37,7 @@
 | jerk | 1초 기준 목표 가속도 증가 비율 100%. 초당 목표 가속도의 100% 변화로 두며 6절에 수식 명시 |
 | 작업 접수 | SetJob으로 등록 후 RobotControl RUNNING에서 시작 |
 | 반경 매핑 | `TARGET_RADIUS←radius`, `GUIDE_OFFSET_DIST←standoff` |
-| 기본 기하 파라미터 | TARGET_RADIUS=1.25 m, GUIDE_OFFSET_DIST=1.0 m, BODY_OFFSET=0.6 m |
+| 기본 기하 파라미터 | TARGET_RADIUS=1.25 m, GUIDE_OFFSET_DIST=0.85 m, BODY_OFFSET=0.6 m |
 | PLC 목표값 | DM107은 제어상 의미 없이 상위 거리값만 전달, DM106은 컨트롤러 속도 연산값 전달. 도달 판정은 컨트롤러 odom 기준 |
 | 조향 책임 | 현재 BODY 각도와 현재 속도로 다음 스캔까지 이동한 원주 방향의 각도차를 TARGET_THETA로 계산. 각 휠 속도·조향각 계산은 PLC/H/W 담당 |
 | 문서 좌표 | +Y 전방, +X 우측. ROS에는 x_ros=y_document, y_ros=-x_document로 변환 |
@@ -54,7 +54,7 @@
 | 캘리브레이션 상태 | IDLE/RUNNING/DONE/PAUSED/FAILED, STOP 시 FAILED |
 | 외부 상태·명령 | RobotStatus.state 및 RobotControl.state의 일시정지는 `PAUSE` 표기로 변경 |
 | QR | 토픽 이름 파라미터 `/sensor/qr`만 준비, 실제 subscribe는 추후 적용 |
-| ALIGN | 마커 X 거리 정렬·정지 후 PLC 가이드 방향 정렬, 완료 시 마커 기준 odom 설정 |
+| ALIGN | 마커 기준 차체 Y 거리 정렬·정지 후 PLC 가이드 방향 정렬, 완료 시 마커 기준 odom 설정 |
 
 ### PLC 코드 및 주소
 
@@ -191,7 +191,7 @@ MotionController는 현재 프로파일 속도·가속도·원주 기준 방향�
 | TF | `odom → base_link → 휠/센서` | 컨트롤러·robot_state_publisher 발행 책임 분리 |
 | 정렬 관측 | `/sensor/qr` | 광학 프레임의 마커 중심 PointStamped, 마커 기준 AGV 자세와 같은 촬영 시각 |
 
-YAML은 TCP 주소/포트, 주기, timeout, 속도 제한, 기본 기하값 1.25/1.0/0.6 m, 속도 0용 가감속도, 수동 만료시간, 센서 기하와 허용 오차를 관리한다. 아직 수치가 없는 항목은 구현 시 합의하거나 명시적 필수값으로 둔다. 상태·경로 토픽 주기/QoS는 RCS와 정하고 Path 점 개수는 제한한다.
+YAML은 TCP 주소/포트, 주기, timeout, 속도 제한, 기본 기하값 1.25/0.85/0.6 m, 속도 0용 가감속도, 수동 만료시간, 센서 기하와 허용 오차를 관리한다. 아직 수치가 없는 항목은 구현 시 합의하거나 명시적 필수값으로 둔다. 상태·경로 토픽 주기/QoS는 RCS와 정하고 Path 점 개수는 제한한다.
 
 watchdog 설정은 `plc_life_timeout_s`(기본 3.0), `startup_grace_s`, `plc_response_timeout_s`로 분리해 수정할 수 있게 한다. PLC 쪽 PC LIFE timeout은 별도의 PLC 설정이며 해당 쓰기 주소가 없는 상태에서 ROS 파라미터 변경을 PLC 변경으로 취급하지 않는다. `jerk_ratio` 기본값은 1.0, 속도 0용 가감속도는 양의 크기로 설정한다. 설정 변경은 한 제어 주기에 일관되게 적용한다.
 
@@ -248,7 +248,7 @@ RR_ros = (-0.680, -0.410)
 - 매 주기 signed 가속도를 목표 가속도 쪽으로 jerk_limit×dt 이내에서 변경한다. 감속에도 해당 decel_limit 기준을 적용하고 후진 jerk 부호는 가속도 변화 방향에 따라 결정한다.
 - 짧은 거리에서는 최고 속도를 낮추고 실제 속도·남은 거리로 감속한다. 거리 오차·정지 속도·유지 시간으로 도달을 판단한다. 진행 없음·도달 시간 초과를 검출한다.
 - DM107에는 SetJob.set_dist를 m→mm 변환·범위 검사 후 전달하고 DM106에는 속도 프로파일 결과를 mm/s로 전송한다. 각각 변경 시에만 쓴다. DM107은 제어상 의미가 없으므로 거리 도달·정지·완료 조건에 사용하지 않는다.
-- 반경·거리 유지·BODY_OFFSET의 합을 차량 중심 경로 반경 R로 사용한다. 기본 합은 2.85 m다. `TARGET_RADIUS←radius`, `GUIDE_OFFSET_DIST←standoff`는 확정 매핑으로 적용한다.
+- 반경·거리 유지·BODY_OFFSET의 합을 차량 중심 경로 반경 R로 사용한다. 기본 합은 2.70 m다. `TARGET_RADIUS←radius`, `GUIDE_OFFSET_DIST←standoff`는 확정 매핑으로 적용한다.
 - 기본값과 SetJob의 작업별 값은 구분하여 검증 성공 후 일괄 적용한다. 0이 명시된 요청을 무조건 기본값으로 대체하지 않는다. 기본값은 프로그램 시작 시 한 번 적용하고, 이후에는 SetParms·SetJob·ALIGN의 마지막 PLC 목표값을 작업 종료 후에도 유지한다. MeasureLap의 반경 선택은 별도로 정한다.
 - TARGET_THETA는 다음 스캔의 원주 진행 방향과 현재 BODY 방향의 차이다. 아래 계산안으로 구성하며 개별 휠 조향각·속도 분배는 PLC에 맡긴다. 휠 조향 ±110°·90°/s 사양을 BODY 각도차와 동일한 제어량으로 혼동하지 않는다.
 
@@ -266,13 +266,13 @@ target_theta = wrap_to_pi(next_path_heading - current_body_heading)
 
 현재 BODY가 원주 방향과 일치하면 target_theta=heading_step이다. 방향 오차가 있으면 현재 원주 방향 오차도 포함한다. 순수 후진 때문에 BODY 목표 방향에 π를 더하지 않는다. radius_center>0과 계산값 유효성을 검사하고 현재 경로 기준 방향은 이동량과 경로 기하로 유지한다.
 
-내부는 rad로 계산하고 DM109에는 0.01deg 정수로 변환한다. 기본 반경 2.85 m, 속도 0.1 m/s, 주기 10 ms에서 한 주기 방향 변화는 약 0.0201°로 회전 방향에 따라 +2 또는 -2 카운트가 된다. 원주 기준 방향과 BODY 피드백 오차를 고정밀도로 유지해 미반영 오차가 다음 주기에 남게 하고, 실제 전송의 양자화 영향을 모의 시험한다. 매 주기 경로 방향을 현재 BODY 방향으로 덮어써 이 오차를 소실시키지 않는다.
+내부는 rad로 계산하고 DM109에는 0.01deg 정수로 변환한다. 기본 반경 2.70 m, 속도 0.1 m/s, 주기 10 ms에서 한 주기 방향 변화는 약 0.0212°로 회전 방향에 따라 +2 또는 -2 카운트가 된다. 원주 기준 방향과 BODY 피드백 오차를 고정밀도로 유지해 미반영 오차가 다음 주기에 남게 하고, 실제 전송의 양자화 영향을 모의 시험한다. 매 주기 경로 방향을 현재 BODY 방향으로 덮어써 이 오차를 소실시키지 않는다.
 
 ### 단계별 ALIGN/LAP
 
-- 곡판 ALIGN은 왼쪽 카메라의 마커 X를 전후진 오차로 사용한다. 필터를 통과한 `/sensor/qr`와 `/vehicle/marker_pose`의 촬영 시각을 맞춘다.
-- 요청의 standoff를 DM110의 마지막 목표값으로 설정하고 마커 X로 먼저 거리를 맞춘다. 허용 범위에서 PLC STOP과 휠 정지가 유지되면 DM130=1을 한 번 보내 가이드 방향 정렬을 시작한다. ALIGN 종료 뒤에도 DM110을 프로그램 시작 기본값으로 되돌리지 않는다.
-- PLC가 DM130을 클리어하고 이번 기동의 DM035 상승으로 완료를 알린다. QR X 허용 범위는 DM130 전송 전에만 확인한다. 이후에는 휠 정지만 확인하고 최신 마커 자세로 odom을 초기화한 뒤 DONE을 보고한다. 곡판 스캔 중에는 차체 이동을 요청하지 않는다.
+- 곡판 ALIGN은 필터를 통과한 `/sensor/qr`와 `/vehicle/marker_pose`의 촬영 시각을 맞춘다. 기본 `marker_ground`에서 차체 중심의 Y를 사용하며 전후진 오차는 −Y다. 카메라 광학 X는 진단용으로 기록한다.
+- 요청의 standoff를 DM110의 마지막 목표값으로 설정한다. 차체 중심이 중앙을 지나면 현재 Y의 부호에 맞춰 거리를 보정한다. 허용 범위에서 PLC STOP과 휠 정지가 유지되면 DM130=1을 한 번 보내 가이드 방향 정렬을 시작한다. ALIGN 종료 뒤에도 DM110을 프로그램 시작 기본값으로 되돌리지 않는다.
+- PLC가 DM130을 클리어하고 이번 기동의 DM035 상승으로 완료를 알린다. 거리 허용 범위는 DM130 전송 전에만 확인한다. 이후에는 휠 정지만 확인하고 최신 마커 자세로 odom을 초기화한 뒤 DONE을 보고한다. 곡판 스캔 중에는 차체 이동을 요청하지 않는다.
 - 원통 LAP의 한 바퀴 측정·원점 재진입은 후속 범위다.
 
 ## 7. 작업 상태·리프트·비상정지
@@ -355,7 +355,7 @@ reset+RUNNING 복합 요청, 실행 중 새 작업, 중복 job_id, 동시 전진
 - PLC OK 전 로컬 RESET 유지·OK 후 로컬만 0, watchdog 파라미터 변경 시 경계 동작, E-STOP 쓰기 없음, DM107이 도달 판정에 영향 없음.
 - PAUSE 요청→state=PAUSE/lap_state=PAUSED, RUNNING 재개, 캘리브레이션 STOP→FAILED. 일반 STOP은 확정 정책에 맞춰 시험.
 - DM030/031/062 상태 및 시작 에지, 수동 200 ms 수신 갱신과 별도 만료, PLC 수동 리프트 속도 유지.
-- 곡판 ALIGN은 DM130 전에 마커 X·정지 조건, DM130 뒤에는 이번 DM035 완료와 휠 정지를 검증한다. 원통 LAP은 후속 범위이며 level_state=-1을 유지한다.
+- 곡판 ALIGN은 DM130 전에 마커 기준 차체 Y·정지 조건, DM130 뒤에는 이번 DM035 완료와 휠 정지를 검증한다. 원통 LAP은 후속 범위이며 level_state=-1을 유지한다.
 - RCS/AGV 동일 SetJob 타입, SetMvLift 생성 여부, 기존 문자열·주석 갱신, 10 ms 루프 시간·지터·샘플 나이.
 - 계산 모듈을 ROS 노드·PLC 없이 단위 테스트한다. 좌표 변환, 각도 경계, JERK 100%, 후진 프로파일, 정지 거리, 휠 이동량 추정, 잘못된 입력의 실패 반환을 검증한다.
 
@@ -375,7 +375,7 @@ colcon test-result --verbose
 ## 10. 다음 단계 체크리스트
 
 - [x] 노드 이름·0.98 m/s·TCP 접속·40/50워드 읽기·0.1 스케일·DINT 반영.
-- [x] 반경/standoff 매핑, 기본값 1.25/1.0/0.6 m, 속도 0용 가감속 파라미터 반영.
+- [x] 반경/standoff 매핑, 기본값 1.25/0.85/0.6 m, 속도 0용 가감속 파라미터 반영.
 - [x] 실제 SetJob.radius 추가 확인, lift_control 이름 통일 및 RCS 로봇 허가 책임 반영.
 - [x] PLC LIFE 1 ms/감시 3초, 변경 시 쓰기, RESET 로컬 0 미송신 규칙 반영.
 - [x] DM030/031/062, MODE 쓰기 삭제, STATE=16, level_state=-1 반영.

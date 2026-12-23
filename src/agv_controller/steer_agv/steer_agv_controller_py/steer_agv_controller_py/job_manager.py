@@ -10,6 +10,7 @@ from .motion_controller import MotionController
 from .plc_client import OutriggerRequest, PlcCodec, stopped_words
 
 
+DEFAULT_STANDOFF_M = 0.85
 MANUAL_DRIVE_DMS = {"cmd_mv_fwd": 120, "cmd_mv_rear": 121, "cmd_trn_left": 122, "cmd_trn_right": 123}
 
 
@@ -73,7 +74,7 @@ class JobManager:
         self.config = config
         self.motion = MotionController(config)
         # 시작 기본값은 한 번만 목표 워드로 복사한다. 이후에는 마지막 RCS 값을 유지한다.
-        self.target_standoff_word = PlcCodec.encode_scaled(config.get("standoff", 1.0), 1000)
+        self.target_standoff_word = PlcCodec.encode_scaled(config.get("standoff", DEFAULT_STANDOFF_M), 1000)
         self.target_radius_word = PlcCodec.encode_scaled(config.get("radius", 1.25), 1000)
         self.align = None
         self.arrival = None  # 도착 후 가이드 정렬 중(ArrivalAlign)
@@ -350,7 +351,7 @@ class JobManager:
         if self.manual_mode == 2 and not self.auto_init_allowed(sample.fast):
             self.clear_manual()
         if self.manual and now < self.manual_until and sample.fast.mode == self.manual_mode and sample.fast.state in (0, 2):
-            # 해제 대기 중 리프트가 원점을 이탈했다면 복귀 후에도 새 요청이 필요하다.
+            # 해제 대기 중 높이가 양수가 되거나 리프트가 움직이면 새 요청이 필요하다.
             request = self.outrigger_request
             if request and request.address == 127 and not sample.permits_outrigger_release(request.lift_departures):
                 request.event.cancel()

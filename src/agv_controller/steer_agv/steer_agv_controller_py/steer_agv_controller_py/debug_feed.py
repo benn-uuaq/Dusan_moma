@@ -27,7 +27,7 @@ class DebugFeed:
         line = f'{when.isoformat(timespec="milliseconds", sep=" ")}  {message}'
         with self.lock:
             self.files.append(key, when.date(), line)
-            if self.lines is not None:
+            if self.lines is not None and key in self.lines:
                 self.lines[key].append(line)
 
     def close(self):

@@ -143,7 +143,7 @@ robot_control	요청	state	string	-	""	RUNNING = 출발 · 재개, STOP = 정지
 수동 명령은 DM031과 독립적이다. COBOT Manual은 아웃트리거·리프트·초기화, DRIVE Manual은 주행·회전·초기화를 허용한다. AUTO에서는 STOP 또는 HOLD에서 휠과 리프트가 정지한 경우 cmd_init=1 단독 요청만 허용한다.
 manual_command	요청	cmd_mv_fwd · cmd_mv_rear	bool	-	false	true 동안 전진 · 후진(누르는 동안 200 ms 마다 다시 옴, 끊기면 선다)
 	요청	cmd_trn_left · cmd_trn_right	bool	-	false	true 동안 좌 · 우회전
-	요청	cmd_outrg_set	uint8	-	0	아웃트리거 전체 — 1 해제(DM127) · 2 고정(DM126) · 0 쓰기 없음. 요청마다 해당 주소에 1을 한 번 쓰고 PLC가 클리어
+	요청	cmd_outrg_set	uint8	-	0	아웃트리거 전체 — 1 해제(DM127, 리프트가 0 mm 이하에서 정지한 경우만) · 2 고정(DM126) · 0 쓰기 없음. 요청마다 해당 주소에 1을 한 번 쓰고 PLC가 클리어
 	요청	cmd_mv_lift + lift_height	uint8 + float64	- · m	0	cmd_mv_lift = 1 이면 리프트를 lift_height(절대 높이)로. 아웃트리거 고정에서만
 	요청	cmd_init	uint8	-	0	1 = 원점 / 초기화
 	응답	success · message	bool · string	-	-	모드별 허용 명령이나 동작 조건을 충족하지 않으면 false
@@ -201,7 +201,7 @@ string message         # 처리 결과 또는 실패 사유
  -TARGET_THETA는 BODY가 조향해야 하는 각이다. AGV는 원통형 물체의 주위를 일정 OFFSET을 두고 회전한다. 
      그래서 컨트롤러는 원의 반지름(/vehicle/set_job.radius), OFFSET(/vehicle/set_job.standoff), BODY_OFFSET(파라미터)을 기준으로 AGV가 전진시 원통을 회전하기 위한 값을 연산받아야 한다.
      
- - TARGET_RADIUS(DEFAULT 1.25M), GUIDE_OFFSET_DIST(DEFAULT 1.0M), BODY_OFFSET(DEFAULT 0.6M) 은 PARAMETER로 정의한다. TARGET_RADIUS←radius`, `GUIDE_OFFSET_DIST←standoff`.
+ - TARGET_RADIUS(DEFAULT 1.25M), GUIDE_OFFSET_DIST(DEFAULT 0.85M), BODY_OFFSET(DEFAULT 0.6M) 은 PARAMETER로 정의한다. TARGET_RADIUS←radius`, `GUIDE_OFFSET_DIST←standoff`.
 
  - PLC_LIFE는 1MS 주기다. 3초 이상 갱신되지 않으면 에러를 발생시키고(PLC_COMM_LOST)정지한다. PLC는 PC LIFE가 갱신되지 않으면 정지한다.
  - PLC WIRITE디바이스는 값이 변경 될때만 전송한다.

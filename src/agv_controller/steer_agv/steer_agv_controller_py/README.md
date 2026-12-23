@@ -36,11 +36,17 @@ RViz2에서 Fixed Frame을 odom으로 설정하고 RobotModel, TF, Path(/vehicle
 
 `/vehicle/measure_lap`에 `mode="ALIGN"`, 새 `job_id`, 양의 `speed`(m/s), `standoff`(m)를 보낸다. 기본값인 `demo_lap_align:=false`에서 동작한다. PLC 자동 모드·휠 정지·아웃트리거 해제 및 마커 노드의 최신 관측이 필요하다. FINISH에서 유효한 새 ALIGN을 받으면 컨트롤러가 DM103=0(STOP)을 요청한다. 같은 작업에서 DM002=0과 휠 정지를 확인한 뒤 거리 정렬을 시작하므로 별도 STOP이나 job_cancel 요청은 필요 없다.
 
-1. 요청의 standoff를 DM110(mm)에 반영하고 왼쪽 카메라 마커의 X 오차로 거리를 먼저 맞춘다. X가 양수이면 전진, 음수이면 후진한다. 일반 주행과 ALIGN의 이동 지령은 최소 10 mm/s이며 이보다 낮은 RCS 이동 속도 요청은 거절한다. DM106은 RCS의 speed와 `align_max_speed`(기본 0.05 m/s) 중 작은 값으로 제한한다.
+1. 요청의 standoff를 DM110(mm)에 반영하고 `/vehicle/marker_pose`의 차체 중심 Y를 0에 맞춘다. 기본 `marker_ground`의 원점은 마커 중앙의 바닥 투영점이며 +Y는 인쇄면 오른쪽이다. Y가 음수이면 전진, 양수이면 후진한다. 광학 X는 차체 회전에도 달라지므로 진단용으로만 기록한다. 동기화된 `/sensor/qr` 관측은 계속 필요하다. 일반 주행과 ALIGN의 이동 지령은 최소 10 mm/s이며 이보다 낮은 RCS 이동 속도 요청은 거절한다. DM106은 RCS의 speed와 `align_max_speed`(기본 0.05 m/s) 중 작은 값으로 제한한다.
    수락한 standoff는 마지막 PLC 거리 목표로 보관한다. ALIGN이 끝나도 프로그램 시작 기본값으로 되돌리지 않는다.
-2. `|X| ≤ align_x_tolerance`(기본 0.005 m)에서 STOP을 요청한다. PLC STOP과 휠 정지 상태에서 마커가 `arrival_hold_time`(기본 0.2초) 동안 허용 범위에 있으면 **DM130=1을 한 번** 보낸다. PLC가 DM130을 클리어하고 가이드 센서로 방향을 맞춘다.
+2. `|Y| ≤ align_x_tolerance`(기본 0.005 m)에서 STOP을 요청한다. 기존 파라미터 이름은 유지한다. PLC STOP과 휠 정지 상태에서 차체 중심이 `arrival_hold_time`(기본 0.2초) 동안 허용 범위에 있으면 **DM130=1을 한 번** 보낸다. PLC가 DM130을 클리어하고 가이드 센서로 방향을 맞춘다.
 3. 가이드 동작 중 DM106은 0이다. 이번 기동 이후 DM035가 0에서 1로 바뀌고 휠이 정지하면, 마커 기준 AGV x·y·yaw로 odom을 한 번 초기화한다. QR X 오차는 이 단계에서 다시 검사하지 않는다. TF에서 `marker_ground → base_footprint`로 자세를 확인할 수 있다.
 4. 결과는 `/vehicle/robot_status`의 `lap_state=DONE`, `lap_origin_ok=true`, `lap_path_m`(정렬 중 실제 이동량)으로 보고한다. 이후 스캔을 위한 차체 이동은 지시하지 않는다. PAUSE/RUNNING으로 일시정지·재개하며 STOP/취소, 인터록, 마커 관측 만료(기본 1초)는 FAILED로 보고한다. 주행 테스트 중에는 전체 정렬 시간 제한(`align_timeout`, 기본 30초)을 해제한다.
+
+### 거리 보정과 기록
+
+기본 마커 위치와 방향(`marker_x=marker_y=marker_yaw=0`)을 사용한다. 거리 오차는 마커 기준 차체 중심의 −Y다. STOP을 요청한 뒤에는 PLC STOP과 휠 정지를 확인하고, 오차가 허용 범위를 벗어났으면 현재 부호에 맞춰 다시 보정한다. 중앙을 지나면 반대 방향으로 보정할 수 있다. 이동거리는 `lap_path_m`으로 보고한다. ALIGN에는 누적 이동거리 제한이나 일반 주행의 `drive_progress_timeout`이 적용되지 않는다.
+
+날짜별 `~/.ros/steer_agv/debug/align_YYYY-MM-DD.txt`에서 촬영 시각, 광학 X·Z, 차체 X·Y·yaw, 거리 오차, 누적 이동거리, 조향각(FL, FR, RL, RR), DM103·106 지령, DM032·035 피드백과 실패 사유를 확인한다. `debug_log_dir`을 지정하면 해당 폴더에 저장하며 UI가 꺼져도 한 달간 보관한다. 실제 쓰기와 응답은 같은 날짜의 PLC 로그에서 확인한다.
 
 ## QR 없는 LAP·ALIGN 데모
 

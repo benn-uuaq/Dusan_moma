@@ -46,7 +46,8 @@ def test_idle_start_prunes_only_expired_log_files_at_month_end(tmp_path, monkeyp
             return cls(2024, 2, 29)
 
     monkeypatch.setattr(daily_text_logs, "date", LogDate)
-    expired = {"rcs_2024-01-29.txt", "plc_2024-01-31.txt", "drive_fault_2023-12-31.txt"}
+    expired = {"rcs_2024-01-29.txt", "plc_2024-01-31.txt", "drive_fault_2023-12-31.txt",
+               "align_2024-01-31.txt"}
     keep = {"plc_2024-02-01.txt", "notes_2024-01-01.txt", "rcs_2024-01-00.txt",
             "drive_faults.jsonl", "drive_profile.csv"}
     for name in keep | expired:

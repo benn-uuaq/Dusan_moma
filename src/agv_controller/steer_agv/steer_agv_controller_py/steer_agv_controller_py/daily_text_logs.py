@@ -11,8 +11,8 @@ from time import monotonic
 
 
 class DailyTextLogs:
-    filenames = {"rcs": "rcs", "plc": "plc", "drive": "drive_fault"}
-    owned_file = re.compile(r"(?:rcs|plc|drive_fault)_([0-9]{4}-[0-9]{2}-[0-9]{2})\.txt")
+    filenames = {"rcs": "rcs", "plc": "plc", "drive": "drive_fault", "align": "align"}
+    owned_file = re.compile(r"(?:rcs|plc|drive_fault|align)_([0-9]{4}-[0-9]{2}-[0-9]{2})\.txt")
 
     def __init__(self, directory):
         self.directory = Path(directory).expanduser()
