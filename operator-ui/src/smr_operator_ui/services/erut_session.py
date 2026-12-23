@@ -19,7 +19,8 @@
     resume    → res 202 (완료는 처음 요청의 req_id 로)
     mark      → res 202 → [evt/mark_ready → req/mark_next] × 점 → evt/complete
     home      → res 202 → evt/complete (action=home)        ※ 3S 확장 (명령은 표준에 없다)
-    initialize → res 202 → 처음 자리로 거두기(로봇 홈 → 리프트 0 → 파킹 → 아웃트리거 올림)
+    initialize → res 202 → 처음 자리로 거두기(아웃트리거 확인 → 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림
+                → 원점 비움)
                 → evt/complete (action=initialize)          (if-0.17 — 이미 거둬 있으면 200)
     그 밖     → res 501 + error E6501 NOT_IMPLEMENTED
 
@@ -134,9 +135,8 @@ CONTACT_LEAD_MS = 2_000
 #: 통신 지연을 더해 넉넉히 잡았다.
 STOP_LATENCY_MS = 10_000
 #: 초기화(initialize) 중 pause · abort 를 받고 서기까지 가장 오래 걸릴 때 [ms] (evt/info
-#: timings.initialize_stop_latency_ms — if-0.19 · Q-82). 아웃트리거 올림은 차량 PLC 가 한 번에 하는
-#: 동작이라 중간에 세우지 않는다 — 그 시간까지 넣는다. 12-21 부터 initialize 는 리프트 초기화를 하지 않지만
-#: 값은 그대로 둔다(실장비에서 재고 줄인다). 12-16 ~ 12-17 에는 이 120 초를 stop_latency_ms 하나에
+#: timings.initialize_stop_latency_ms — if-0.19 · Q-82). 리프트 초기화 · 아웃트리거 내림 · 올림은 차량 PLC 가
+#: 한 번에 하는 동작이라 중간에 세우지 않는다 — 그 시간까지 넣는다(실장비에서 재고 맞춘다). 12-16 ~ 12-17 에는 이 120 초를 stop_latency_ms 하나에
 #: 넣었다(Q-64). 이 칸을 따로 알리면서 stop_latency_ms 는 초기화 밖의 정지만 담는다(2026-12-18). abort 는 다 서는
 #: 순간 idle 이고 거두기(홈 · 리프트 0)는 그 뒤 evt/home 으로만 알린다 — 두 시간 어디에도 넣지 않는다(Q-74).
 INITIALIZE_STOP_LATENCY_MS = 120_000
@@ -321,7 +321,7 @@ class ErutSession(QObject):
     home_requested = pyqtSignal()
     # 처음 자리로 거두기(ERUT initialize, if-0.17) — 시작 · 일시정지 · 재개. abort 는 abort_requested 로 함께 멈춘다.
     initialize_requested = pyqtSignal()
-    # initialize 를 받았다 — 원점 · 끝낸 구역 등 이번 검사의 정보를 비운다(2026-12-16 사용자). 앱이 화면을 비운다.
+    # initialize 를 마쳤다 — 원점 · 끝낸 구역 등 이번 검사의 정보를 비운다(다 거둔 뒤, 2026-12-23 사용자). 앱이 화면을 비운다.
     work_forgotten = pyqtSignal()
     #: 멈춤 장애(stop · estop)가 났다 — 까닭. 앱이 움직이던 차량 · 리프트를 세우고 예약해 둔 로봇 출발을 버린다.
     stop_fault = pyqtSignal(str)
@@ -1814,9 +1814,10 @@ class ErutSession(QObject):
     def _do_initialize(self, req_id: str, content: dict) -> None:
         """처음 자리로 거둔다(if-0.17 req/initialize). 202 → 다 거두면 evt/complete(action=initialize, 200).
 
-        3S 의 처음 자리는 **그 자리에서 거둔 모습**이다 — 차량은 옮기지 않는다(원점 · calibrated 는 그대로).
-        순서: 로봇 홈 → 리프트 0 mm → 로봇 파킹 → 아웃트리거 올림(앱 WrapUpSequence). 리프트 초기화는 하지 않는다
-        (2026-12-21 — 코봇 모드 수동 제어 화면 「리프트 초기화」나 PLC 가 켜질 때 한 번만).
+        3S 의 처음 자리는 **그 자리에서 거둔 모습**이다 — 차량은 옮기지 않는다.
+        순서(2026-12-23 사용자): 아웃트리거 내려감 확인 → 로봇 홈 → 리프트 0 mm → 리프트 초기화 → 로봇 파킹 →
+        아웃트리거 올림(앱 WrapUpSequence) → 원점(calibrated) 등 이번 검사 정보 비움(finish_initialize). 못 거뒀거나
+        abort 면 정보는 그대로 남는다 — 차량을 옮기지 않아 원점이 아직 맞고, 다시 initialize 하면 된다.
         받는 때: idle · ready(준비는 버린다). 이미 거둬 있으면 200 으로 아무것도 안 한다(멱등). 일하는 중 · 멈춰 둔
         작업 409 E6101, 장애 409 E6103. 시스템 모드는 자동이어야 한다(공통 검사 — 아니면 409 E6101).
         가는 동안 pause → 그 자리에 서고(paused) resume 으로 잇는다. abort → 서고 idle, 완료를 내지 않는다.
@@ -1839,10 +1840,8 @@ class ErutSession(QObject):
             self._ready_sent = False
             self._prepared = False
             self._at_origin = False
-        # 검사를 끝낸다 — 원점(calibrated) · 끝낸 구역 · 마지막 작업 정보를 비운다(2026-12-16 사용자). 다음 작업은
-        # calibrate 부터다. 규격: 원점이 무효가 되면 calibrated=false 로 알린다(if-0.17 req/initialize 5).
-        self.forget_work()
         if self.at_initial_position():
+            self.forget_work()                 # 거둘 것이 없다 — 이번 검사 정보만 비운다
             self._answer(req_id, "initialize", 200)
             self.activity.emit("ERUT 초기화 — 이미 거둬 있습니다(팔 받침대 위 · 리프트 0 · 아웃트리거 올림).")
             return
@@ -1871,9 +1870,16 @@ class ErutSession(QObject):
 
     def finish_initialize(self, ok: bool, reason: str = "", code: str = "E2001") -> None:
         """작업 끝 정리가 끝났다 — evt/complete(action=initialize). 기다리는 요청이 없으면 아무것도 안 한다."""
-        req_id, self._init_req_id = self._init_req_id, ""
+        req_id = self._init_req_id
         if not req_id:
             return
+        if ok:
+            # 다 거뒀다 — 원점(calibrated) · 끝낸 구역 · 마지막 작업 정보를 마지막에 비운다(2026-12-23 사용자). 완료보다
+            # 먼저 calibrated=false 를 알린다(if-0.17 req/initialize 5). 다음 작업은 calibrate 부터다.
+            self.forget_work()
+        self._init_req_id = ""
+        if self._paused_work == "initialize":
+            self._paused_work = ""             # 일시정지한 채 실패로 끝났다 — 이을 것이 없다
         if ok:
             self.client.publish_event("complete", req_id, "initialize")
             self._record_last(req_id, "initialize", 200)

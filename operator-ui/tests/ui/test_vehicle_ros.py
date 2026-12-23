@@ -211,7 +211,7 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
         sim.lift_h = 0.2
         res = sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response())
         assert not res.success and res.message.startswith("outrigger release requires lift height 0 mm")
-        sim.lift_h = 0.0
+        sim.lift_h = -0.012          # 0 아래로 처져 있어도 받는다(AGV 판 2026-12-23)
         sim.set_parameters([Parameter("auto_ready", value=False)])
         assert sim.on_manual(ManualCommand.Request(cmd_outrg_set=1), ManualCommand.Response()).success, \
             "수동 명령은 외부 정지(DM031 0)와 상관없다"
@@ -333,8 +333,8 @@ def test_outriggers_down_without_hold_are_reset_into_hold(qtbot, tmp_path, monke
 # ---- 작업 끝 정리(ERUT initialize, 2026-12-16) --------------------------------------------------------------
 @pytest.mark.real_plc_mode
 def test_erut_initialize_wraps_up_through_the_simulator(qtbot, tmp_path, monkeypatch) -> None:
-    """작업이 끝난 모습(차량 HOLD · 리프트 1200 mm · 로봇 홈)에서 ERUT initialize — 리프트 0 → 파킹 →
-    아웃트리거 올림(FINISH) → evt/complete 200. 리프트 초기화(cmd_init)는 하지 않는다(2026-12-21)."""
+    """작업이 끝난 모습(차량 HOLD · 리프트 1200 mm · 로봇 홈)에서 ERUT initialize — 리프트 0 → 리프트 초기화
+    (자동 모드 cmd_init → AGV_BUSY 1 → 0) → 파킹 → 아웃트리거 올림(FINISH) → 원점 비움 → evt/complete 200."""
     from PyQt6.QtCore import QTimer
     window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vw", init_s=0.5)
     try:
@@ -359,17 +359,59 @@ def test_erut_initialize_wraps_up_through_the_simulator(qtbot, tmp_path, monkeyp
             lambda name, req_id, action, status_code=200, error=None, **extra:
             events.append((name, req_id, action, status_code, error)) or True)
         window.erut_session.client.publish_res = lambda *args, **kwargs: True
-        states: list = []
-        window.vehicle.status_changed.connect(lambda status: states.append(status.get("state")))
+        busy: list = []
+        rest_during_init: list = []
+        window.vehicle.busy_changed.connect(
+            lambda value: (busy.append(value), rest_during_init.append(list(commands))))
+        settled_in_init: list = []
+        window.vehicle.status_changed.connect(
+            lambda status: status.get("state") == "INITIALIZE" and settled_in_init.append(window._pause_settled()))
+        window.erut_session._calibrated = True
 
         window.erut_session.handle_request("initialize", {"req_id": "i1"})
-        assert window.erut_session.initializing
+        assert window.erut_session.initializing and window.erut_session._calibrated
         qtbot.waitUntil(lambda: not window.erut_session.initializing, timeout=30000)
 
         assert events[-1] == ("complete", "i1", "initialize", 200, None), events
-        assert "INITIALIZE" not in states, "리프트 초기화는 하지 않는다 — 수동 화면 · PLC 켜질 때만(2026-12-21)"
+        assert busy[-2:] == [1, 0] and rest_during_init[-2:] == [[], []], "초기화가 끝난 뒤에 파킹한다"
+        assert settled_in_init and not any(settled_in_init), "초기화 중에는 장비가 선 것이 아니다(pause · abort)"
+        assert not window.erut_session._calibrated, "다 거둔 뒤 원점을 비운다"
         assert commands == ["rest"], "이미 홈이라 홈은 보내지 않고 파킹만"
         assert sim.lift_h == pytest.approx(0.0, abs=0.005)
         assert sim.state == "FINISH" and sim.hold == "RELEASE", "아웃트리거를 올렸다"
+    finally:
+        _stop(window, sim, executor)
+
+
+@pytest.mark.real_plc_mode
+def test_erut_initialize_lowers_raised_outriggers_first(qtbot, tmp_path, monkeypatch) -> None:
+    """아웃트리거가 올라가 있고 리프트가 −12 mm 다 — 내려 고정한 뒤에 로봇 홈 → 리프트 0 → 초기화로 간다(2026-12-23)."""
+    window, sim, executor = _start(qtbot, tmp_path, monkeypatch, "vx", init_s=0.5)
+    try:
+        sim.lift_h = -0.012
+        qtbot.waitUntil(lambda: window.lift.position < -5.0, timeout=3000)
+        assert sim.hold == "RELEASE"
+        sent: list = []
+
+        def call(name, *args, **kwargs):
+            if name in ("home", "rest"):
+                sent.append((name, sim.hold, round(sim.lift_h, 3)))
+            return True
+        window.ros_status.call_command = call
+        window.ros_status.send_value = lambda name, value: True
+        monkeypatch.setattr(window, "_when_robot_normal", lambda *args: False)
+        window._on_robot_task_state(3)
+        window._on_robot_at_home(True)
+        window._on_robot_at_home(False)
+        steps: list = []
+        window.wrapup.step_changed.connect(lambda key, _text: steps.append(key))
+        assert window.wrapup.start()
+        qtbot.waitUntil(lambda: bool(sent), timeout=8000)
+        assert sent == [("home", "SET", -0.012)], "고정된 뒤에야 로봇을 보내고, 리프트는 아직 그대로다"
+        window._on_robot_at_home(True)
+        qtbot.waitUntil(lambda: len(sent) == 2, timeout=15000)
+        assert sent[1][0] == "rest" and sent[1][2] == pytest.approx(0.0, abs=0.005)
+        assert steps == ["secure", "home", "lift_zero", "lift_init", "park"]
+        window.wrapup.cancel()
     finally:
         _stop(window, sim, executor)

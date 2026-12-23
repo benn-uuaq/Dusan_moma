@@ -1098,7 +1098,7 @@ class OperatorWindow(QMainWindow):
         self.erut_session.can_fold = self._can_fold
         self.erut_session.at_home = self._erut_at_home
         self.erut_session.home_requested.connect(self._send_home_for_erut)
-        # 처음 자리로 거두기(ERUT initialize, if-0.17) — 홈 → 리프트 0 → 파킹 → 아웃트리거 올림(리프트 초기화는 12-21 뺐다).
+        # 처음 자리로 거두기(ERUT initialize, if-0.17) — 순서는 WrapUpSequence 머리말.
         self.erut_session.initialize_requested.connect(self._start_wrapup_for_erut)
         self.erut_session.work_forgotten.connect(self._forget_erut_work)
         self.erut_session.initialize_pause_requested.connect(self._pause_wrapup)
@@ -3557,7 +3557,7 @@ class OperatorWindow(QMainWindow):
 
     # ---- 작업 끝 정리 (ERUT initialize, 2026-12-16) ---------------------------------------------------
     def _forget_erut_work(self) -> None:
-        """ERUT initialize — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다, 2026-12-16)."""
+        """ERUT initialize 를 마쳤다 — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다)."""
         self._erut_done_sections = set()
         self._local_origin_known = False
         self._erut_layout_plan = None
@@ -3568,8 +3568,12 @@ class OperatorWindow(QMainWindow):
         wrapup = getattr(self, "wrapup", None)
         return bool(wrapup is not None and wrapup.active)
 
+    def _wrapup_lift_initializing(self) -> bool:
+        wrapup = getattr(self, "wrapup", None)
+        return bool(wrapup is not None and wrapup.lift_initializing)
+
     def _start_wrapup_for_erut(self) -> None:
-        """ERUT 작업 완료 — 로봇 홈 → 리프트 0 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
+        """ERUT 작업 완료 — 아웃트리거 확인 → 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
         wrapup = getattr(self, "wrapup", None)
         if wrapup is None:
             self.erut_session.finish_initialize(False, "차량 연결 준비 전이라 작업 끝 정리를 할 수 없습니다")
@@ -3600,7 +3604,7 @@ class OperatorWindow(QMainWindow):
 
     def _pause_wrapup(self) -> None:
         """거두기 일시정지(if-0.17) — 그 자리에 선다. 홈 이동은 세우고(재개 때 다시 보낸다), 파킹 태스크는 29999
-        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 아웃트리거는 PLC 가 마저 한다."""
+        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 리프트 초기화 · 아웃트리거는 PLC 가 마저 한다."""
         if not self._wrapup_active():
             return
         step = self.wrapup.pause()
@@ -3658,6 +3662,9 @@ class OperatorWindow(QMainWindow):
     def _on_wrapup_finished(self, ok: bool, reason: str) -> None:
         step = self.wrapup.failed_step
         code = "E2002" if step in ("home", "park") else "E2001"
+        if not ok and step == "lift_init":
+            # 리프트 0 · 아웃트리거는 어댑터가 E2001 을 이미 올렸다(_on_vehicle_problem). 초기화는 여기서 올린다.
+            self._add_alarm("E2001", reason)
         if not ok:
             self._popup_refusal("작업 끝 정리 실패", reason)
         self.erut_session.finish_initialize(ok, reason, code)
@@ -4225,6 +4232,8 @@ class OperatorWindow(QMainWindow):
             return False
         if any(m.moving for m in (self.lift, self.outrigger, self.retractor)):
             return False
+        if self._wrapup_lift_initializing():
+            return False                       # 리프트 초기화는 PLC 가 끝까지 한다 — 그동안 리프트가 움직인다
         # ERUT 정지(abort) 뒤의 거두기(로봇 홈 → 리프트 0)는 세지 않는다(2026-12-16, if-0.18 Q-74) — 다 서는 순간
         # idle 이고, 거두는 동안은 evt/home deployed 로만 알린다(쉬는 동안 스스로 거둔다). 예전에는 거두기까지
         # 마쳐야 idle 이라 29 초 걸려 브릿지가 E7203 을 냈다.
@@ -7422,12 +7431,16 @@ class OperatorWindow(QMainWindow):
         self._vehicle_finish.activity.connect(self.main_screen.show_activity)
         # 작업 끝 정리(ERUT initialize, 2026-12-16) — 순서는 WrapUpSequence, 장비 동작은 앱이 넘긴다.
         self.wrapup = WrapUpSequence(SimpleNamespace(
+            outriggers_down=lambda: (vehicle_fixed(self.vehicle.last_status or {}) if self.amr.active == "vehicle"
+                                     else self.outrigger.position >= 1),
             robot_at_home=lambda: not self._robot_motion_block_reason("lift"),
             arm_on_rest=self._arm_on_rest,
             send_home=self._send_home,
             send_rest=self._send_rest,
             rest_timeout_ms=lambda: self.REST_REPLY_TIMEOUT_MS + self._unpark_extra_ms(),
-            lift=self.lift, outrigger=self.outrigger,
+            vehicle_real=lambda: self.amr.active == "vehicle",
+            lift=self.lift, outrigger=self.outrigger, vehicle=self.vehicle,
+            explain=lambda message: explain_reject(message, self.screens["vehicle"].lift_max_mm()),
         ), parent=self)
         self.wrapup.activity.connect(self.main_screen.show_activity)
         self.wrapup.finished.connect(self._on_wrapup_finished)
@@ -8077,9 +8090,12 @@ class OperatorWindow(QMainWindow):
         주행은 「주행 수동」(1)에서만, 로봇 팔이 받침대 위(파킹)이고 아웃트리거가 해제돼 있을 때만 된다.
         아웃트리거 · 수동 리프트는 「코봇 수동」(0)과 「자동」(2 — RCS 가 자동 명령으로 바꿔 보낸다)에서만 된다 —
         AGV 판 2026-12-14 는 주행 수동(1)에서 둘 다 거절한다. 코봇 수동의 아웃트리거 고정(Set)은 늘 되고, 해제(Reset)는
-        리프트가 0 mm 에 서 있을 때만 된다(AGV: DM026~027 = 0 · DM033 = 0). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만.
+        리프트가 0 mm 에 서 있을 때만 된다(AGV: DM026~027 ≤ 0 · DM033 = 0). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만.
         팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
         """
+        if kind != "pose" and (getattr(self, "_manual_init_phase", "") == "running"
+                               or self._wrapup_lift_initializing()):
+            return "리프트 초기화 중입니다 — 끝난 뒤 하세요"
         job = ("작업이 진행 중입니다" if self._job_running() else
                "작업 끝 정리(ERUT initialize) 중입니다" if self._wrapup_active() else "")
         mode = self.vehicle.plc_mode
@@ -8107,15 +8123,14 @@ class OperatorWindow(QMainWindow):
                 why = "리프트는 아웃트리거를 고정한 뒤에 움직입니다 — 먼저 「전체 내리기 (고정)」을 누르세요"
             return why
         if kind == "init":
-            # 리프트 초기화(2026-12-16) — PLC 가 리프트를 짧게 오르내린다. 팔은 홈이어야 하고(리프트와 같다), AGV 는
-            # 차량 STOP · HOLD · 리프트 정지에서만 받는다(자동 모드는 바퀴 정지까지 — AGV 판 2026-12-15).
-            why = self._robot_motion_block_reason("lift") or job
-            if not why and vehicle:
-                state = status.get("state")
-                if self.lift.moving or status.get("lift_state") == "RUNNING":
-                    why = "리프트가 움직이는 중입니다 — 리프트가 멈춘 뒤 초기화하세요"
-                elif state not in ("STOP", "HOLD"):
-                    why = f"리프트 초기화는 차량이 서 있을 때만 됩니다 — 지금 {state or '모름'}"
+            # 리프트 초기화 — PLC 가 리프트를 위아래로 5 cm 씩(거의 10 cm) 움직인다. 차례로 본다(2026-12-23 사용자):
+            # 리프트 0 mm 이하 → 아웃트리거 고정 → 로봇 팔 홈(받침대 위도 안 된다). AGV 는 차량 STOP · HOLD ·
+            # 리프트 정지에서만 받는다.
+            why = job or self._init_vehicle_blocker(status) if vehicle else job
+            arm = "" if why else self._robot_motion_block_reason("lift")
+            if arm:
+                why = (f"리프트 초기화는 로봇 팔이 홈일 때만 됩니다 — {arm}. 초기화 중 리프트가 위아래로 5 cm 쯤 움직입니다. "
+                       "「로봇 홈」으로 보낸 뒤 다시 누르세요")
             return why
         if kind == "outrigger_release":
             why = self._robot_motion_block_reason("drive") or job
@@ -8136,21 +8151,33 @@ class OperatorWindow(QMainWindow):
             return job
         return ""
 
+    def _init_vehicle_blocker(self, status: dict) -> str:
+        """리프트 초기화를 보내면 안 되는 차량 쪽 까닭 — 리프트 0 이하 · 아웃트리거 고정 · 차량 정지."""
+        height_mm = float(status.get("lift_h", 0.0) or 0.0) * 1000.0
+        if self.lift.moving or status.get("lift_state") == "RUNNING":
+            return "리프트가 움직이는 중입니다 — 리프트가 멈춘 뒤 초기화하세요"
+        if height_mm >= self.RELEASE_LIFT_MM:
+            return (f"리프트 초기화는 리프트가 0 mm 이하일 때만 됩니다 — 지금 {height_mm:,.0f} mm 입니다. "
+                    "리프트를 0 mm 로 내린 뒤 다시 누르세요")
+        if status.get("hold") != "SET":
+            return ("리프트 초기화는 아웃트리거를 고정한 뒤에 합니다 — 「전체 내리기 (고정)」을 먼저 누르세요"
+                    "(리프트가 0 아래여도 내려갑니다)")
+        if status.get("state") not in ("STOP", "HOLD"):
+            return f"리프트 초기화는 차량이 서 있을 때만 됩니다 — 지금 {status.get('state') or '모름'}"
+        return ""
+
     #: 리프트가 이만큼 [mm] 이상 올라가 있을 때만 아웃트리거 해제를 거절한다(2026-12-23 사용자).
     RELEASE_LIFT_MM = 1.0
 
     def _manual_release_lift_blocker(self, status: dict) -> str:
         """코봇 수동 아웃트리거 해제 — 리프트가 1 mm 이상 올라가 있으면 거절한다(2026-12-23 사용자). 0 아래(음수)면
-        RCS 가 0 mm 로 맞춘 뒤 해제한다(_release_after_lift_zero) — AGV 노드는 정확히 0 mm 에서만 해제를 받는다."""
+        RCS 가 0 mm 로 맞춘 뒤 해제한다(_release_after_lift_zero). AGV 노드는 0 mm 이하면 해제를 받는다."""
         height_mm = float(status.get("lift_h", 0.0) or 0.0) * 1000.0
         if self.lift.moving or status.get("lift_state") == "RUNNING":
             return "리프트가 움직이는 중입니다 — 아웃트리거 해제는 리프트가 0 mm 에 멈춘 뒤에만 됩니다"
         if height_mm >= self.RELEASE_LIFT_MM:
             return (f"리프트가 {height_mm:,.0f} mm 에 있습니다 — 아웃트리거 해제는 리프트가 0 mm 에 내려와 있을 때만 됩니다. "
                     "리프트를 0 mm 로 내린 뒤 푸세요")
-        if height_mm < 0.0 and status.get("hold") != "SET":
-            return (f"리프트가 {height_mm:,.0f} mm 로 처져 있고 아웃트리거가 고정돼 있지 않습니다 — 리프트는 아웃트리거가 고정돼야 움직입니다. "
-                    "「전체 내리기 (고정)」을 먼저 누른 뒤 해제하면 리프트를 0 mm 로 맞추고 해제합니다")
         return ""
 
     #: 리프트를 0 mm 로 맞추는 한도 [ms] / 보냈는데 이만큼 지나도 안 움직이면 움직일 일이 없는 것으로 본다 [ms]
@@ -8162,7 +8189,7 @@ class OperatorWindow(QMainWindow):
     def _release_after_lift_zero(self) -> None:
         """코봇 수동 해제인데 리프트가 0 아래다 — 0 mm 로 맞춘 뒤 해제를 보낸다(2026-12-23 사용자).
 
-        AGV 노드는 리프트가 0 mm 에 서 있을 때만 해제를 받는다. 팔은 홈이든 받침대 위든 된다. 정지 · 새 수동 명령 ·
+        리프트가 출발하지 않으면(3 mm 안 등) 그대로 해제한다 — AGV 노드가 음수에서도 받는다. 팔은 홈이든 받침대 위든 된다. 정지 · 새 수동 명령 ·
         거절 · 모드 바뀜 · 차량 오류면 버린다. 해제 직전에 거절 까닭을 다시 본다.
         """
         self._cancel_release_wait()
@@ -8197,7 +8224,7 @@ class OperatorWindow(QMainWindow):
             if why:
                 self._popup_refusal("수동 제어 거절", why)
                 return
-            if height_mm < -self.LIFT_DEADBAND_MM:
+            if seen["running"] and height_mm < -self.LIFT_DEADBAND_MM:
                 self._popup_refusal("아웃트리거 해제 멈춤",
                                     f"리프트가 {height_mm:,.0f} mm 에서 멈춰 아웃트리거를 해제하지 않았습니다 — 다시 눌러 주세요")
                 return
@@ -8225,6 +8252,7 @@ class OperatorWindow(QMainWindow):
         고정 = 거리 0 작업(HOLD), 해제 = 작업 끝(FINISH) (2026-12-09)."""
         self._cancel_release_wait()
         if (int(fields.get("cmd_outrg_set", 0) or 0) == 1 and self.vehicle.plc_mode == 0 and self.amr.active == "vehicle"
+                and (self.vehicle.last_status or {}).get("hold") == "SET"
                 and float((self.vehicle.last_status or {}).get("lift_h", 0.0) or 0.0) < 0.0):
             self._release_after_lift_zero()
             return
@@ -8243,17 +8271,20 @@ class OperatorWindow(QMainWindow):
         self.vehicle.manual(**fields)
 
     # ---- 수동 리프트 초기화 지켜보기 (2026-12-16) --------------------------------------------------------
-    #: 보낸 뒤 이 안에 INITIALIZE 가 안 보이면 지켜보기를 그만둔다 [ms].
+    #: 보낸 뒤 이 안에 초기화 끝(AGV_BUSY 1 → 0)이 안 보이면 지켜보기를 그만둔다 [ms].
     MANUAL_INIT_WATCH_MS = 180_000
 
     def _watch_manual_init(self) -> None:
-        """수동 화면 「리프트 초기화」를 보냈다 — 차량이 INITIALIZE 로 들어갔다 나오는 것을 알림 줄에 남긴다."""
+        """수동 화면 「리프트 초기화」를 보냈다 — AGV_BUSY(DM003)가 1 이 됐다 0 이 되면 끝이다(2026-12-23 사용자).
+        그 값을 싣지 않는 옛 AGV 판이면 예전처럼 INITIALIZE 상태로 본다."""
         self.main_screen.show_activity("[차량] 리프트 초기화를 보냈습니다.")
         if not getattr(self, "_manual_init_hooked", False):
             self._manual_init_hooked = True
             self.vehicle.status_changed.connect(self._track_manual_init)
+            self.vehicle.busy_changed.connect(self._track_manual_init)
             self.vehicle.command_result.connect(self._manual_init_result)
         self._manual_init_phase = "sent"
+        self._manual_init_by_busy = False
         self._manual_init_id = getattr(self, "_manual_init_id", 0) + 1
         watch_id = self._manual_init_id
         _call_later(self, self.MANUAL_INIT_WATCH_MS, lambda: self._manual_init_timeout(watch_id))
@@ -8262,16 +8293,25 @@ class OperatorWindow(QMainWindow):
         if name == "manual_command" and not ok and getattr(self, "_manual_init_phase", "") == "sent":
             self._manual_init_phase = ""        # 거절 — 까닭은 거절 안내가 보인다
 
-    def _track_manual_init(self, status: dict) -> None:
+    def _track_manual_init(self, *_args) -> None:
         phase = getattr(self, "_manual_init_phase", "")
         if not phase:
             return
-        in_init = status.get("state") == "INITIALIZE"
+        status, busy = self.vehicle.last_status, self.vehicle.busy
+        if busy >= 0:
+            self._manual_init_by_busy = True
+        elif self._manual_init_by_busy:
+            return                                 # 진단이 잠깐 끊겼다 — AGV_BUSY 가 다시 들어오면 본다
+        in_init = busy == 1 if self._manual_init_by_busy else status.get("state") == "INITIALIZE"
         if phase == "sent" and in_init:
             self._manual_init_phase = "running"
-            self.main_screen.show_activity("[차량] 리프트 초기화 중(INITIALIZE)…")
+            self.main_screen.show_activity("[차량] 리프트 초기화 중…")
         elif phase == "running" and not in_init:
             self._manual_init_phase = ""
+            code = int(status.get("error_code", 0) or 0)
+            if code:
+                self.main_screen.show_activity(f"[차량] 리프트 초기화 중 차량 오류 {code} — 끝났는지 확인하세요.")
+                return
             self.main_screen.show_activity(
                 f"[차량] 리프트 초기화가 끝났습니다(차량 {status.get('state') or '?'}, 리프트 "
                 f"{float(status.get('lift_h', 0.0) or 0.0) * 1000:,.0f} mm).")

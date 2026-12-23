@@ -408,8 +408,21 @@ def test_manual_release_at_zero_or_above(manual) -> None:
     assert manual.sent == [RELEASE], "0 이면 바로"
     manual.report(0.005)
     assert "0 mm" in manual._manual_blocker("outrigger_release"), "양수면 거절"
+    manual.sent.clear()
     manual.report(-0.012, hold="RELEASE")
-    assert "고정" in manual._manual_blocker("outrigger_release"), "이미 풀려 있으면 리프트를 못 움직인다"
+    assert manual._manual_blocker("outrigger_release") == ""
+    manual._manual_command(dict(RELEASE))
+    assert manual.sent == [RELEASE], "고정이 풀려 있으면 리프트를 못 움직인다 — 바로 보낸다"
+
+
+@pytest.mark.parametrize("height", [-0.002, -0.012])
+def test_a_low_lift_that_does_not_start_still_releases(manual, monkeypatch, height) -> None:
+    """AGV 노드는 3 mm 안 차이면 리프트를 돌리지 않는다 — 음수인 채로도 해제한다(2026-12-23 AGV 판)."""
+    monkeypatch.setattr(manual, "RELEASE_ZERO_GRACE_MS", 0)
+    manual.report(height)
+    manual._manual_command(dict(RELEASE))
+    manual.report(height)
+    assert manual.sent == [LIFT_ZERO, RELEASE]
 
 
 @pytest.mark.parametrize("parked", [True, False])

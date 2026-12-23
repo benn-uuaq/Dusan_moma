@@ -40,7 +40,7 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               명령까지) · PAUSE 면 PAUSE · STOP · 오류면 STOP. lift_stop_error [m] 를 주면 그만큼 모자라게 서고 FINISH 를 낸다.
   7. 수동     manual_command: 수동 모드 · STOP/HOLD 에서만(외부 정지 DM031 0 이어도 받는다 — AGV 판 2026-12-14).
               조그는 주행 수동(1) · 아웃트리거 해제에서만. 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제(1)는
-              리프트가 0 mm 에 서 있을 때만. cmd_init 은 따로 보낼 때만 받는다. **자동 모드(2)는 cmd_init 하나만**
+              리프트가 0 mm 이하에 서 있을 때만. cmd_init 은 따로 보낼 때만 받는다. **자동 모드(2)는 cmd_init 하나만**
               받는다(AGV 판 2026-12-15): STOP · HOLD 에서 바퀴 · 리프트가 서 있고 걸린 주행이 없을 때. 받으면 PLC
               초기화를 흉내 낸다 — state INITIALIZE(DM002 = 16) 로 init_s 초 있다가 STOP. 들어갈 때 걸린 작업(HOLD 의
               거리 0 작업 포함)을 버린다. 리프트 높이 · 아웃트리거는 그대로 둔다.
@@ -58,8 +58,8 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               ALIGN → HOLD → prepare). RCS 는 LAP 을 더 쓰지 않는다(한 바퀴는 작업자가 수동으로 돈다).
               PAUSE → lap_state PAUSED · RUNNING 으로 잇고, STOP → FAILED.
 
-진단     /diagnostics 에 AGV 노드와 같은 이름(steer_agv: PLC feedback)으로 mode(DM001)를 1 Hz 로 낸다 — RCS 가
-         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. auto_ready(DM031)도 싣는다. PLC 가 끊기면(plc_fail) 뺀다.
+진단     /diagnostics 에 AGV 노드와 같은 이름(steer_agv: PLC feedback)으로 mode(DM001)를 10 Hz 로 낸다 — RCS 가
+         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. auto_ready(DM031) · busy(DM003, 초기화 동안 1)도 싣는다. PLC 가 끊기면(plc_fail) 뺀다.
 
 화면판: ros2 run vehicle_sim vehicle_sim_ui (모드 바꾸기 · 오류 · 비상정지 버튼)
 시험용 파라미터: ros2 param set /vehicle_sim fault_code 21 · plc_fail true · estop true · obstacle_stop true · mode 1
@@ -188,7 +188,7 @@ class VehicleSim(Node):
         self.diag_pub = None
         if DiagnosticArray is not None:
             self.diag_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
-            self.create_timer(1.0, self.publish_diagnostics)
+            self.create_timer(0.1, self.publish_diagnostics)
         self.get_logger().info(f"차량 모의기 시작 — {ns}/robot_status, {ns}/robot_control, {ns}/set_job, "
                                f"{ns}/manual_command, {ns}/lift_control, {ns}/measure_lap, {ns}/reset_odometry")
 
@@ -201,6 +201,7 @@ class VehicleSim(Node):
         if not bool(self.param("plc_fail")):
             status.values.append(KeyValue(key="mode", value=str(self.mode)))
             status.values.append(KeyValue(key="auto_ready", value=str(self.auto_ready)))
+            status.values.append(KeyValue(key="busy", value=str(self.state == "INITIALIZE")))   # AGV_BUSY(DM003)
         msg = DiagnosticArray()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.status = [status]
@@ -496,8 +497,8 @@ class VehicleSim(Node):
             res.message = "initialization write pending"
             return res
         if req.cmd_outrg_set == 1 and (self.lift_moving or self.lift_h > 0.0):
-            # 리프트가 0 mm 에 서 있어야 푼다(AGV lift_parked — 허용 오차 없음).
-            res.message = "outrigger release requires lift height 0 mm (DM026~027) and idle lift (DM033=0)"
+            # 리프트가 0 mm 이하에 서 있어야 푼다(AGV lift_parked, 2026-12-23 — 처진 음수 포함).
+            res.message = "outrigger release requires lift height 0 mm or below (DM026~027) and idle lift (DM033=0)"
             return res
         if req.cmd_outrg_set and (req.cmd_mv_lift or abs(self.speed) > 1e-6):
             res.message = "outrigger requires stationary wheels and no simultaneous lift request"

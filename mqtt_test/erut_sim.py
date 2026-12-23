@@ -25,8 +25,8 @@
               (예: jb00000001-t261210053005Z, ERUT Q-59 의 모양). prepare 가 새 시각을 붙이고 이어지는 start 는
               그 값을, prepare 없이 보낸 start 는 새 시각을 쓴다. pause · resume · abort 는 그 구역의 지금 job_id.
   if-0.16     start 답(res 202)의 contact_mode none(비접촉 · 허공 시험 구역)을 로그와 결과에 보인다.
-  if-0.17     초기화(req/initialize) — 처음 자리로 거둔다(3S: 그 자리에서 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 →
-              아웃트리거 올림). 202 → evt/complete(action=initialize), 이미 거둬 있으면 200. activity initializing.
+  if-0.17     초기화(req/initialize) — 처음 자리로 거둔다(3S: 그 자리에서 아웃트리거 확인 → 로봇 홈 → 리프트 0 →
+              리프트 초기화 → 파킹 → 아웃트리거 올림 → 원점 비움). 202 → evt/complete(action=initialize), 이미 거둬 있으면 200. activity initializing.
               자동 진행에 「다 끝나면 초기화」를 켜면 마지막 구역 뒤 보낸다. reset 버튼 이름은 [장애 해제].
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset(장애 해제) ·

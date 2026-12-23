@@ -204,11 +204,11 @@ def _added_fields(msg) -> dict[str, Any]:
 #: 「manual mode required」만 보고는 PLC 가 자동 모드라 수동 버튼이 안 먹는 줄 알기 어렵다.
 #: PLC 모드(DM001): 0 COBOT 수동(아웃트리거 · 리프트) · 1 주행 수동 · 2 자동.
 VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
-    # AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제는 리프트 0 mm 에서만.
+    # AGV 판 2026-12-14 — 아웃트리거 · 수동 리프트는 COBOT 수동(0)에서만, 해제는 리프트 0 mm 이하에서만.
     ("outrigger and manual lift require COBOT Manual mode",
      "아웃트리거 · 수동 리프트는 차량 「COBOT 수동」 모드에서만 됩니다"),
     ("outrigger release requires lift height 0 mm",
-     "아웃트리거 해제는 리프트가 0 mm 에 멈춰 있을 때만 됩니다 — 리프트를 0 mm 로 내린 뒤 푸세요"),
+     "아웃트리거 해제는 리프트가 0 mm 이하에 멈춰 있을 때만 됩니다 — 리프트를 0 mm 로 내린 뒤 푸세요"),
     ("outrigger requires stationary wheels and no simultaneous lift request",
      "아웃트리거는 바퀴가 서 있고 리프트 명령을 함께 보내지 않을 때만 움직입니다"),
     ("outrigger blocked: lift target is still active", "리프트가 목표로 가는 중이라 아웃트리거를 움직이지 않습니다"),
@@ -314,6 +314,8 @@ class VehicleClient(QObject):
     #: PLC 자동 운전 준비(DM031 AUTO_READY: 1 자동 운전 대기 · 0 외부 정지 — 자동 운전 불가 · -1 모름). 바뀔 때만
     #: 나간다(2026-12-10). <ns>/start_request(Bool, 2026-12-11)와 /diagnostics auto_ready 둘 다에서 읽는다.
     auto_ready_changed = pyqtSignal(int)
+    #: AGV_BUSY(DM003: 1 동작 중 · 0 아님 · -1 모름). 바뀔 때만 — 초기화(cmd_init)의 시작 · 끝을 이것으로 본다(2026-12-23).
+    busy_changed = pyqtSignal(int)
 
     STALE_S = 2.0
 
@@ -328,6 +330,7 @@ class VehicleClient(QObject):
         self._online = False
         self._plc_mode = -1
         self._plc_state = -1
+        self._busy = -1
         self._auto_ready = -1
         self._auto_ready_time = 0.0
         self._plc_mode_time = 0.0
@@ -410,6 +413,17 @@ class VehicleClient(QObject):
         return self._auto_ready
 
     @property
+    def busy(self) -> int:
+        """AGV_BUSY(DM003) — 1 동작 중 · 0 아님, -1 모름(진단 없음 · 옛 AGV 판)."""
+        return self._busy
+
+    def _set_busy(self, busy: int | None) -> None:
+        busy = busy if busy in (0, 1) else -1
+        if busy != self._busy:
+            self._busy = busy
+            self.busy_changed.emit(busy)
+
+    @property
     def plc_state(self) -> int:
         """PLC 차량 상태(DM002) — 0 STOP · 1 RUNNING · 2 HOLD · 4 PAUSE · 8 ERROR · 16 초기화 · 32 FINISH, -1 모름."""
         return self._plc_state
@@ -421,6 +435,7 @@ class VehicleClient(QObject):
         self._plc_mode_time = time.monotonic()
         self._plc_state = plc_value_from_diagnostics(msg, "state")
         self._set_plc_mode(mode)
+        self._set_busy(plc_flag_from_diagnostics(msg, "busy"))
         ready = plc_flag_from_diagnostics(msg, "auto_ready")
         if ready in (0, 1):
             self._auto_ready_time = time.monotonic()
@@ -463,6 +478,7 @@ class VehicleClient(QObject):
         if self._plc_mode != -1 and time.monotonic() - self._plc_mode_time >= self.STALE_S:
             self._set_plc_mode(-1)             # 진단이 끊겼다 — 마지막 모드를 그대로 두지 않는다
             self._plc_state = -1
+            self._set_busy(-1)
         if self._auto_ready != -1 and time.monotonic() - self._auto_ready_time >= self.STALE_S:
             self._set_auto_ready(-1)           # start_request · 진단 둘 다 끊겼다
         online = self._last_time > 0 and time.monotonic() - self._last_time < self.STALE_S

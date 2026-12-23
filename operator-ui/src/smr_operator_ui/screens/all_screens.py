@@ -192,7 +192,7 @@ class ManualScreen(BaseScreen):
         self.init_button.setMinimumHeight(48)
         self.init_button.clicked.connect(self._init)
         l.addWidget(self.init_button)
-        note = QLabel("아웃트리거 고정 상태에서만 움직입니다. 초기화는 리프트를 0 mm 로 내린 뒤 하세요.")
+        note = QLabel("아웃트리거 고정 상태에서만 움직입니다. 초기화는 리프트 0 mm 이하 · 아웃트리거 고정 · 로봇 팔 홈일 때만 됩니다(위아래로 5 cm 쯤 움직임).")
         note.setObjectName("Muted"); note.setWordWrap(True)
         l.addWidget(note)
         l.addStretch()
@@ -444,12 +444,11 @@ class ManualScreen(BaseScreen):
         self.hold_lamp.setToolTip(tip)
 
     def _init(self) -> None:
-        """리프트 초기화 — 앱의 blocker("init")가 로봇 홈 · 차량 상태를 먼저 본다."""
+        """리프트 초기화 — 앱의 blocker("init")가 리프트 0 이하 · 아웃트리거 고정 · 로봇 홈을 먼저 본다."""
         if not self._allowed("init"):
             return
-        height = self.lift_value.text()
-        if self.confirm(f"리프트 초기화를 보냅니다. 리프트가 짧게 오르내리며 기준을 다시 잡습니다.\n\n"
-                        f"지금 리프트 {height} — 0 mm 로 내린 뒤 하는 것이 좋습니다. 보낼까요?"):
+        if self.confirm("리프트 초기화를 보냅니다. 리프트가 위아래로 5 cm 쯤 움직이며 0 mm 기준을 다시 잡습니다.\n\n"
+                        f"지금 리프트 {self.lift_value.text()} — 리프트 주변을 확인하세요. 보낼까요?"):
             self._send({"cmd_init": 1})
 
     def _reset_odometry(self) -> None:

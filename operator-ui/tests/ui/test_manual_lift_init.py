@@ -83,8 +83,98 @@ def test_the_activity_line_follows_the_initialization(window) -> None:
     said = []
     window.main_screen.show_activity = lambda text: said.append(text)
     window.screens["manual"].init_button.click()
-    window.vehicle.status_changed.emit({"state": "INITIALIZE", "lift_h": 0.0})
-    window.vehicle.status_changed.emit({"state": "STOP", "lift_h": 0.0})
+    for state in ("INITIALIZE", "STOP"):           # AGV_BUSY 를 싣지 않는 옛 AGV 판
+        _status(window, state=state)
+        window.vehicle.status_changed.emit(window.vehicle.last_status)
     assert said[0] == "[차량] 리프트 초기화를 보냈습니다."
     assert any("초기화 중" in text for text in said)
     assert said[-1].startswith("[차량] 리프트 초기화가 끝났습니다(차량 STOP")
+
+
+@pytest.fixture
+def started(window):
+    """초기화를 보냈다 — 차량 상태는 내내 STOP 이고 AGV_BUSY(DM003)만 바뀐다(2026-12-23)."""
+    _status(window, state="STOP")
+    _home(window)
+    window.vehicle._set_busy(0)
+    said = []
+    window.main_screen.show_activity = said.append
+    window.screens["manual"].init_button.click()
+    window.vehicle.status_changed.emit(window.vehicle.last_status)
+    assert said == ["[차량] 리프트 초기화를 보냈습니다."], "아직 BUSY 0 — 끝난 것이 아니다"
+    return window, said
+
+
+def test_initialization_ends_when_agv_busy_drops(started) -> None:
+    window, said = started
+    window.vehicle._set_busy(1)
+    assert said[-1] == "[차량] 리프트 초기화 중…"
+    window.vehicle.status_changed.emit(window.vehicle.last_status)
+    assert len(said) == 2, "차량 상태가 STOP 이어도 BUSY 가 1 이면 끝나지 않았다"
+    window.vehicle._set_busy(-1)
+    assert len(said) == 2, "진단이 잠깐 끊긴 것은 끝이 아니다"
+    window.vehicle._set_busy(1)
+    window.vehicle._set_busy(0)
+    assert said[-1].startswith("[차량] 리프트 초기화가 끝났습니다")
+    window.vehicle._set_busy(1)
+    window.vehicle._set_busy(0)
+    assert len(said) == 3, "그 뒤의 BUSY 는 초기화가 아니다"
+
+
+def test_initialization_that_ends_with_a_vehicle_error_is_not_called_done(started) -> None:
+    window, said = started
+    window.vehicle._set_busy(1)
+    _status(window, state="ERROR", error_code=201)
+    window.vehicle._set_busy(0)
+    assert "차량 오류 201" in said[-1]
+
+
+def test_other_manual_moves_wait_for_the_initialization(started) -> None:
+    window, _said = started
+    window.vehicle._set_busy(1)
+    for kind in ("drive", "lift", "init", "outrigger_set", "outrigger_release"):
+        assert "초기화 중" in window._manual_blocker(kind)
+    window.vehicle._set_busy(0)
+    assert "초기화 중" not in window._manual_blocker("lift")
+
+
+def test_agv_busy_is_read_from_the_diagnostics(window) -> None:
+    from types import SimpleNamespace as NS
+
+    def send(**values):
+        items = [NS(key=k, value=v) for k, v in values.items()]
+        window.vehicle._on_diagnostics(NS(status=[NS(name=vehicle_client.PLC_FEEDBACK_NAME, values=items)]))
+        return window.vehicle.busy
+
+    assert send(mode="0", busy="True") == 1
+    assert send(mode="0", busy="False") == 0
+    assert send(mode="0") == -1, "옛 AGV 판에는 없다"
+
+
+def test_a_low_lift_goes_outriggers_then_home_then_initialization(window, monkeypatch) -> None:
+    """리프트 0 이하 → 아웃트리거 고정 → 로봇 홈 → 초기화(2026-12-23 사용자). 하나라도 안 맞으면 보내지 않고 알린다."""
+    arm = {"why": "로봇 팔이 받침대 위에 있습니다"}
+    monkeypatch.setattr(window, "_robot_motion_block_reason", lambda kind="lift": arm["why"] if kind == "lift" else "")
+    manual = window.screens["manual"]
+    _status(window, state="STOP", hold="RELEASE", lift_h=-0.012)
+    manual.init_button.click()
+    assert window.sent == [] and "아웃트리거를 고정한 뒤" in window._last_popup[1]
+    manual.outrigger_set_button.click()
+    assert window.sent == [{"cmd_outrg_set": 2}], "음수여도 고정은 된다"
+    _status(window, state="STOP", hold="SET", lift_h=-0.012)
+    manual.init_button.click()
+    assert window.sent == [{"cmd_outrg_set": 2}], "거의 10 cm 움직인다 — 받침대 위에서는 안 된다"
+    assert "홈일 때만" in window._last_popup[1] and "받침대 위" in window._last_popup[1]
+    arm["why"] = ""
+    manual.init_button.click()
+    assert window.sent[-1] == {"cmd_init": 1}
+
+
+@pytest.mark.parametrize("lift_h, sent", [(0.1, False), (0.001, False), (0.0, True), (-0.03, True)])
+def test_initialization_needs_the_lift_at_zero_or_below(window, lift_h, sent) -> None:
+    _status(window, lift_h=lift_h)
+    _home(window)
+    window.screens["manual"].init_button.click()
+    assert (window.sent == [{"cmd_init": 1}]) is sent
+    if not sent:
+        assert "0 mm 이하일 때만" in window._last_popup[1]
