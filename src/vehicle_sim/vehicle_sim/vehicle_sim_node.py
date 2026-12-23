@@ -26,8 +26,9 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               취소 전) job_id 가 비었거나 **이 노드가 켜진 뒤 한 번이라도 쓴 job_id** 면 거절한다. radius > 0,
               0 ≤ set_speed ≤ 0.98, standoff ≥ 0. FINISH 에서 받으면 곧 STOP 으로 바뀐다.
   2. RUNNING  등록한 작업을 출발 · PAUSE 에서 재개한다. 상태가 STOP · PAUSE 이고 아웃트리거가 풀려 있어야 한다.
-  3. 도착     set_dist 만큼 가서 서면 스스로 HOLD — 아웃트리거를 내려 고정하고 state HOLD · hold SET.
-              거리 0 작업도 같다(차를 움직이지 않고 고정할 때 RCS 가 쓴다).
+  3. 도착     set_dist 만큼 가서 서면 STOP 에서 거리 센서 둘로 정렬(guide_s 초)한 뒤 스스로 HOLD — 아웃트리거를
+              내려 고정하고 state HOLD · hold SET(2026-12-23). 거리 0 작업은 정렬 없이 바로 HOLD
+              (차를 움직이지 않고 고정할 때 RCS 가 쓴다).
   4. PAUSE    작업을 그대로 두고 선다(state PAUSE) — RUNNING 으로 잇는다. STOP 도 작업을 두고 선다(state STOP).
               job_cancel = 1 이면 작업을 버린다. FINISH 상태에서는 STOP · PAUSE 를 거절한다(새 작업 · 취소만).
   5. FINISH   그 자리 일이 끝났다 — 홀딩을 풀고 아웃트리거를 올려 state FINISH · hold RELEASE. 자동 모드에서
@@ -159,6 +160,9 @@ class VehicleSim(Node):
         self.lap_state = "IDLE"     # MeasureLap 진행
         self.lap_origin_ok = False
         self.lap_error = ""
+        self.guide_s = float(p("guide_s", 1.0).value)      # 도착 뒤 거리 센서 정렬(DM130 → DM035) 시간
+        self.guide_done = False
+        self.guide_left = 0.0       # 도착 뒤 정렬 남은 시간 [s] — 끝나야 아웃트리거를 내린다
         self.align_left = 0.0       # ALIGN(곡판 QR 정렬) 남은 시간 [s]
         self.init_left = 0.0        # PLC 초기화(INITIALIZE) 남은 시간 [s]
         # PLC 연결(모의기 안쪽 값 — 밖으로는 701 로만 낸다).
@@ -227,7 +231,7 @@ class VehicleSim(Node):
 
     @property
     def moving(self) -> bool:
-        return self.state == "RUNNING" or any(self.jog)
+        return self.state == "RUNNING" or self.guide_left > 0 or any(self.jog)
 
     @property
     def lift_moving(self) -> bool:
@@ -344,6 +348,9 @@ class VehicleSim(Node):
             if blocked:
                 res.message = blocked
                 return res
+            if self.guide_left > 0:
+                res.message = "guide alignment after arrival is active"
+                return res
             if self.mode != AUTO or self.job is None or self.job_done or self.lift_moving:
                 res.message = "no resumable automatic drive job"
                 return res
@@ -361,7 +368,8 @@ class VehicleSim(Node):
 
     def _stop(self, pause: bool, discard: bool) -> None:
         """STOP · PAUSE · job_cancel — 움직임을 멈춘다. 작업은 discard 일 때만 버린다."""
-        was_running = self.state == "RUNNING"
+        was_running = self.state == "RUNNING" or self.guide_left > 0
+        self.guide_left = 0.0       # 정렬을 접는다 — 재개(RUNNING)하면 도착 판정 뒤 다시 정렬한다
         self.speed = 0.0
         self.jog = (0.0, 0.0)
         if self.lift_target is not None:
@@ -624,8 +632,12 @@ class VehicleSim(Node):
         self.outrigger_timer = self.outrigger_s
 
     def _arrived(self) -> None:
-        """작업이 끝까지 가서 섰다 — 스스로 HOLD(아웃트리거 고정)."""
+        """작업이 끝까지 가서 섰다 — 거리가 있는 주행이면 STOP 에서 거리 센서 정렬부터 하고, 스스로 HOLD(아웃트리거 고정)."""
         self.speed = 0.0
+        if self.set_dist != 0 and self.lap_state != "RUNNING" and not self.guide_done:
+            self.state, self.guide_left = "STOP", max(self.guide_s, self.dt)
+            return
+        self.guide_done = False
         self.job_done = True
         if self.lap_state == "RUNNING":
             self.lap_state, self.lap_origin_ok = "DONE", True
@@ -695,6 +707,11 @@ class VehicleSim(Node):
             if self.init_left <= 1e-9:
                 self.init_left = 0.0
                 self.state = "STOP"
+        elif self.guide_left > 0:
+            self.guide_left -= dt
+            if self.guide_left <= 1e-9:
+                self.guide_left, self.guide_done = 0.0, True
+                self._arrived()
         elif self.state == "RUNNING" and self.align_left > 0:
             # 곡판 QR 정렬 — 제자리에서 맞추기만 한다(주행 거리 0).
             self.speed = 0.0

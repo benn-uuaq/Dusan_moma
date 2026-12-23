@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from steer_agv_controller_py import agv_math as calc
-from steer_agv_controller_py.job_manager import JobManager
+from steer_agv_controller_py.job_manager import GuideAlignError, JobManager
 from steer_agv_controller_py.motion_controller import MotionController
 from steer_agv_controller_py.odometry_estimator import OdometryEstimator
 from steer_agv_controller_py.plc_client import PlcCodec, PlcSnapshot, WheelSample
@@ -326,3 +326,62 @@ def test_lift_state_tracks_dm033_for_the_current_job():
     assert jobs.lift_state == "PAUSE"
     jobs.stop()
     assert jobs.lift_state == "STOP"
+
+
+def arrived_job(set_dist=1.0):
+    """목표에 막 도착한 작업과 그때의 정지 피드백을 만든다."""
+    jobs = JobManager(dict(distance_tolerance=0.005, stop_speed_tolerance=0.005, arrival_hold_time=0.2,
+                           acceleration=0.1, deceleration=0.1, jerk_ratio=1., body_offset=0.6, turn_sign=1,
+                           drive_progress_timeout=5., align_timeout=30.))
+    s = snapshot()
+    stopped = replace(s, fast=replace(s.fast, state=0, mode=2))
+    running = replace(s, fast=replace(s.fast, state=1, mode=2))
+    jobs.register(SimpleNamespace(job_id="go", set_speed=0.2 if set_dist else 0., set_dist=set_dist,
+                                  standoff=1., radius=1.25), stopped)
+    jobs.run(stopped, 0., 0.)
+    jobs.progress = set_dist
+    jobs.outputs(running, OdometryEstimator(), 1.0, 0.01)
+    return jobs, running, stopped, jobs.outputs(running, OdometryEstimator(), 1.3, 0.01)
+
+
+def test_arrival_aligns_with_guide_sensors_before_hold():
+    jobs, running, stopped, words = arrived_job()
+    odom = OdometryEstimator()
+    assert words[103] == 0 and not jobs.completed
+    # PLC가 STOP이 되고 휠이 설 때까지 DM130을 요청하지 않는다.
+    assert jobs.outputs(running, odom, 1.4, 0.01)[103] == 0 and jobs.arrival.request is None
+    jobs.outputs(stopped, odom, 1.5, 0.01)
+    jobs.arrival.request.set_result(4)  # DM130 쓰기 OK, 그때까지 DM035 상승 4회
+    assert jobs.outputs(replace(stopped, guide_done_count=4), odom, 1.6, 0.01)[103] == 0
+    assert not jobs.auto_init_allowed(stopped.fast)
+    assert jobs.outputs(replace(stopped, guide_done_count=5), odom, 1.7, 0.01)[103] == 2
+    assert jobs.completed and jobs.arrival is None
+
+
+def test_zero_distance_job_holds_without_moving_the_body():
+    jobs, _, _, words = arrived_job(0.0)
+    assert words[103] == 2 and jobs.completed and jobs.arrival is None
+
+
+def test_interrupted_arrival_align_starts_over_on_resume():
+    jobs, running, stopped, _ = arrived_job()
+    odom = OdometryEstimator()
+    jobs.outputs(stopped, odom, 1.5, 0.01)
+    request = jobs.arrival.request
+    jobs.pause()
+    assert request.cancelled() and jobs.command == 4 and jobs.arrival is None and not jobs.completed
+    jobs.run(replace(stopped, fast=replace(stopped.fast, state=4)), 0., 2.0)
+    jobs.outputs(running, odom, 2.1, 0.01)
+    assert jobs.outputs(running, odom, 2.4, 0.01)[103] == 0 and jobs.arrival is not None
+
+
+def test_arrival_align_failure_never_lowers_the_outriggers():
+    jobs, _, stopped, _ = arrived_job()
+    odom = OdometryEstimator()
+    jobs.outputs(stopped, odom, 1.5, 0.01)
+    with pytest.raises(GuideAlignError, match="timed out"):
+        jobs.outputs(stopped, odom, 31.4, 0.01)
+    jobs.arrival.request.set_result(None)
+    with pytest.raises(GuideAlignError, match="DM130"):
+        jobs.outputs(stopped, odom, 2.0, 0.01)
+    assert not jobs.completed and jobs.command == 0

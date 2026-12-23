@@ -295,9 +295,25 @@ def test_reverse_job_hold_lift_and_repeated_reset_via_ros(monkeypatch, tmp_path)
         center = tf_buffer.lookup_transform("odom", "path_circle_center", Time()).transform
         assert (center.translation.x, center.translation.y, center.translation.z) == pytest.approx((1., 2.85, 0.))
         assert center.rotation.w == 1.
+        # 도착하면 HOLD(아웃트리거)보다 가이드 정렬(DM130 → DM035)을 먼저 한다.
+        until(lambda: server.writes.count((130, 1)) == 3)
+        until(lambda: statuses[-1].state == "STOP")
+        assert statuses[-1].hold == "RELEASE" and (103, 2) not in server.writes
+        arrived = statuses[-1].mv_dist
+        assert abs(arrived + 0.04) < 0.006
+        server.guide_done = 0
+        server.coast_mm = 20  # 정렬하며 바퀴가 움직인다 — 주행 거리에는 넣지 않고 odom에만 넣는다.
+        until(lambda: abs(odom[-1].pose.pose.position.x - 0.98) < 0.006 and not controller.previous.fast.guide_done)
+        for state in ("RUNNING", "FINISH"):
+            assert not call(RobotControl, "robot_control", state=state).success
+        assert not call(ManualCommand, "manual_command", cmd_init=1).success
+        assert not call(RobotControl, "robot_control", reset=1).success
+        assert (103, 2) not in server.writes and server.registers[103] == 0
+        server.guide_done = 1
         until(lambda: statuses[-1].state == "HOLD")
-        assert abs(statuses[-1].mv_dist + 0.04) < 0.006
-        assert abs(odom[-1].pose.pose.position.x - 0.96) < 0.006
+        assert server.writes.index((103, 2)) > max(i for i, w in enumerate(server.writes) if w == (130, 1))
+        assert server.writes.count((130, 1)) == 3
+        assert statuses[-1].mv_dist == arrived
         assert tf_buffer.lookup_transform("odom", "path_circle_center", Time()).transform == center
         assert server.registers[107] == 65536-40
         assert call(SetMvLift, "lift_control", job_id="lift", set_height=0.15, set_speed=0.05).success
@@ -547,6 +563,7 @@ def test_auto_initialization_after_a_hold_job_then_finish(monkeypatch, tmp_path)
         assert call(SetJob, "set_job", job_id="hold", set_dist=0.0, set_speed=0.0, radius=1.0, standoff=1.0).success
         until(lambda: call(RobotControl, "robot_control", state="RUNNING").success)
         until(lambda: statuses[-1].state == "HOLD" and statuses[-1].hold == "SET")
+        assert (130, 1) not in server.writes  # 제자리 고정은 차체를 움직이지 않는다.
         assert call(SetMvLift, "lift_control", job_id="zero", set_height=0.0, set_speed=0.1).success
         until(lambda: statuses[-1].lift_state == "RUNNING")
         server.lift_feedback_mm, server.lift_busy = 0, False

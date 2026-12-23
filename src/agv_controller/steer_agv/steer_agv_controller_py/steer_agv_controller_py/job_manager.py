@@ -26,6 +26,38 @@ def manual_switch(value):
     raise ValueError("manual drive switch requires true, false, 1 or 0")
 
 
+class GuideAlignError(ValueError):
+    """도착 후 가이드 센서 정렬을 끝내지 못했다(오류 105)."""
+
+
+class ArrivalAlign:
+    """도착 후 아웃트리거를 내리기 전에 가이드 센서 1·2로 자세를 맞춘다(DM130 기동 → DM035 완료)."""
+    def __init__(self, now):
+        self.started = now
+        self.request = None  # PLC 통신 스레드가 DM130을 쓰면 그때의 DM035 상승 횟수를 돌려준다.
+
+    def finished(self, sample, now, cfg):
+        """PLC STOP과 휠 정지를 확인해 한 번 기동하고, 이번 기동의 완료와 휠 정지에서 True."""
+        f = sample.fast
+        stopped = all(abs(w.speed_mps) <= cfg["stop_speed_tolerance"] for w in f.wheels)
+        if self.request is None:
+            if f.state == 0 and stopped:
+                self.request = Future()
+        elif self.request.done():
+            baseline = self.request.result()
+            if baseline is None:
+                raise GuideAlignError("PLC did not acknowledge DM130 after arrival")
+            if sample.guide_done_count > baseline and stopped:
+                return True
+        if now - self.started >= cfg["align_timeout"]:
+            raise GuideAlignError("guide alignment after arrival timed out (DM035)")
+        return False
+
+    def cancel(self):
+        if self.request is not None:
+            self.request.cancel()
+
+
 @dataclass
 class LiftJob:
     job_id: str
@@ -44,6 +76,7 @@ class JobManager:
         self.target_standoff_word = PlcCodec.encode_scaled(config.get("standoff", 1.0), 1000)
         self.target_radius_word = PlcCodec.encode_scaled(config.get("radius", 1.25), 1000)
         self.align = None
+        self.arrival = None  # 도착 후 가이드 정렬 중(ArrivalAlign)
         self.job = None
         self.circle_center = None
         self.command = None
@@ -77,6 +110,10 @@ class JobManager:
         """동작 출력을 중지하고 필요하면 등록된 주행 작업까지 폐기한다."""
         if self.align and self.align.active:
             self.align.fail("ALIGN interrupted by STOP or PLC interlock")
+        if self.arrival is not None:
+            # 작업은 남는다. RUNNING으로 재개하면 도착 판정 뒤 정렬부터 다시 한다.
+            self.arrival.cancel()
+            self.arrival = None
         self.pausing = False
         self.command = command
         self.clear_manual()
@@ -127,6 +164,8 @@ class JobManager:
         """등록된 작업을 시작하거나 PAUSE된 작업을 재개한다."""
         if not sample.fast.auto_ready:
             raise ValueError("external STOP active (DM031=0)")
+        if self.arrival is not None:
+            raise ValueError("guide alignment after arrival is active")
         if self.pausing or (self.command == 4 and sample.fast.state != 4):
             raise ValueError("waiting for PLC PAUSE feedback")
         if not self.job or self.completed or self.lift or sample.fast.mode != 2:
@@ -222,7 +261,7 @@ class JobManager:
 
     def auto_init_allowed(self, feedback):
         """PLC 상태 전환이 늦어도 주행 지령이나 실제 움직임과 초기화가 겹치지 않게 한다."""
-        return (self.command in (None, 0, 2) and not self.lift
+        return (self.command in (None, 0, 2) and not self.lift and self.arrival is None
                 and feedback.permits_initialization(self.config["stop_speed_tolerance"]))
 
     def set_manual(self, r, sample, now):
@@ -286,9 +325,23 @@ class JobManager:
             if drive[103] == 4:
                 self.stop(command=4)
             elif drive[103] == 2:
-                self.completed = True
-                self.command = 2
+                if self.job.set_dist == 0:
+                    # 제자리 고정 작업은 차체를 움직이지 않고 바로 HOLD한다(로봇팔이 나와 있을 수 있다).
+                    self.completed = True
+                    self.command = 2
+                else:
+                    # 고정한 뒤에는 차체를 맞출 수 없다. STOP에서 가이드 정렬을 마치고 HOLD한다.
+                    self.arrival = ArrivalAlign(now)
+                    self.command = 0
+                    words[103] = 0
         else:
+            if self.arrival is not None:
+                if sample.fast.mode != 2 or sample.fast.outrig:
+                    self.stop()
+                elif self.arrival.finished(sample, now, self.config):
+                    self.arrival = None
+                    self.completed = True
+                    self.command = 2
             idle_command = sample.fast.state if sample.fast.state in (2, 32) else 0
             words[103] = self.command if self.command is not None else idle_command
             # 완료·취소·대기 중에도 마지막 목표를 유지한다. YAML 기본값을 다시 쓰지 않는다.

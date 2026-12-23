@@ -10,7 +10,8 @@ vehicle_sim 도 같은 규칙으로 돈다.
 
   AMR     : SetJob(job_id 새 번호, set_dist = 이번 이동 거리 m, 부호 = 방향, radius = 모재 반지름 m)
             -> 차량이 STOP/PAUSE 가 되면 RobotControl("RUNNING") -> RUNNING 을 한 번 본 뒤 HOLD 이고
-            mv_dist ≈ set_dist 면 도착. 차량은 도착하면 스스로 HOLD(아웃트리거 고정)한다.
+            mv_dist ≈ set_dist 면 도착. 차량은 목표 거리에 서면 STOP 에서 거리 센서 둘로 정렬한 뒤 스스로
+            HOLD(아웃트리거 고정)한다(2026-12-23).
             일시정지 = PAUSE(작업을 둔다) → 재개 = RUNNING(같은 작업을 잇는다). 정지 = STOP + job_cancel.
   아웃트리거: 고정 = 거리 0 SetJob + RUNNING → 도착 HOLD(hold SET). 자동 모드에서는 아웃트리거를 따로 내릴
             명령이 없다 — 도착이 곧 고정이다. 해제 = RobotControl("FINISH") → hold RELEASE.
@@ -459,7 +460,7 @@ class VehicleAmrAdapter(_JobStep):
         self._tell_securing(status, mv_m)
 
     def _tell_securing(self, status: dict, mv_m: float) -> None:
-        """목표 거리에 섰는데 아직 HOLD 가 아니다 — 차량이 아웃트리거를 내리는 중이라고 한 번 알린다(2026-12-23 사용자).
+        """목표 거리에 섰는데 아직 HOLD 가 아니다 — 차량이 센서 정렬 · 아웃트리거 고정 중이라고 한 번 알린다(2026-12-23 사용자).
 
         PLC 는 아웃트리거가 고정된 뒤에야 HOLD 를 보고해, 그동안 알림이 「AMR → …」(차량 이동)에 머물렀다. 알리기만
         한다 — 도착 판정(HOLD)은 그대로다.
@@ -476,7 +477,7 @@ class VehicleAmrAdapter(_JobStep):
             self._stopped_since = now
         if now - self._stopped_since >= self.ARRIVED_SETTLE_S:
             self._securing_told = True
-            self.activity.emit("[차량] 이동 완료 — 아웃트리거 고정 중입니다.")
+            self.activity.emit("[차량] 이동 완료 — 센서 정렬 · 아웃트리거 고정 중입니다.")
 
 
 class VehicleOutriggerAdapter(_JobStep):

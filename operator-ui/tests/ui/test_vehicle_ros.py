@@ -158,7 +158,7 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
     rclpy.init(context=context)
     sim = vehicle_sim_node.VehicleSim(context=context, parameter_overrides=[
         Parameter("namespace", value=f"vr{int(time.time() * 1000) % 100000}"),
-        Parameter("outrigger_s", value=0.1)])
+        Parameter("outrigger_s", value=0.1), Parameter("guide_s", value=0.2)])
 
     def job(job_id, dist=0.01):
         return sim.on_set_job(SetJob.Request(job_id=job_id, set_dist=dist, set_speed=0.5, radius=1.25),
@@ -174,8 +174,16 @@ def test_simulator_follows_the_agv_node_rules(qtbot) -> None:
     try:
         assert job("J1").success
         assert control(state="RUNNING").success
-        ticks()
-        assert sim.state == "HOLD" and sim.hold == "SET" and sim.job_done, "도착하면 스스로 HOLD"
+        ticks(2)
+        # AGV 판 2026-12-23 — 도착하면 거리 센서 정렬이 먼저고, 끝나야 아웃트리거를 내린다.
+        assert sim.guide_left > 0 and sim.state == "STOP" and sim.hold == "RELEASE" and sim.outrigger_goal is None
+        assert not control(state="RUNNING").success and not control(state="FINISH").success
+        assert control(state="PAUSE").success and sim.state == "PAUSE" and not sim.job_done
+        assert control(state="RUNNING").success
+        ticks(2)
+        assert sim.guide_left > 0, "이어 가면 정렬부터 다시 한다"
+        ticks(15)
+        assert sim.state == "HOLD" and sim.hold == "SET" and sim.job_done, "정렬이 끝나면 스스로 HOLD"
         assert not job("J1").success, "같은 job_id 는 다시 받지 않는다"
         assert job("J2").success, "끝난 작업 뒤 HOLD 에서는 등록은 받는다"
         res = control(state="RUNNING")

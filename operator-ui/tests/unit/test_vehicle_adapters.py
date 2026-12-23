@@ -124,7 +124,7 @@ def driving(car, monkeypatch):
     return amr, said, at
 
 
-SECURING = "[차량] 이동 완료 — 아웃트리거 고정 중입니다."
+SECURING = "[차량] 이동 완료 — 센서 정렬 · 아웃트리거 고정 중입니다."
 
 
 @pytest.mark.parametrize("state", ["RUNNING", "STOP"])

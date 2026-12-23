@@ -18,7 +18,7 @@ from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, Rob
 
 from .agv_math import MIN_DRIVE_SPEED_MPS
 from .alignment import Alignment, MarkerObservation
-from .job_manager import JobManager
+from .job_manager import GuideAlignError, JobManager
 from .debug_feed import DebugFeed, DriveFaultLog
 from .odometry_estimator import OdometryEstimator
 from .plc_client import PlcClient, PlcCodec, stopped_words
@@ -370,7 +370,7 @@ class AgvControllerNode(Node):
             if s.fast.state == 32 and self.jobs.command == 0:
                 raise ValueError("waiting for PLC STOP feedback")
             if (s.fast.mode != 2 or s.fast.state not in (0, 2, 4, 32)
-                    or self.jobs.command == 1 or self.jobs.lift or
+                    or self.jobs.command == 1 or self.jobs.arrival or self.jobs.lift or
                     any(abs(w.speed_mps) > self.config["stop_speed_tolerance"] for w in s.fast.wheels)):
                 raise ValueError("FINISH requires stationary automatic mode and idle lift")
             self.jobs.stop(command=32)
@@ -386,7 +386,7 @@ class AgvControllerNode(Node):
         elif r.state == "PAUSE":
             self.jobs.pause()
         if r.reset:
-            if (not s or not s.fast or not s.slow or self.jobs.command == 1
+            if (not s or not s.fast or not s.slow or self.jobs.command == 1 or self.jobs.arrival
                     or s.fast.state not in (0, 2, 4, 8) or self.jobs.manual or self.jobs.lift
                     or any(abs(w.speed_mps) > self.config["stop_speed_tolerance"] for w in s.fast.wheels)):
                 raise ValueError("reset requires stationary state")
@@ -426,7 +426,7 @@ class AgvControllerNode(Node):
         else:
             self.feedback.rebase_path(previous_pose, pose, self.get_clock().now().to_msg())
 
-    def record_drive_fault(self, source, reason, sample, now):
+    def record_drive_fault(self, source, reason, sample, now, code=103):
         """정지 처리 전에 작업 진행도와 같은 스캔의 휠 피드백을 복사한다."""
         jobs = self.jobs
         job = jobs.job
@@ -436,7 +436,7 @@ class AgvControllerNode(Node):
         speed_word, ack = tx.get(106, (None, None))
         speed = None if speed_word is None else PlcCodec.decode_int16(speed_word)
         self.drive_log.record({
-            "code": 103, "source": source, "reason": reason,
+            "code": code, "source": source, "reason": reason,
             "job_id": job.job_id if job else None, "target_distance_m": target,
             "progress_m": jobs.progress,
             "remaining_m": (abs(target) - (1 if target >= 0 else -1) * jobs.progress
@@ -560,7 +560,8 @@ class AgvControllerNode(Node):
                     moved = self.odom.update(s)
                     if align and align.active:
                         align.path += abs(moved)
-                    if self.jobs.started and not self.jobs.completed:
+                    # 정렬하며 움직인 양은 주행 거리가 아니다. mv_dist를 도착 값으로 두고 odom에만 반영한다.
+                    if self.jobs.started and not self.jobs.completed and self.jobs.arrival is None:
                         self.jobs.progress += moved
                     self.feedback.publish_motion(s, self.odom, self.get_clock().now().to_msg(), now)
                 except ValueError:
@@ -576,13 +577,13 @@ class AgvControllerNode(Node):
                     else:
                         words = self.jobs.outputs(s, self.odom, now, max(1e-6, min(0.05, dt)))
                 except ValueError as exc:
-                    self.safety.latched = 103
-                    self.record_drive_fault("controller", str(exc), s, now)
+                    self.safety.latched = 105 if isinstance(exc, GuideAlignError) else 103
+                    self.record_drive_fault("controller", str(exc), s, now, self.safety.latched)
                     self.jobs.stop()
             else:
                 # PLC 자체 감속 중에는 PC 속도 프로파일이 PLC 정지를 덮어쓰지 않게 한다.
                 # stop()은 JOB/진행 거리/odom 기준을 보존하며 실제 이동량은 위에서 계속 적분한다.
-                if (blocked or self.jobs.command != 0 or self.jobs.lift or self.jobs.manual
+                if (blocked or self.jobs.command != 0 or self.jobs.arrival or self.jobs.lift or self.jobs.manual
                         or align and align.active):
                     self.jobs.stop()
                 if not blocked:
@@ -601,6 +602,8 @@ class AgvControllerNode(Node):
             lift_request = self.jobs.lift.write_id if self.jobs.lift is not None else None
             align = self.jobs.align
             guide = align.guide_request if align and align.state == "RUNNING" else None
+            if self.jobs.arrival is not None:
+                guide = self.jobs.arrival.request
             self._plc.submit(s, words, lift_request=lift_request, guide_request=guide,
                              manual_command=manual_command, init_request=self.jobs.init_request,
                              outrigger_request=self.jobs.outrigger_request,
