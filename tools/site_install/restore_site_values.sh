@@ -3,7 +3,7 @@
 #
 # 기본(옵션 없이) — 있는 것은 덮어쓰지 않는다:
 #   ① 사라진 코드 파일   이 PC 의 dusan_ws 판(git) 그대로 되살린다. 이 PC 에서 고친 파일은 건드리지 않는다.
-#   ② RCS 설정 · 로봇 위치 파일   없거나(설정은 깨져서 읽을 수 없어도) USB 백업에서 되살린다.
+#   ② RCS 설정 · 관리자 비밀번호 · 로봇 위치 파일   없거나(설정은 깨져서 읽을 수 없어도) USB 백업에서 되살린다.
 #   ③ 운영 기록   「현장 값 백업 + 운영 기록(USB)」 으로 만든 백업이 있으면 없는 파일만 풀어 넣는다.
 #   ④ 유선 랜 IP   백업의 고정 IP 가 이 PC 에 있는지 보여 준다(넣는 것은 --network).
 #   ⑤ ROS 빌드 · 파이썬 환경(.venv) · 바탕화면 아이콘   없거나 깨졌으면 다시 맞춘다.
@@ -13,6 +13,7 @@
 #   bash .../restore_site_values.sh --list                                         # 백업 목록만
 #   bash .../restore_site_values.sh --backup 20261215_101500_PC이름                 # 고른 백업
 #   bash .../restore_site_values.sh --settings                                     # RCS 설정을 백업 값으로 되돌림(잘못 바꿨을 때)
+#   bash .../restore_site_values.sh --access                                       # 관리자 비밀번호를 백업 때 것으로
 #   bash .../restore_site_values.sh --poses                                        # 로봇 위치 파일을 백업 값으로 되돌림
 #   bash .../restore_site_values.sh --network                                      # 유선 랜 IP 넣기(키보드로 장치를 고른다)
 #   옵션 더: --no-build(ROS 빌드 안 함) · --usb <USB 폴더> · --ws <dusan_ws> · --yes(묻지 않음)
@@ -23,19 +24,20 @@ set -uo pipefail   # -e 는 쓰지 않는다 — 한 단계가 실패해도 다�
 
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 WS="$HOME/dusan_ws"
-WANT="" USB="" SETTINGS_BACK=0 POSES=0 NETWORK=0 LIST=0 BUILD=1
+WANT="" USB="" SETTINGS_BACK=0 ACCESS_BACK=0 POSES=0 NETWORK=0 LIST=0 BUILD=1
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --backup)   shift; WANT="${1:-}" ;;
         --usb)      shift; USB="${1:-}" ;;
         --ws)       shift; WS="${1:-}" ;;
         --settings) SETTINGS_BACK=1 ;;
+        --access)   ACCESS_BACK=1 ;;
         --poses)    POSES=1 ;;
         --network)  NETWORK=1 ;;
         --no-build) BUILD=0 ;;
         --list)     LIST=1 ;;
         --yes)      export SV_ASSUME_YES=1 ;;
-        -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "[중단] 알 수 없는 옵션: $1"; exit 2 ;;
     esac
     shift
@@ -118,9 +120,10 @@ else
     warn "꽂힌 USB 를 찾지 못했습니다 — 코드 · 환경만 고칩니다(설정 · 운영 기록은 USB 가 있어야 합니다)."
 fi
 
-if [ $((SETTINGS_BACK + POSES)) -gt 0 ] && sv_interactive; then
+if [ $((SETTINGS_BACK + ACCESS_BACK + POSES)) -gt 0 ] && sv_interactive; then
     what=""
     [ "$SETTINGS_BACK" -eq 1 ] && what="RCS 설정"
+    [ "$ACCESS_BACK" -eq 1 ] && what="${what:+$what · }관리자 비밀번호"
     [ "$POSES" -eq 1 ] && what="${what:+$what · }로봇 위치 파일"
     read -r -p "   $what 을(를) 이 백업 값으로 되돌립니다(지금 것은 .bak 으로 남김). 진행할까요? [y/N] " answer || answer=""
     [[ "$answer" =~ ^[yY]$ ]] || { echo "   취소했습니다."; exit 0; }
@@ -179,6 +182,15 @@ else
         [ "${SV_PASSWORD_BLANK:-0}" -eq 1 ] && PASSWORD_NOTE=1
     else
         echo "   RCS 설정 있음 — 그대로 둡니다(값을 백업으로 되돌리려면 --settings)."
+    fi
+fi
+if [ -n "$BACKUP" ]; then
+    access_mode=keep
+    [ "$ACCESS_BACK" -eq 1 ] && access_mode=overwrite
+    if sv_restore_access "$BACKUP" "$access_mode"; then
+        [ "${SV_ACCESS_RESTORED:-0}" -eq 1 ] && did "관리자 비밀번호"
+    else
+        warn "관리자 비밀번호를 되살리지 못했습니다."
     fi
 fi
 for path in "${SV_KEEP_LOCAL[@]}"; do

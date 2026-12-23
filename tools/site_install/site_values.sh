@@ -9,6 +9,7 @@
 # 백업 구조(<USB>/dusan_ws_update/site_backup/<YYYYmmdd_HHMMSS>_<PC 이름>/) — 위 스크립트들이 같은 구조를 읽고 쓴다:
 #   workspace/<SV_KEEP_LOCAL 경로>   현장 값 파일(로봇 위치)
 #   settings.json                    RCS 설정(ERUT 비밀번호는 빈칸)
+#   access.json                      관리자 비밀번호(글자가 아닌 해시 값 — 바꾼 적이 있을 때만 있다)
 #   network.txt · network.tsv        유선 랜 IP(사람이 읽는 것 · 되살리는 것)
 #   git/                             dusan_ws 판 · 이 PC 에서 고친 파일 · 이 PC 에만 있는 커밋
 #   data.tar.gz · logs.tar.gz        (고른 경우) 운영 기록 · 최근 로그
@@ -204,6 +205,15 @@ sv__backup_into() {
     else
         echo "   RCS 설정 파일이 없어 건너뜁니다: $SV_SETTINGS"
     fi
+    # 2-2) 관리자 비밀번호(설정 파일 옆 access.json — 소금 친 해시 값)
+    local access
+    access="$(dirname "$SV_SETTINGS")/access.json"
+    if [ -f "$access" ]; then
+        cp "$access" "$out/access.json" || return 1
+        chmod 600 "$out/access.json" 2>/dev/null || true
+        summary+=("관리자 비밀번호(access.json)")
+        echo "   관리자 비밀번호"
+    fi
     # 3) 유선 랜 IP
     {
         echo "== 주소(ip -4 -br addr)"
@@ -358,6 +368,37 @@ def password(node):
 sys.exit(0 if password(data) else 1)
 PY
     return 0
+}
+
+# access.json 이 RCS 가 읽을 수 있는 모양(salt · hash)인가
+sv_access_ok() {
+    python3 -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); bytes.fromhex(d["salt"]); bytes.fromhex(d["hash"])' "$1" >/dev/null 2>&1
+}
+
+# sv_restore_access <백업 폴더> keep|overwrite — 관리자 비밀번호
+#   keep      없거나 깨졌을 때만 넣는다    overwrite  백업 때의 비밀번호로 되돌린다
+# 넣었으면 SV_ACCESS_RESTORED=1. 지금 파일은 access.json.bak-<시각> 으로 남긴다.
+sv_restore_access() {
+    local src="$1/access.json" mode="${2:-keep}" dest bak
+    SV_ACCESS_RESTORED=0
+    dest="$(dirname "$SV_SETTINGS")/access.json"
+    if [ ! -f "$src" ]; then
+        [ -f "$dest" ] || echo "   백업에 관리자 비밀번호가 없습니다 — RCS 기본 비밀번호를 씁니다."
+        return 0
+    fi
+    if [ -f "$dest" ]; then
+        if [ "$mode" = "keep" ] && sv_access_ok "$dest"; then
+            echo "   관리자 비밀번호 있음 — 그대로 둡니다."
+            return 0
+        fi
+        bak="$dest.bak-$(date +%Y%m%d_%H%M%S)"
+        cp -p "$dest" "$bak" || return 1
+        echo "   지금 관리자 비밀번호 파일은 따로 보관: $bak"
+    fi
+    mkdir -p "$(dirname "$dest")" && install -m 600 "$src" "$dest" || return 1
+    SV_ACCESS_RESTORED=1
+    echo "   관리자 비밀번호 ← 백업"
 }
 
 # sv_restore_files <백업 폴더> <dusan_ws> fresh|overwrite — 현장 값 파일(로봇 위치)

@@ -162,6 +162,7 @@ else
         done
     fi
     sv_restore_settings "$BACKUP" keep
+    sv_restore_access "$BACKUP" keep || warn "관리자 비밀번호를 되살리지 못했습니다."
     [ "${SV_PASSWORD_BLANK:-0}" -eq 1 ] && PASSWORD_BLANK=1
     SV_AUTO=1 sv_restore_network "$BACKUP" || warn "유선 랜 IP 를 넣다가 실패했습니다 — 직접 넣으세요."
 fi

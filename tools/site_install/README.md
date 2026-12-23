@@ -30,7 +30,7 @@
 | `sudo_password.txt`(USB 에만) | 첫 줄에 로그인 비밀번호를 적어 `dusan_ws_update/` 에 두면 설치할 때 자동 입력한다. 저장소에는 넣지 않는다. USB 를 가진 사람은 읽을 수 있다. |
 | `update_dusan_ws.sh` | 번들로 dusan_ws 를 최신으로 맞춘다. 이 PC 에서 고친 파일은 `~/dusan_ws_update_backup/<시각>/`, 이 PC 에만 있는 커밋은 `backup/local-<시각>` 브랜치로 남기고, 맞춘 뒤 현장 값을 USB 에 백업하고(`site_values.sh` 의 `sv_backup`), 빌드 · 아이콘 설치까지 한다. |
 | `site_values.sh` | 백업 · 되살리기 함수(`sv_backup` `sv_pick_backup` `sv_restore_settings` `sv_restore_files` `sv_restore_network` `sv_choose_usb`). 코드가 한 곳이라 USB 판과 저장소 판이 갈리지 않는다. |
-| `restore_site_values.sh` | **USB 복구** — 지금 판에서 사라진 것만 되살린다(있는 것은 덮어쓰지 않음): ① 지워진 코드 파일(git 판 그대로, 이 PC 에서 고친 파일은 그대로) ② 설정 · 로봇 위치(없거나 깨졌을 때) ③ 운영 기록(없는 파일만) ④ 랜 IP 확인 ⑤ ROS 빌드 · `.venv`(설치 USB 의 휠로) · 아이콘. 옵션: `--list` `--backup <이름>` `--settings` `--poses` `--network` `--no-build` `--usb` `--ws` `--yes`. 되돌리는 파일은 `.bak-<시각>` 으로 남긴다. 한 단계가 실패해도 끝까지 하고 「되살린 것 · 확인할 것」을 모아 보인다. |
+| `restore_site_values.sh` | **USB 복구** — 지금 판에서 사라진 것만 되살린다(있는 것은 덮어쓰지 않음): ① 지워진 코드 파일(git 판 그대로, 이 PC 에서 고친 파일은 그대로) ② 설정 · 로봇 위치(없거나 깨졌을 때) ③ 운영 기록(없는 파일만) ④ 랜 IP 확인 ⑤ ROS 빌드 · `.venv`(설치 USB 의 휠로) · 아이콘. 옵션: `--list` `--backup <이름>` `--settings` `--access` `--poses` `--network` `--no-build` `--usb` `--ws` `--yes`. 되돌리는 파일은 `.bak-<시각>` 으로 남긴다. 한 단계가 실패해도 끝까지 하고 「되살린 것 · 확인할 것」을 모아 보인다. |
 | `../linux_launchers/backup_to_usb.sh` | 바탕화면 「현장 값 백업(USB)」 — 꽂힌 USB 에 백업을 쌓는다(`--data` 운영 기록 · `--logs` 최근 7일 로그 · `--usb <폴더>` · `--yes`). |
 | `../linux_launchers/backup_to_usb_full.sh` | 바탕화면 「현장 값 백업 + 운영 기록(USB)」 — 위에 `--data --logs`. |
 | `../linux_launchers/restore_from_usb.sh` | 바탕화면 「USB 복구」 — 이 PC 의 `dusan_ws`(없으면 USB)의 `restore_site_values.sh` 를 묻지 않고 돌린다(터치 전용 PC). 이 PC 이름의 가장 최근 백업(폴더 수정 시각 기준)을 쓴다. |
@@ -42,6 +42,7 @@
 | 항목 | 내용 |
 |---|---|
 | `workspace/robot_task/config/reference_poses.json` | 로봇 위치 파일(예전 방식 — 2026-12-08 부터 RCS 는 쓰지 않는다) |
+| `access.json` | RCS 관리자 비밀번호(PBKDF2 해시, 바꾼 적이 있을 때만). 설치 · 복구는 없거나 깨졌을 때 넣고, `--access` 로 백업 때 것으로 되돌린다. 짧은 비밀번호는 해시로도 알아낼 수 있다. |
 | `settings.json` | RCS 설정. **ERUT 비밀번호는 빈칸**(주소 · 계정은 들어 있다 — USB 를 함부로 두지 않는다) |
 | `network.txt` · `network.tsv` | 유선 랜 IP(설치 때 새 PC 의 유선 랜 장치를 골라 넣는다) |
 | `git/` | dusan_ws 판(`version.txt`) · 고친 파일(`status.txt` · `local_changes.patch`) · 이 PC 에만 있는 커밋(`local_commits.txt` · `local_commits.bundle` — 어느 원격 참조(`usb/…` · `origin/…`)에도 없는 커밋, `backup/local-*` 브랜치 포함) |
