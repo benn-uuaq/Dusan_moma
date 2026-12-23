@@ -259,6 +259,8 @@ VEHICLE_REJECT_TEXTS: tuple[tuple[str, str], ...] = (
     ("reset cause still active", "리셋할 원인(오류 · 비상정지 · 접근 감지)이 아직 남아 있습니다"),
     ("PLC accepted RESET but fault is still active",
      "리셋은 받았지만 오류 원인이 아직 남아 있습니다(카메라 오류면 차량 카메라가 아직 켜지는 중입니다)"),
+    ("402 remains: waiting for fresh marker feedback",
+     "QR 마커가 아직 보이지 않아 마커 오류(402)가 풀리지 않았습니다 — 마커가 쓰러졌거나 가려졌는지 확인하세요"),
     ("reset requires stationary state", "리셋은 차량이 서 있을 때만 됩니다"),
     ("busy, missing or duplicate job_id", "차량이 다른 작업 중이거나 이동 명령이 중복됐습니다 — 잠시 뒤 다시 하세요"),
     ("QR origin and alignment completion feedback unavailable",

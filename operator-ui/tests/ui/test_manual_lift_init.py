@@ -1,6 +1,6 @@
 """수동 제어 화면 리프트 카드의 「리프트 초기화」(2026-12-16).
 
-ManualCommand(cmd_init = 1) → PLC DM105. 자동 모드에서는 수동 버튼이 잠긴다(2026-12-23). 리프트가 짧게 오르내리므로
+ManualCommand(cmd_init = 1) → PLC DM105. 차량 「코봇 수동」 모드에서만 한다(2026-12-23 사용자). 리프트가 짧게 오르내리므로
 로봇 팔이 홈이어야 하고, 차량은 정지(STOP) · HOLD 로 서 있어야 한다 — 안 되면 보내지 않고 까닭을 팝업으로 알린다.
 """
 
@@ -178,3 +178,13 @@ def test_initialization_needs_the_lift_at_zero_or_below(window, lift_h, sent) ->
     assert (window.sent == [{"cmd_init": 1}]) is sent
     if not sent:
         assert "0 mm 이하일 때만" in window._last_popup[1]
+
+
+@pytest.mark.parametrize("mode", [1, 2])
+def test_initialization_is_only_for_cobot_manual_mode(window, monkeypatch, mode) -> None:
+    _status(window)
+    _home(window)
+    assert window._manual_blocker("init") == ""
+    monkeypatch.setattr(vehicle_client.VehicleClient, "plc_mode", property(lambda self: mode))
+    why = window._manual_blocker("init")
+    assert "「코봇 수동」 모드에서만" in why and vehicle_client.PLC_MODE_NAMES[mode] in why

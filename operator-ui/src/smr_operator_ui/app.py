@@ -3568,12 +3568,8 @@ class OperatorWindow(QMainWindow):
         wrapup = getattr(self, "wrapup", None)
         return bool(wrapup is not None and wrapup.active)
 
-    def _wrapup_lift_initializing(self) -> bool:
-        wrapup = getattr(self, "wrapup", None)
-        return bool(wrapup is not None and wrapup.lift_initializing)
-
     def _start_wrapup_for_erut(self) -> None:
-        """ERUT 작업 완료 — 아웃트리거 확인 → 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
+        """ERUT 작업 완료 — 아웃트리거 확인 → 로봇 홈 → 리프트 0 → 파킹 → 아웃트리거 올림(WrapUpSequence)."""
         wrapup = getattr(self, "wrapup", None)
         if wrapup is None:
             self.erut_session.finish_initialize(False, "차량 연결 준비 전이라 작업 끝 정리를 할 수 없습니다")
@@ -3604,7 +3600,7 @@ class OperatorWindow(QMainWindow):
 
     def _pause_wrapup(self) -> None:
         """거두기 일시정지(if-0.17) — 그 자리에 선다. 홈 이동은 세우고(재개 때 다시 보낸다), 파킹 태스크는 29999
-        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 리프트 초기화 · 아웃트리거는 PLC 가 마저 한다."""
+        pause(재개 때 play), 리프트 0 은 WrapUpSequence 가 세운다. 아웃트리거는 PLC 가 마저 한다."""
         if not self._wrapup_active():
             return
         step = self.wrapup.pause()
@@ -3662,9 +3658,6 @@ class OperatorWindow(QMainWindow):
     def _on_wrapup_finished(self, ok: bool, reason: str) -> None:
         step = self.wrapup.failed_step
         code = "E2002" if step in ("home", "park") else "E2001"
-        if not ok and step == "lift_init":
-            # 리프트 0 · 아웃트리거는 어댑터가 E2001 을 이미 올렸다(_on_vehicle_problem). 초기화는 여기서 올린다.
-            self._add_alarm("E2001", reason)
         if not ok:
             self._popup_refusal("작업 끝 정리 실패", reason)
         self.erut_session.finish_initialize(ok, reason, code)
@@ -4232,8 +4225,6 @@ class OperatorWindow(QMainWindow):
             return False
         if any(m.moving for m in (self.lift, self.outrigger, self.retractor)):
             return False
-        if self._wrapup_lift_initializing():
-            return False                       # 리프트 초기화는 PLC 가 끝까지 한다 — 그동안 리프트가 움직인다
         # ERUT 정지(abort) 뒤의 거두기(로봇 홈 → 리프트 0)는 세지 않는다(2026-12-16, if-0.18 Q-74) — 다 서는 순간
         # idle 이고, 거두는 동안은 evt/home deployed 로만 알린다(쉬는 동안 스스로 거둔다). 예전에는 거두기까지
         # 마쳐야 idle 이라 29 초 걸려 브릿지가 E7203 을 냈다.
@@ -5936,6 +5927,9 @@ class OperatorWindow(QMainWindow):
         if not fresh:
             return
         if state == "FAILED":
+            # 실패한 정렬을 차량에서 지운다 — 남겨 두면 차량이 402(마커 놓침)를 계속 내고, 마커가 안 보이는 동안은
+            # 리셋도 거절한다(AGV 판 2026-12-23).
+            self.vehicle.control("STOP", job_cancel=True)
             self._fail_measured_lap(status.get("lap_error") or "차량이 QR 정렬을 마치지 못했습니다")
         elif not status.get("lap_origin_ok", False):
             self._fail_measured_lap("QR 마커에 맞춰 서지 못했습니다(lap_origin_ok 거짓)")
@@ -7438,9 +7432,7 @@ class OperatorWindow(QMainWindow):
             send_home=self._send_home,
             send_rest=self._send_rest,
             rest_timeout_ms=lambda: self.REST_REPLY_TIMEOUT_MS + self._unpark_extra_ms(),
-            vehicle_real=lambda: self.amr.active == "vehicle",
-            lift=self.lift, outrigger=self.outrigger, vehicle=self.vehicle,
-            explain=lambda message: explain_reject(message, self.screens["vehicle"].lift_max_mm()),
+            lift=self.lift, outrigger=self.outrigger,
         ), parent=self)
         self.wrapup.activity.connect(self.main_screen.show_activity)
         self.wrapup.finished.connect(self._on_wrapup_finished)
@@ -8093,8 +8085,7 @@ class OperatorWindow(QMainWindow):
         리프트가 0 mm 에 서 있을 때만 된다(AGV: DM026~027 ≤ 0 · DM033 = 0). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만.
         팔이 펴져 있거나 로봇 태스크가 도는 동안의 리프트 · 아웃트리거 해제 거절(안전 인터락)은 그대로다.
         """
-        if kind != "pose" and (getattr(self, "_manual_init_phase", "") == "running"
-                               or self._wrapup_lift_initializing()):
+        if kind != "pose" and getattr(self, "_manual_init_phase", "") == "running":
             return "리프트 초기화 중입니다 — 끝난 뒤 하세요"
         job = ("작업이 진행 중입니다" if self._job_running() else
                "작업 끝 정리(ERUT initialize) 중입니다" if self._wrapup_active() else "")
@@ -8124,9 +8115,14 @@ class OperatorWindow(QMainWindow):
             return why
         if kind == "init":
             # 리프트 초기화 — PLC 가 리프트를 위아래로 5 cm 씩(거의 10 cm) 움직인다. 차례로 본다(2026-12-23 사용자):
-            # 리프트 0 mm 이하 → 아웃트리거 고정 → 로봇 팔 홈(받침대 위도 안 된다). AGV 는 차량 STOP · HOLD ·
-            # 리프트 정지에서만 받는다.
-            why = job or self._init_vehicle_blocker(status) if vehicle else job
+            # 코봇 수동 모드 → 리프트 0 mm 이하 → 아웃트리거 고정 → 로봇 팔 홈(받침대 위도 안 된다). AGV 는 차량
+            # STOP · HOLD · 리프트 정지에서만 받는다.
+            why = job
+            if not why and vehicle and mode in (1, 2):
+                why = (f"리프트 초기화는 차량 「코봇 수동」 모드에서만 됩니다 — 지금 「{PLC_MODE_NAMES[mode]}」입니다. "
+                       "차량 조작반에서 코봇 수동으로 바꾸세요")
+            elif not why and vehicle:
+                why = self._init_vehicle_blocker(status)
             arm = "" if why else self._robot_motion_block_reason("lift")
             if arm:
                 why = (f"리프트 초기화는 로봇 팔이 홈일 때만 됩니다 — {arm}. 초기화 중 리프트가 위아래로 5 cm 쯤 움직입니다. "

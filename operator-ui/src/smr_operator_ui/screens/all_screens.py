@@ -186,13 +186,13 @@ class ManualScreen(BaseScreen):
         self.stop_button.setMinimumHeight(56)
         self.stop_button.clicked.connect(self._stop)
         l.addWidget(self.stop_button)
-        # 리프트 초기화(2026-12-16) — ManualCommand(cmd_init = 1) → PLC DM105. AGV 판 2026-12-15 부터 자동 모드에서도
-        # 받는다(차량 STOP · HOLD, 바퀴 · 리프트 정지). 예전 「원점/초기화」(차량 상태 카드)를 여기로 옮겼다.
+        # 리프트 초기화(2026-12-16) — ManualCommand(cmd_init = 1) → PLC DM105. 코봇 수동 모드에서만 한다(2026-12-23
+        # 사용자, 앱 _manual_blocker). 예전 「원점/초기화」(차량 상태 카드)를 여기로 옮겼다.
         self.init_button = QPushButton("리프트 초기화")
         self.init_button.setMinimumHeight(48)
         self.init_button.clicked.connect(self._init)
         l.addWidget(self.init_button)
-        note = QLabel("아웃트리거 고정 상태에서만 움직입니다. 초기화는 리프트 0 mm 이하 · 아웃트리거 고정 · 로봇 팔 홈일 때만 됩니다(위아래로 5 cm 쯤 움직임).")
+        note = QLabel("아웃트리거 고정 상태에서만 움직입니다. 초기화는 코봇 수동 모드 · 리프트 0 mm 이하 · 아웃트리거 고정 · 로봇 팔 홈일 때만 됩니다(위아래로 5 cm 쯤 움직임).")
         note.setObjectName("Muted"); note.setWordWrap(True)
         l.addWidget(note)
         l.addStretch()

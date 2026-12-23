@@ -90,3 +90,14 @@ def test_timeout_while_aligning_stops_and_cancels_the_job(qtbot):
     window._measured_lap_timeout()
     assert controls[-1] == ("STOP", True), "정렬 중이면 세우고 작업도 버린다(job_cancel)"
     window.close()
+
+
+def test_a_failed_alignment_is_removed_from_the_vehicle(qtbot):
+    """차량이 마커를 놓쳐 정렬이 실패했다 — 남겨 두면 402 가 계속 나고 마커가 안 보이는 동안 리셋도 거절된다(AGV 12-23)."""
+    window, sent, controls, finished = _armed(qtbot)
+    window._on_measure_lap_result("measure_lap", True, "accepted")
+    _status(window, state="ERROR", lap_state="FAILED", job_id=sent["job"], error_code=402,
+            lap_error="ALIGN marker observation lost or stale")
+    assert controls == [("STOP", True)]
+    assert len(finished) == 1 and finished[0][0] is False and "marker" in finished[0][1]
+    window.close()

@@ -19,8 +19,7 @@
     resume    → res 202 (완료는 처음 요청의 req_id 로)
     mark      → res 202 → [evt/mark_ready → req/mark_next] × 점 → evt/complete
     home      → res 202 → evt/complete (action=home)        ※ 3S 확장 (명령은 표준에 없다)
-    initialize → res 202 → 처음 자리로 거두기(아웃트리거 확인 → 로봇 홈 → 리프트 0 → 리프트 초기화 → 파킹 → 아웃트리거 올림
-                → 원점 비움)
+    initialize → res 202 → 처음 자리로 거두기(아웃트리거 확인 → 로봇 홈 → 리프트 0 → 파킹 → 아웃트리거 올림 → 원점 비움)
                 → evt/complete (action=initialize)          (if-0.17 — 이미 거둬 있으면 200)
     그 밖     → res 501 + error E6501 NOT_IMPLEMENTED
 
@@ -135,7 +134,7 @@ CONTACT_LEAD_MS = 2_000
 #: 통신 지연을 더해 넉넉히 잡았다.
 STOP_LATENCY_MS = 10_000
 #: 초기화(initialize) 중 pause · abort 를 받고 서기까지 가장 오래 걸릴 때 [ms] (evt/info
-#: timings.initialize_stop_latency_ms — if-0.19 · Q-82). 리프트 초기화 · 아웃트리거 내림 · 올림은 차량 PLC 가
+#: timings.initialize_stop_latency_ms — if-0.19 · Q-82). 아웃트리거 내림 · 올림은 차량 PLC 가
 #: 한 번에 하는 동작이라 중간에 세우지 않는다 — 그 시간까지 넣는다(실장비에서 재고 맞춘다). 12-16 ~ 12-17 에는 이 120 초를 stop_latency_ms 하나에
 #: 넣었다(Q-64). 이 칸을 따로 알리면서 stop_latency_ms 는 초기화 밖의 정지만 담는다(2026-12-18). abort 는 다 서는
 #: 순간 idle 이고 거두기(홈 · 리프트 0)는 그 뒤 evt/home 으로만 알린다 — 두 시간 어디에도 넣지 않는다(Q-74).
@@ -1815,7 +1814,7 @@ class ErutSession(QObject):
         """처음 자리로 거둔다(if-0.17 req/initialize). 202 → 다 거두면 evt/complete(action=initialize, 200).
 
         3S 의 처음 자리는 **그 자리에서 거둔 모습**이다 — 차량은 옮기지 않는다.
-        순서(2026-12-23 사용자): 아웃트리거 내려감 확인 → 로봇 홈 → 리프트 0 mm → 리프트 초기화 → 로봇 파킹 →
+        순서(2026-12-23 사용자): 아웃트리거 내려감 확인 → 로봇 홈 → 리프트 0 mm → 로봇 파킹 →
         아웃트리거 올림(앱 WrapUpSequence) → 원점(calibrated) 등 이번 검사 정보 비움(finish_initialize). 못 거뒀거나
         abort 면 정보는 그대로 남는다 — 차량을 옮기지 않아 원점이 아직 맞고, 다시 initialize 하면 된다.
         받는 때: idle · ready(준비는 버린다). 이미 거둬 있으면 200 으로 아무것도 안 한다(멱등). 일하는 중 · 멈춰 둔

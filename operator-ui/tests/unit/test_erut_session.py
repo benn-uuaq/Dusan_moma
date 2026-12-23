@@ -2261,7 +2261,7 @@ def test_a_failed_job_id_may_start_again(session):
 
 
 def test_stop_latency_is_split_for_initialize(session):
-    """if-0.19 Q-82 — 초기화 중 세울 수 없는 걸음(리프트 초기화 · 아웃트리거)의 시간은
+    """if-0.19 Q-82 — 초기화 중 세울 수 없는 걸음(아웃트리거)의 시간은
     timings.initialize_stop_latency_ms 로 따로, stop_latency_ms 는 초기화 밖의 정지만(2026-12-18)."""
     s, client, _seq = session
     s.publish_info()
