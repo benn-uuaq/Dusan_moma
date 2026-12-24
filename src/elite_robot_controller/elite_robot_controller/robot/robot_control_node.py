@@ -161,6 +161,7 @@ class RobotControlNode(Node):
         # 1 올리는 중 · 2 받침대 위 · 3 홈으로 가는 중 · 4 홈 복귀(ready) · 9 위치 미저장 · 0 모름.
         # RCS 는 2 면 차량 주행만 허가하고(리프트 · 로봇 작업은 홈에서만), 홈 명령은 되돌리기로 간다.
         self.pub_arm_park = self.create_publisher(Int32, 'robot/status/arm_park', 10)
+        self.pub_attach_state = self.create_publisher(Int32, 'robot/status/attach_state', 10)
         # 로봇이 실제로 쓰고 있는 속도 비율[%]. 펜던트에서 바꿔도 여기로 나온다.
         self.pub_speed_scale = self.create_publisher(Int32, 'robot/status/speed_scale', 10)
         # 디지털 입출력 비트묶음(레지스터 0 = 표준 DI, 2 = 표준 DO).
@@ -214,6 +215,11 @@ class RobotControlNode(Node):
         # 홈 → 받침대 거치(2026-11-26) — 받침대 태스크(dusan_v6_park)를 불러와 튼다. RCS 가 주행 전에 부른다.
         self.create_service(Trigger, 'robot/command/move_rest', self.cb_move_rest)
         self.create_service(Trigger, 'robot/command/move_gripper', self.cb_move_gripper)
+        # 그리퍼 부착(프로브 확인용) — 홀더마다 밀착 센서 번호가 달라 서비스를 나눈다(2026-12-24).
+        self.create_service(Trigger, 'robot/command/attach_gripper_5',
+                            lambda req, res: self.cb_attach_gripper(res, 5))
+        self.create_service(Trigger, 'robot/command/attach_gripper_8',
+                            lambda req, res: self.cb_attach_gripper(res, 8))
         # 로봇 TCP 를 툴 플랜지 [0, 0, 0, 0, 0, 0] 로 — RCS 가 시작 포즈를 저장하기 전에 부른다
         # (저장하는 위치는 모두 플랜지 기준이다, 2026-11-09).
         self.create_service(Trigger, 'robot/command/flange_tcp', self.cb_flange_tcp)
@@ -466,6 +472,7 @@ class RobotControlNode(Node):
         self._check_unconfirmed()
         self._sample_buttons()
         self.publish_code('arm_park', self.pub_arm_park)
+        self.publish_code('attach_state', self.pub_attach_state)
         self._watch_home()
         self._settle_arm_rest()
         self._sample_buttons()
@@ -1899,6 +1906,120 @@ class RobotControlNode(Node):
         res.message = (f"[move_gripper] 그리퍼 접촉 위치 {retreat_m * 1000:.0f} mm 앞으로 이동을 요청했습니다."
                        if ok else "[move_gripper] 스크립트 전송 실패")
         return res
+
+    # ---- 그리퍼 부착 (2026-12-24, RCS 「그리퍼 부착」) ---------------------------------------
+    #: 밀착 감지 툴 DI — 5축 홀더 0 · 8축 홀더 1, 밀착 리미트 2(태스크 dus7_init 과 같다).
+    ATTACH_TOUCH_DI = {5: 0, 8: 1}
+    ATTACH_LIMIT_DI = 2
+    #: 레지스터 365 — 1 가는 중 · 2 센서가 닿아 멈춤 · 3 끝까지 가도 안 닿음 · 4 출발 전부터 센서가 켜져 있음.
+    ATTACH_MOVING, ATTACH_TOUCHED, ATTACH_NOT_FOUND, ATTACH_SENSOR_ON = 1, 2, 3, 4
+    #: 센서를 보며 전진하는 속도 [m/s] · 가속도 [m/s^2] — 태스크의 접촉 탐색(v_l / 3)과 같다.
+    _ATTACH_SEEK_V = 0.033
+    _ATTACH_SEEK_A = 0.4
+    #: seek_limit(접근 자세에서 전진하는 한도)를 로봇에서 못 읽었을 때 [mm].
+    _ATTACH_SEEK_FALLBACK_MM = 100.0
+    #: 리미트가 켜졌을 때 물러나는 한 걸음 [m] · 최대 횟수.
+    _ATTACH_BACK_M = 0.002
+    _ATTACH_BACK_TRIES = 10
+
+    def cb_attach_gripper(self, res, holder):
+        """홈에서 그리퍼 부착 위치로 가, 툴 +Z 로 천천히 전진하다 밀착 센서가 닿으면 선다.
+
+        모재에 붙여 놓고 프로브 상태를 보려는 것이다. 태스크의 중앙 접촉(dus7_leave_home → dus7_move_start →
+        dus7_probe_c)과 같은 길이다: 홈 → movej 스캔 대기 위치 → 부착 자세의 툴 Y(높이)부터 맞춤 → 부착 자세
+        probe_dist 앞 → 거기서부터 센서를 보며 전진. 앞에서부터 보는 것은 차량이 티칭 때보다 벽에 가까워도
+        그대로 밀지 않게다. seek_limit 까지 안 닿으면 선다. 벽에서 떼는 것은 홈 이동(move_home)이 한다.
+
+        전진은 펜던트 「방향 + Until」 노드가 만드는 것과 같은 모양이다 — movel 을 스레드로 띄우고 센서가 켜지면
+        stop_thread · stopl(태스크 pc_press 와 같다).
+        결과는 레지스터 365 에 쓴다(robot/status/attach_state).
+        """
+        name = "attach_gripper"
+        why = ""
+        contact = None
+        if not self.connected:
+            why = "로봇에 연결되어 있지 않습니다."
+        elif getattr(self, '_last_codes', {}).get('task_state') in (1, 2):
+            why = "로봇 태스크가 도는 중입니다 — 먼저 정지하세요."
+        elif not self._at_home_now():
+            why = "로봇이 홈에 있지 않습니다 — 먼저 로봇을 홈으로 보내세요."
+        else:
+            contact = self._gripper_contact_target()
+            if not contact or not any(contact):
+                why = "그리퍼 부착 위치를 모릅니다 — 펜던트에서 먼저 티칭하세요."
+        lines = ""
+        if not why:
+            lines, why = self._to_standby_program(name)
+        if why:
+            res.success = False
+            res.message = why if why.startswith("[") else f"[{name}] {why}"
+            return res
+        seek_mm = self.robot_dash.get_variable("seek_limit")
+        if not isinstance(seek_mm, (int, float)) or seek_mm <= 0:
+            seek_mm = self._ATTACH_SEEK_FALLBACK_MM
+        program = self._attach_program(
+            [round(float(c), 6) for c in contact], self._retreat_m(),
+            round(float(seek_mm) / 1000.0, 4), self.ATTACH_TOUCH_DI[holder], lines)
+        self.write_register('attach_state', self.ATTACH_MOVING)
+        ok = self._send_motion_program(name, program)
+        if not ok:
+            self.write_register('attach_state', 0)
+        res.success = bool(ok)
+        res.message = (f"[{name}] {holder}축 홀더 부착을 시작했습니다 — 센서가 닿으면 멈춥니다." if ok
+                       else f"[{name}] 스크립트 전송 실패")
+        return res
+
+    def _attach_program(self, contact, retreat_m, seek_m, touch_di, to_standby):
+        """그리퍼 부착 스크립트. 365 = 1 은 노드가 미리 쓴다 — 첫 sleep 은 RCS 가 그 값을 볼 시간이다."""
+        touch, limit = f"get_tool_digital({touch_di})", f"get_tool_digital({self.ATTACH_LIMIT_DI})"
+        v, a = self._ATTACH_SEEK_V, self._ATTACH_SEEK_A
+        go = (
+            to_standby
+            # 높이(부착 자세의 툴 Y)를 먼저 맞추고 그 높이에서 벽 쪽으로 간다(dus7_move_start 와 같다).
+            + "  ag_p = pose_trans(pose_inv(ag_t), get_actual_tool_flange_pose())\n"
+            "  if (ag_p[1] < -0.001 or ag_p[1] > 0.001):\n"
+            "    ag_p = [ag_p[0], 0, ag_p[2], ag_p[3], ag_p[4], ag_p[5]]\n"
+            "    movel(pose_trans(ag_t, ag_p), a=0.4, v=0.1)\n"
+            "  end\n"
+            "  movel(ag_t, a=0.4, v=0.1)\n"
+            # 툴 +Z 로 한도까지 가는 movel 을 띄워 놓고, 센서가 켜지는 순간 세운다.
+            f"  ag_far = pose_trans(ag_t, [0, 0, {round(retreat_m + seek_m, 4)}, 0, 0, 0])\n"
+            "  ag_r = 0\n"
+            "  ag_h = start_thread(ag_rush, (ag_far,), detach_mode = False)\n"
+            "  while (ag_r == 0):\n"
+            f"    if ({touch} or {limit}):\n"
+            f"      ag_r = {self.ATTACH_TOUCHED}\n"
+            "    elif (pose_dist(get_actual_tool_flange_pose(), ag_far) < 0.0005):\n"
+            f"      ag_r = {self.ATTACH_NOT_FOUND}\n"
+            "    else:\n"
+            "      sync()\n"
+            "    end\n"
+            "  end\n"
+            "  stop_thread(ag_h)\n"
+            "  stopl(1.2)\n"
+            # 너무 눌렸으면(리미트) 꺼질 때까지 조금씩 뺀다 — 태스크의 접촉 탐색과 같다.
+            "  ag_n = 0\n"
+            f"  while ({limit} and ag_n < {self._ATTACH_BACK_TRIES}):\n"
+            "    ag_n = ag_n + 1\n"
+            "    movel(pose_trans(get_actual_tool_flange_pose(), "
+            f"[0, 0, -{self._ATTACH_BACK_M}, 0, 0, 0]), a={a}, v={v})\n"
+            "  end\n"
+            "  write_port_register(365, ag_r)\n")
+        return (
+            "def attach_gripper_now():\n"
+            "  def ag_rush(ag_to):\n"
+            f"    movel(ag_to, a={a}, v={v})\n"
+            "  end\n"
+            f"  ag_c = {contact}\n"
+            f"  ag_t = pose_trans(ag_c, [0, 0, -{retreat_m}, 0, 0, 0])\n"
+            "  sleep(1.0)\n"
+            # 출발 전부터 켜져 있으면 센서를 믿을 수 없다(고장 · 눌림) — 움직이지 않는다.
+            f"  if ({touch} or {limit}):\n"
+            f"    write_port_register(365, {self.ATTACH_SENSOR_ON})\n"
+            "  else:\n"
+            + _indent(go, 1)
+            + "  end\n"
+            "end")
 
     #: 태스크를 세운 뒤 스크립트를 보내기까지 기다리는 시간 [s].
     #: 정지가 끝나기 전에 보내면 컨트롤러가 "실행 중"으로 거부한다.

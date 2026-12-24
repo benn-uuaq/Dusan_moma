@@ -493,7 +493,8 @@ class CobotManualScreen(BaseScreen):
     # 버튼 문구와 명령 키를 함께 둔다. 명령 키는 robot_control_node가 제공하는
     # robot/dashboard/* 서비스 이름과 일치시켜 이후 연결을 단순하게 만든다.
     _POWER = (("전원 ON", "power_on"), ("전원 OFF", "power_off"), ("브레이크 해제", "brake_release"))
-    _PROGRAM = (("재생", "play"), ("일시정지", "pause"), ("정지", "stop"))
+    _PROGRAM = (("재생", "play"), ("일시정지", "pause"), ("정지", "stop"),
+                ("그리퍼 부착", "attach_gripper"))
     # 홈 이동은 메인 화면에 있다. 조립 위치 이동(홀더·EOAT 탈착)은 없앴다(2026-12-03) —
     # 홀더는 홈이나 받침대(파킹) 위치에서도 충분히 바꿀 수 있다.
 
@@ -541,7 +542,8 @@ class CobotManualScreen(BaseScreen):
 
         program,pg=self.surface("프로그램 제어")
         pg.addLayout(self._button_row(self._PROGRAM, self.program_buttons))
-        pg.addWidget(self._note("정지는 프로그램을 처음으로 되돌립니다. 차량이 자동 모드면 정지만 됩니다."))
+        pg.addWidget(self._note("정지는 프로그램을 처음으로 되돌립니다. 차량이 자동 모드면 정지만 됩니다. "
+                                "그리퍼 부착은 홈에서 모재로 가 센서가 닿으면 멈춥니다."))
         pg.addStretch()
         # 이동 카드(조립 위치 이동)가 있던 넷째 열까지 쓴다 — 아래 로봇 상태 카드와 폭이 같다.
         top.addWidget(program,0,2,1,2)

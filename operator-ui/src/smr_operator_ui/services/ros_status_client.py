@@ -62,6 +62,7 @@ class RosTopics:
     AT_HOME = "robot/status/at_home"
     # 팔 받침대 상태(레지스터 360, 2026-11-26): 1 올리는 중 · 2 받침대 위 · 3 홈으로 · 4 ready · 9 미저장.
     ARM_PARK = "robot/status/arm_park"
+    ATTACH_STATE = "robot/status/attach_state"
     SPEED_SCALE = "robot/status/speed_scale"
     # 디지털 입출력 비트묶음(레지스터 0 = 표준 DI, 2 = 표준 DO).
     DIGITAL_IN = "robot/status/digital_in"
@@ -177,6 +178,8 @@ class RosStatusClient(QObject):
     at_home_changed = pyqtSignal(bool)
     # 팔 받침대 상태(레지스터 360). 값이 바뀔 때만 나간다.
     arm_park_changed = pyqtSignal(int)
+    #: 그리퍼 부착 결과(365) — 1 가는 중 · 2 닿아 멈춤 · 3 안 닿음 · 4 출발 전부터 센서 켜짐. 바뀔 때만.
+    attach_state_changed = pyqtSignal(int)
     # 로봇이 실제로 쓰고 있는 속도 비율[%]. 펜던트에서 바꿔도 여기로 온다.
     speed_scale_changed = pyqtSignal(int)
     # 디지털 입출력 비트묶음. (묶음값) 그대로 주고 화면이 비트를 푼다.
@@ -236,6 +239,9 @@ class RosStatusClient(QObject):
         # Cobot 조그 화면 위치 카드의 「이동」(2026-11-12).
         "move_standby": ("robot/command/move_standby", None),
         "move_gripper": ("robot/command/move_gripper", None),
+        # 「그리퍼 부착」 — 홀더마다 밀착 센서 번호가 달라 고른 홀더로 부른다(2026-12-24).
+        "attach_gripper_5": ("robot/command/attach_gripper_5", None),
+        "attach_gripper_8": ("robot/command/attach_gripper_8", None),
         # 시작 포즈를 저장하기 전에 로봇 TCP 를 툴 플랜지로 맞춘다(2026-11-09).
         "flange_tcp": ("robot/command/flange_tcp", None),
         # 태스크는 펜던트/로봇 쪽에서 고정이라 여기서 고르지 않는다 —
@@ -275,6 +281,7 @@ class RosStatusClient(QObject):
         # 홈 위치 플래그(276)와 차량 고정 확인(309)도 바뀔 때만 오간다.
         self._at_home_last: bool | None = None
         self._arm_park_last: int | None = None
+        self._attach_state_last: int | None = None
         self._vehicle_ready_last: bool | None = None
         # 디지털 입출력도 10 Hz 로 오므로 바뀔 때만 내보낸다.
         self._digital_in_last: int | None = None
@@ -394,6 +401,9 @@ class RosStatusClient(QObject):
                 Int32, RosTopics.ARM_PARK, self._on_arm_park, 10
             )
             self._node.create_subscription(
+                Int32, RosTopics.ATTACH_STATE, self._on_attach_state, 10
+            )
+            self._node.create_subscription(
                 Int32, RosTopics.DIGITAL_IN, self._on_digital_in, 10
             )
             self._node.create_subscription(
@@ -483,6 +493,7 @@ class RosStatusClient(QObject):
         self._vehicle_ready_last = None
         self._at_home_last = None
         self._arm_park_last = None
+        self._attach_state_last = None
         executor, self._executor = self._executor, None
         if executor is not None:
             executor.shutdown()
@@ -890,6 +901,14 @@ class RosStatusClient(QObject):
             return
         self._arm_park_last = state
         self.arm_park_changed.emit(state)
+
+    def _on_attach_state(self, msg) -> None:
+        """그리퍼 부착 결과(365). 10 Hz 로 오므로 바뀔 때만 내보낸다."""
+        state = int(msg.data)
+        if state == self._attach_state_last:
+            return
+        self._attach_state_last = state
+        self.attach_state_changed.emit(state)
 
     def _on_scan_state(self, msg) -> None:
         """스캔 진행 상태를 정수 목록 그대로 전달한다.

@@ -144,6 +144,11 @@
       "address": 360,
       "count": 1
     },
+    "_attach_state_comment": "attach_state(365) — RCS 「그리퍼 부착」 결과(2026-12-24). 노드가 1(가는 중)을 쓰고 부착 스크립트가 2 센서가 닿아 멈춤 · 3 끝까지 가도 안 닿음 · 4 출발 전부터 센서가 켜져 있음 을 쓴다. 노드가 robot/status/attach_state 로 내보낸다.",
+    "attach_state": {
+      "address": 365,
+      "count": 1
+    },
     "task_state": {
       "address": 500,
       "count": 1
@@ -282,6 +287,10 @@
     "_arm_park_comment": "arm_park(360) — 노드는 팔이 홈에 있고 태스크가 안 돌 때만 4(ready)로 맞춘다(받침대 태스크 밖에서 홈으로 돌아온 경우). 나머지 값은 받침대 태스크가 쓴다.",
     "arm_park": {
       "address": 360,
+      "count": 1
+    },
+    "attach_state": {
+      "address": 365,
       "count": 1
     },
     "digital_out": {

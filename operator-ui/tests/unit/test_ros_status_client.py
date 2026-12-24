@@ -177,6 +177,9 @@ def test_dashboard_commands_are_mapped_to_services():
         for group in (CobotManualScreen._POWER, CobotManualScreen._PROGRAM)
         for _label, command in group
     }
+    # 그리퍼 부착은 RCS 가 고른 홀더의 명령으로 바꿔 보낸다(2026-12-24).
+    screen_commands.remove("attach_gripper")
+    screen_commands |= set(OperatorWindow.ATTACH_COMMANDS.values())
     missing = screen_commands - set(RosStatusClient.COMMAND_SERVICES)
     assert missing == set(), f"서비스에 연결되지 않은 명령: {missing}"
 

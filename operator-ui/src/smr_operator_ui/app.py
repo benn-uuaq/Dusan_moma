@@ -933,6 +933,7 @@ class OperatorWindow(QMainWindow):
         self.ros_status.task_state_changed.connect(self._on_robot_task_state)
         self.ros_status.at_home_changed.connect(self._on_robot_at_home)
         self.ros_status.arm_park_changed.connect(self._on_arm_park)
+        self.ros_status.attach_state_changed.connect(self._on_attach_state)
         # I/O 화면은 모니터링만 한다(2026-11-12) — 밀착 센서 · 안전 입력은 레지스터 1(_on_config_inputs),
         # 차량 값은 차량 상태.
         self.ros_status.speed_scale_changed.connect(self._show_speed_scale)
@@ -1119,6 +1120,7 @@ class OperatorWindow(QMainWindow):
         self.ros_status.command_result.connect(self._clear_home_pending_on_failure)
         self.ros_status.command_result.connect(self._note_unpark_reply)
         self.ros_status.command_result.connect(self._on_rest_command_result)
+        self.ros_status.command_result.connect(self._on_attach_command_result)
         # 캘리브레이션: 모재 치수를 받아 작업 영역을 고치고 로봇 3점 측정을 돌린다.
         self.erut_session.calibration_requested.connect(self._run_calibration)
         self.erut_session.calibration_stop_requested.connect(self._pause_calibration_lap)
@@ -2919,6 +2921,8 @@ class OperatorWindow(QMainWindow):
 
     def _robot_command_sent(self, name: str) -> None:
         """RCS 가 로봇에 새 동작을 시켰다 — 정지 확인 대기를 푼다(새 일은 다시 세우지 않는다)."""
+        if name == "stop" or (name in self.ROBOT_MOTION_COMMANDS and name not in self.ATTACH_COMMANDS.values()):
+            self._attach_pending = False           # 세웠거나 다른 동작을 시켰다 — 부착 결과를 기다리지 않는다
         if name in self.ROBOT_MOTION_COMMANDS:
             self._robot_stop_wanted = False
             if name not in ("home", "rest"):
@@ -3737,7 +3741,8 @@ class OperatorWindow(QMainWindow):
         # 태스크만 돌고 있어도 로봇을 세운다(2026-12-14 현장: 정지를 눌러도 되돌리기 태스크가 그대로 돌았다).
         robot_only = (not self._job_running()
                       and (self._robot_task_running() or getattr(self, "_unpark_sent", False)
-                           or getattr(self, "_rest_sent", False) or getattr(self, "_home_move_pending", False)))
+                           or getattr(self, "_rest_sent", False) or getattr(self, "_home_move_pending", False)
+                           or getattr(self, "_attach_pending", False)))
         self._stop_job_locally()
         if robot_only:
             self._stop_robot_scan()
@@ -5502,6 +5507,7 @@ class OperatorWindow(QMainWindow):
 
     #: 로봇을 움직이는 명령 — 주행 수동(1)에서는 거절한다(2026-12-09). 정지 · 일시정지 · 전원 · 알람 복구는 늘 받는다.
     ROBOT_MOTION_COMMANDS = frozenset({"play", "home", "rest", "move_standby", "move_gripper",
+                                       "attach_gripper_5", "attach_gripper_8",
                                        "start_scan_task", "start_mark_task"})
 
     def _robot_mode_blocker(self) -> str:
@@ -5535,6 +5541,9 @@ class OperatorWindow(QMainWindow):
             # 메인 화면 '로봇 홈'과 같은 규칙 — 로봇이 동작 중이면 무시한다.
             self._request_home()
             return
+        if command == "attach_gripper":
+            self._request_attach_gripper()
+            return
         why = self._robot_mode_blocker() if command in self.ROBOT_MOTION_COMMANDS else ""
         if why:
             self._popup_refusal("로봇 동작 거절", why)
@@ -5546,6 +5555,78 @@ class OperatorWindow(QMainWindow):
             self.cobot_manual_screen.activity_label.setText(
                 f"'{command}'에 연결된 명령이 없습니다."
             )
+
+    # ---- 그리퍼 부착 (2026-12-24) — 모재에 붙여 놓고 프로브 상태를 본다 -------------------------------
+    #: 고른 홀더 → 노드 명령. 볼 밀착 센서(툴 DI)가 홀더마다 다르다.
+    ATTACH_COMMANDS = {5: "attach_gripper_5", 8: "attach_gripper_8"}
+    #: 부착 결과(레지스터 365).
+    ATTACH_TOUCHED, ATTACH_NOT_FOUND, ATTACH_SENSOR_ON = 2, 3, 4
+
+    def _attach_blocker(self) -> str:
+        """그리퍼 부착을 보내면 안 되는 까닭 — 없으면 ""."""
+        if not getattr(self, "_robot_link_up", False):
+            return "로봇에 연결되어 있지 않습니다."
+        why = self._robot_mode_blocker()
+        if why:
+            return why
+        if self._robot_busy() or self._wrapup_active():
+            return "작업이나 로봇 태스크가 도는 중입니다 — 먼저 「정지」로 멈추세요."
+        if (not getattr(self, "_robot_at_home", False) or getattr(self, "_home_move_pending", False)
+                or self._arm_on_park_path() or not self._robot_still()):
+            return "로봇이 홈에 있지 않습니다. 먼저 「로봇 홈」으로 로봇을 홈에 보낸 뒤 다시 누르세요."
+        if getattr(self, "_nosensor", False):
+            return ("Cobot 설정이 「논센서 태스크」로 되어 있습니다 — 센서가 닿아야 멈추는 동작이라 센서판에서만 "
+                    "할 수 있습니다.")
+        if int(float(self._work_area_extra.get("eoat_type") or 0)) not in self.ATTACH_COMMANDS:
+            return "장착 홀더가 「노그리퍼」로 되어 있습니다 — Cobot 설정에서 5축 · 8축 홀더를 먼저 고르세요."
+        if self.amr.active == "vehicle":
+            why = self._vehicle_unsecured_reason()
+            if why:
+                return f"{why} — 아웃트리거를 고정하고 차량 · 리프트가 멈춘 뒤 다시 누르세요."
+        elif any(m.moving for m in (self.amr, self.lift, self.outrigger)):
+            return "차량 · 리프트 · 아웃트리거가 움직이는 중입니다 — 멈춘 뒤 다시 누르세요."
+        return self._robot_not_normal_reason()
+
+    def _request_attach_gripper(self) -> None:
+        """「그리퍼 부착」 — 로봇이 홈일 때만 부착 위치로 보내고, 센서가 닿으면 로봇이 스스로 선다.
+
+        안 되면 까닭을 팝업으로 알리고 거절한다. 조건이 풀리기를 기다렸다 보내지 않는다 — 벽으로 가는 동작이라
+        누른 때에만 움직인다.
+        """
+        why = self._attach_blocker()
+        if why:
+            self._popup_refusal("그리퍼 부착 거절", why)
+            self.cobot_manual_screen.activity_label.setText(why)
+            return
+        holder = int(float(self._work_area_extra.get("eoat_type") or 0))
+        self.main_screen.show_activity(f"그리퍼 부착 — {holder}축 홀더를 모재로 보냅니다. 센서가 닿으면 멈춥니다.")
+        self.ros_status.call_command(self.ATTACH_COMMANDS[holder])
+        self._attach_pending = True
+
+    def _on_attach_command_result(self, name: str, ok: bool, message: str) -> None:
+        if name not in self.ATTACH_COMMANDS.values() or ok:
+            return
+        self._attach_pending = False
+        self._popup_refusal("그리퍼 부착 거절", str(message))
+
+    def _on_attach_state(self, state: int) -> None:
+        """부착 결과(365)가 왔다 — RCS 가 보낸 부착일 때만 알린다(연결 때 들어오는 지난 값은 넘긴다)."""
+        if not getattr(self, "_attach_pending", False) or state not in (
+                self.ATTACH_TOUCHED, self.ATTACH_NOT_FOUND, self.ATTACH_SENSOR_ON):
+            return
+        self._attach_pending = False
+        if state == self.ATTACH_TOUCHED:
+            text = ("그리퍼 부착 완료 — 센서가 닿아 멈췄습니다. 프로브 상태를 확인한 뒤 「로봇 홈」으로 되돌리세요.")
+            self.main_screen.show_activity(text)
+        elif state == self.ATTACH_NOT_FOUND:
+            text = ("모재에 닿지 않아 멈췄습니다 — 끝까지 전진해도 센서가 켜지지 않았습니다. 「로봇 홈」으로 되돌린 뒤 "
+                    "모재 위치 · 리프트 높이 · 밀착 센서를 확인하세요.")
+            self._popup_refusal("그리퍼 부착 실패", text)
+        else:
+            text = ("출발하기 전부터 밀착 센서가 켜져 있어 움직이지 않았습니다 — 홀더가 눌려 있는지, 센서와 장착 홀더 "
+                    "설정이 맞는지 I/O 화면에서 확인하세요.")
+            self._popup_refusal("그리퍼 부착 실패", text)
+        self.cobot_manual_screen.activity_label.setText(text)
 
     def _send_linear_speed(self, scope: str, values: dict) -> None:
         """Cobot 설정을 저장할 때 작업 속도를 로봇에도 반영한다."""

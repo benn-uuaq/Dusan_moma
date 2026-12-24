@@ -446,3 +446,79 @@ def test_move_gripper_uses_the_saved_registers_when_pose_src_is_set():
                               'start_pose': {'address': 316, 'count': 6, 'kind': 'pose'}}})
     node.robot_modbus.registers[316] = [-7495, 1606, -6830, 1536, 0, -1571]
     assert node._gripper_contact_target() == [-0.7495, 0.1606, -0.683, 1.536, 0.0, -1.571]
+
+
+# ---- 그리퍼 부착 (2026-12-24) -------------------------------------------------------
+CONTACT = [-0.72529, -0.021, -0.14943, 1.53331, -0.01458, -1.5349]
+
+
+def _attach_node(joints=HOME, **variables):
+    values = {"Home_joint": HOME, "Standby_joint": STANDBY,
+              "probe_dist": 50.0, "seek_limit": 400.0,
+              "gripper_target_pose": CONTACT}
+    values.update(variables)
+    node = _move_node(values, joints=joints)
+    from elite_robot_controller import register_map
+    node.registers = register_map.RegisterMap({
+        'scale': {'position_per_count': 0.1, 'rotation_per_count': 1.0},
+        'read': {'home_flag': {'address': 276, 'count': 1}},
+        'write': {'home_flag': {'address': 276, 'count': 1},
+                  'attach_state': {'address': 365, 'count': 1}}})
+    return node
+
+
+def test_attach_gripper_goes_through_standby_and_seeks_along_tool_z():
+    for holder, touch in ((5, 0), (8, 1)):
+        node = _attach_node()
+        res = node.cb_attach_gripper(FakeResponse(), holder)
+        assert res.success, res.message
+        script = node.robot_primary.scripts[0]
+        assert (365, 1) in node.robot_modbus.writes and (276, 0) in node.robot_modbus.writes
+        # 대기 위치 → 부착 자세 50 mm 앞 → 센서를 보며 전진. 부착 자세로 곧장 가지 않는다.
+        order = [script.index(x) for x in ("movej(mh_sb", "movel(ag_t,", "start_thread(ag_rush",
+                                           "stop_thread(", "stopl(")]
+        assert order == sorted(order)
+        assert "ag_t = pose_trans(ag_c, [0, 0, -0.05, 0, 0, 0])" in script
+        assert "movel(ag_c" not in script
+        # 고른 홀더의 밀착 센서와 리미트만 본다.
+        assert f"get_tool_digital({touch})" in script and "get_tool_digital(2)" in script
+        assert f"get_tool_digital({1 - touch})" not in script
+        # 부착 자세에서 seek_limit(400) 까지 = 50 mm 앞에서 450 mm.
+        assert "ag_far = pose_trans(ag_t, [0, 0, 0.45, 0, 0, 0])" in script
+        # if / while / def 는 모두 end 로 닫힌다.
+        words = [line.split()[0].rstrip(":") for line in script.splitlines() if line.strip()]
+        assert sum(w in ("if", "while", "def") for w in words) == words.count("end")
+
+
+def test_attach_gripper_is_refused_away_from_home_and_during_a_task():
+    node = _attach_node(joints=[0.5] + HOME[1:])
+    res = node.cb_attach_gripper(FakeResponse(), 8)
+    assert not res.success and "홈으로 보내세요" in res.message
+    node = _attach_node()
+    node._last_codes = {'task_state': 1}
+    res2 = node.cb_attach_gripper(FakeResponse(), 8)
+    assert not res2.success and "도는 중" in res2.message
+    assert node.robot_primary.scripts == [] and node.robot_modbus.writes == []
+
+
+def test_attach_gripper_needs_a_taught_pose():
+    node = _attach_node(gripper_target_pose=[0.0] * 6)
+    res = node.cb_attach_gripper(FakeResponse(), 5)
+    assert not res.success and "티칭" in res.message and node.robot_primary.scripts == []
+
+
+def test_attach_seek_loop_stops_on_the_sensor_or_at_the_limit():
+    """스크립트를 파이썬으로 옮겨 실제로 돌려 본다 — 센서 · 한도 · 출발 전 켜짐."""
+    from attach_script_sim import run_attach
+    program = _attach_node()
+    program.cb_attach_gripper(FakeResponse(), 8)
+    script = program.robot_primary.scripts[0]
+    state, travelled = run_attach(script, HOME, CONTACT, wall=0.08, touch_di=1)
+    assert state == 2 and 0.08 <= travelled < 0.082
+    state, travelled = run_attach(script, HOME, CONTACT, wall=None, touch_di=1)
+    assert state == 3 and abs(travelled - 0.45) < 0.001
+    state, travelled = run_attach(script, HOME, CONTACT, wall=-1.0, touch_di=1)
+    assert state == 4 and travelled is None
+    # 리미트까지 눌렸으면 꺼질 때까지 물러난다.
+    state, travelled = run_attach(script, HOME, CONTACT, wall=0.08, touch_di=1, limit_at=0.08)
+    assert state == 2 and travelled < 0.08
