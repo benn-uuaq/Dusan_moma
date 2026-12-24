@@ -29,7 +29,7 @@
 
 ### 사내 MC MQTT (`mqtt_server.py`, 2026-10-07 삭제)
 
-- 사내 MC 규격(`job_cmd`·`mc_cmd`·`job_clear`·`probe_ack`·`mark_cmd`, `docs/mqtt_topic_form.md`)을 다루던 모듈입니다. 외부 통신을 ERUT 브로커 하나로 줄이면서 뺐습니다.
+- 사내 MC 규격(`job_cmd`·`mc_cmd`·`job_clear`·`probe_ack`·`mark_cmd`)을 다루던 모듈입니다. 외부 통신을 ERUT 브로커 하나로 줄이면서 뺐습니다.
 - MC `probe_ack` 가 하던 원점 해제는 RCS '검사 시작' 작업이면 `app.py` 가 접촉 뒤 `CONTACT_LEAD_MS`(2초) 지나 스스로 하고, ERUT 작업이면 `erut_session` 이 같은 시간 뒤에 합니다.
 
 ### `erut_client.py`
@@ -54,10 +54,10 @@
 - 받는 상태는 탭9(초안)대로: idle·ready 에서만 새 일을 받고, 다른 일 중이면 409, 장애 중이면 423. pause·abort·reset·query 는 늘 받는다.
 - 장애 해제는 발생 때와 같은 code 에 `cleared=true` 입니다. stop·estop 장애는 하던 일을 5xx 완료로 끝냅니다(비상정지 뒤에는 이어 가지 않는다 — if-0.4).
 - 진행률·완료에는 표준 `pos{x,y}` 와 3S 확장 `location{cell, vehicle_mm, lift_mm, robot}` 을 싣습니다 — 앞 구역 완료를 못 받은 채 다음 구역이 와도 어느 구역 값인지 가를 수 있게.
-- 아직 비어 있는 것: 배터리·충전과 캘리브레이션 `total_length_mm`(둘 다 차량 개발자에게 받기로 했다 — `docs/vehicle_request_calibration_lap_battery.md`). 받기 전에는 칸을 싣지 않습니다(규격: 없으면 빼라, 0 으로 채우지 말라).
+- 배터리·충전은 차량 상태(`battery_pct`·`charging`)에서 받아 싣습니다. 캘리브레이션 `total_length_mm` 은 싣지 않습니다 — 한 바퀴를 작업자가 돌아 잰 값이 없습니다(규격: 없으면 빼라, 0 으로 채우지 말라).
 - 마킹은 마커가 ERUT 것이라 `mark_positioning` 입니다 — 점에 붙으면 `evt/mark_ready`, ERUT 가 `req/mark_next` 를 보내면 다음 점.
-- `calibrate` 는 **차량(AGV) 캘리브레이션**입니다(ERUT 확인 2026-10-02). 모재 지름을 받아 작업 영역 반지름(지름/2)을 잡고, 로봇은 홈에 둔 채 차량이 외벽을 따라 한 바퀴 돌아 좌표계를 잡습니다. 달린 거리가 `total_length_mm`, 계획 둘레(π·지름)와의 차이가 `calibration_error_mm` 입니다.
-- 순서: `prepare` = 차량·리프트만 구간 자리 → `evt/ready`(로봇은 홈). `start` = 로봇 3점 측정 → 시작점에 붙어 대기 → `evt/contact`(attached) → `CONTACT_LEAD_MS`(2초) 뒤 스캔 허가 → 적심 → 스캔. prepare 없이 온 start 는 차량 이동부터 한 번에 갑니다.
+- `calibrate` 는 **차량(AGV) 원점 정렬**입니다. 모재 지름을 받아 작업 영역 반지름(지름/2)을 잡고, 로봇을 받침대에 거치한 뒤 차량이 원점 QR 에 맞춰 섭니다. 모재 한 바퀴는 작업자가 미리 수동으로 돕니다.
+- 순서: `prepare` = 값 확인만 하고 아무것도 움직이지 않습니다 → `evt/ready`. `start` = 차량 → 아웃트리거 → 리프트 → 로봇 3점 측정 → 시작점에 붙어 대기 → `evt/contact`(attached) → `CONTACT_LEAD_MS`(2초) 뒤 스캔 허가 → 적심 → 스캔.
 - `plan.cell_width`/`cell_height`가 없으면 `area`의 start·end 차이로 셀 크기를 잡습니다. 두 값은 같은 뜻이라 어느 쪽이 와도 되게 했습니다.
 - 브로커에 남아 있던(retain) 요청은 실행하지 않고 버립니다 — 붙을 때마다 다시 와서 캘리브레이션·구간이 또 돈다(규격 if-0.6 탭6: 요청은 retain 하지 않는다).
 - **재전송이면 다시 실행하지 않고 이전 응답만 되돌립니다**(규격 탭2 중요사항). 재전송으로 보는 것은 같은 동작·같은 `req_id`·**같은 내용**이고, 앞 요청을 **받아들였고**(거절은 안 남김), 받은 지 30초 안이거나 그 일이 아직 돌 때뿐입니다. 작업 정지 뒤 같은 `req_id` 로 다시 보낸 calibrate·prepare, 값이 바뀐 요청, 428 을 받았던 요청을 조건이 풀린 뒤 다시 보낸 것은 새 요청으로 처리합니다(실기 2026-10-02).
@@ -72,7 +72,7 @@
 - 동작은 전부 시그널로 넘기고 직접 하지 않습니다. `app.py`의 `_connect_sequencer()`가 로봇·리프트·AMR·화면·MQTT에 잇습니다.
 - **셀마다 로봇을 다시 시작할 때는 `remote_control_on` → `stop` → (약 1.2초) → `play` 순서를 지켜야 합니다.** 원격 제어 모드가 아니면 컨트롤러가 `play`/`stop`을 모두 거부하고("not supported in local control mode"), 이미 RUNNING 인 태스크에 `play` 만 보내면 `Failed to execute: play` 로 거부됩니다. 게다가 `dus_init` 은 태스크가 시작될 때만 작업 영역(256~259)을 읽으므로 멈췄다 켜야 새 셀 치수가 반영됩니다.
 - **`play` 응답 문자열로 성공을 판단하지 않습니다.** 이미 돌고 있어 거부되었을 뿐 로봇은 정상인 경우가 있어, 실제 진행은 `scan_state`(290~298)와 `task_state`(500)로만 봅니다.
-- 설계 배경은 `docs/grid_sequencer_design.md`를 참고하세요.
+- 검사 흐름 전체는 `docs/system_overview.md`를 참고하세요.
 
 ### `motion_adapters.py`
 

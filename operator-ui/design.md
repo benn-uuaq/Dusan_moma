@@ -10,10 +10,8 @@
 
 1. `docs/erounsolution_requests/pptx/UI Design.pptx`: 최신 기준안
 2. `docs/erounsolution_requests/pptx/UI Design_draft0.pptx`: 변경 비교용 초안
-3. `docs/02_requirements.md`: 기능 및 인터락 요구사항
-4. `docs/03_system_architecture.md`: 장비 구성과 통합 인터페이스
-5. `docs/06_safety_risk.md`: 안전 정지 및 위험 관리
-6. `docs/08_amr_leveling_and_outrigger.md`: AMR 운용과 수평 보정 절차
+3. `docs/requirements.md`: 기능 및 인터락 요구사항, 위험과 대응
+4. `docs/system_overview.md`: 장비 구성, 검사 흐름, 인터락
 
 두 PPTX는 16:9 비율의 9개 화면으로 구성되어 있다. 최신본을 우선하며, 초안과 상충하는 경우 최신본을 따른다. PPTX는 화면의 정보 구조와 시각적 방향을 제공하는 참고안이며, 실제 구현에서는 안전성·가독성·상태 일관성을 보완한다.
 

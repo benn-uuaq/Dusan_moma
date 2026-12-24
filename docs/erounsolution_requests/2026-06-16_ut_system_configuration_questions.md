@@ -40,11 +40,8 @@ SMR 비파괴 검사 자동화 시스템 설계를 위해 UT 시스템 구성품
 
 회신을 받은 뒤 아래 문서에 반영한다.
 
-- `docs/02_requirements.md`
-- `docs/03_system_architecture.md`
-- `docs/04_inspection_workflow.md`
-- `docs/05_software_plan.md`
-- `docs/07_data_management.md`
+- `docs/requirements.md`
+- `docs/system_overview.md`
 - `docs/erounsolution_requests/README.md`
 
 ## 상태

@@ -1,192 +1,44 @@
-# 할 일 목록
+# 남은 일
 
-## 즉시 확인
+아직 끝나지 않은 것만 적는다(2026-12-24 정리). 끝난 일의 내역은 git 기록에 있다. 끝나면 줄을 지운다.
 
-- [ ] 이로운 솔루션에 UT 시스템 구성 문의 전달
-- [ ] 스캐너 전원 사양, 도면, 입출력 사양, 필요 스펙 회신 확인
-- [ ] 펌프 모델명, 전원 사양, 입출력 사양, 필요 압력 회신 확인
-- [ ] 물탱크 용량 및 분사기 모델명 회신 확인
-- [ ] AMR 모델, 제조사, 제어 API 확인
-- [ ] AMR 리모컨 수동 이동 방식 확인
-- [ ] AMR 수동/자동 모드 전환 조건 확인
-- [ ] 소형원자로 기준 위치 인식 방식 결정
-- [ ] 자동 원주 이동 경로 생성 방식 검토
-- [ ] 리프트 사양 확인: 가반하중, 높이 범위, 반복정밀도
-- [ ] 아웃트리거 사양 확인: 개수, 배치, 스트로크, 하중, 접지 감지 방식
-- [ ] IMU 센서 사양 확인: roll/pitch 정확도, 샘플링, 필터링 방식
-- [ ] 협동로봇 모델, 제어 SDK, 안전 기능 확인
-- [ ] 초음파 검사기 모델, 외부 제어 가능 여부, 데이터 포맷 확인
-- [ ] 검사 대상 형상, 검사 위치, 접근 제약 확인
-- [ ] 필요한 검사 속도, 분해능, 허용 오차 정리
-- [ ] 검사 허용 수평 기준값 정의
-- [ ] 협동로봇 최대 주사속도 150 mm/s 이상 만족 여부 확인
-- [ ] 협동로봇 IP65 보호 등급 인증 자료 확인
-- [ ] AGV 실외용 4륜 구동, 바퀴 직경 200 mm 이상, 고무 재질 조건 확인
-- [ ] 라이다/근접 센서 접근 감지 및 일시정지 로직 확인
-- [ ] 엔코더 기반 3D 절대좌표 동기화 방식 확정
-- [ ] ERUT UT 시스템 통신 프로토콜 사전 협의
-- [ ] 마킹 시스템 트리거 출력 사양 확인
-- [ ] 안전 인증 범위 및 공급자 취득 계획 확인
+## 현장에서 확인
 
-## 문서화
+- [ ] 티치펜던트 없이 로봇 컨트롤러가 켜지는지, 「안전 › 하드웨어」가 펜던트 「없음」으로 되어 있는지
+- [ ] 비상정지 버튼 세 곳(HMI 1 · 차체 2) 각각 눌러 로봇 · 차량 · 작업이 함께 서는지
+- [ ] 주행용 컨트롤러 빨간 버튼으로 일시정지한 차량이 RCS 「재개」로도 이어 가는지(ERUT 재개는 확인됨)
+- [ ] 도착 → 거리 센서 정렬 → 아웃트리거 순서가 실제 PLC 에서 30 초 안에 끝나는지
+- [ ] 아웃트리거를 고정할 때마다 로봇 세이프가드가 DO4 요청으로 풀리는지
+- [ ] 거리 환산 식(`RCS_AGV_인터페이스.xlsx` 「6.거리 환산」)이 실제 주행 거리와 맞는지. 차량 · 리프트 위치 정확도 확정
+- [ ] 차량이 앞으로 가는 방향이 x+ (위에서 보면 반시계)인지, 리프트 0 에서 모재 맨 아래(y 0)에 닿는지
+- [ ] 스캔 호 이동 중 일시정지 → 재개가 튀지 않고 이어지는지(낮은 속도부터)
+- [ ] 가장 큰 구역을 낮은 속도로 검사한 시간을 재서 ERUT 에 알리는 최대 시간(`complete_within_ms.start`)에 넣기 (Q-31)
+- [ ] 최대 주사속도 150 mm/s 성적 확보
 
-- [ ] 이로운 솔루션 요청사항 승인/검토 담당자 확인
-- [ ] 주관사 요청사항 변경 관리 절차 확정
-- [ ] 요구사항 정의서 보완
-- [ ] 시스템 구성도 상세화
-- [ ] AMR 수동 이동 및 자동 원주 이동 절차 상세화
-- [ ] 아웃트리거 수평 보정 절차 상세화
-- [ ] 검사 절차서 작성
-- [ ] 안전 리스크 평가 보완
-- [ ] 데이터 관리 규칙 확정
-- [ ] 구매사양서 기반 산출물/납기 관리표 작성
-- [ ] 수행계획서 Form에 구매사양서 산출물 기준 반영
+## 로봇
 
-## 개발
+- [ ] v7 태스크 여섯 개를 로봇에 같은 판으로 올리기
+- [ ] 펜던트에서 새 백업을 받아 `robot_task/dusan_task_v7` 의 설정 · 변수 커밋. 안전 평면 두 곳이 바뀐 까닭 확인(왼쪽 -150 → -50, 오른쪽 -320 → -100)
+- [ ] RCS 「일시정지」가 손으로 시작한 받침대 거치 · 되돌리기는 세우지 않는다 — 고칠지 결정
 
-- [x] 개발 언어 및 프레임워크 결정 (ROS 2 Humble / Python 3.10, 운영 UI는 PyQt6)
-- [x] ROS 2 워크스페이스 구성 및 빌드 환경 확정
-- [x] 엘리트 협동로봇 제어부 ROS 2 패키지화 (`src/elite_robot_controller`)
-- [x] 운영 UI 연결 설정 화면 (협동로봇·PLC·MQTT IP)
-- [x] 운영 UI Cobot 수동 제어 화면 (연결·전원·프로그램 제어)
-- [x] Modbus 레지스터 주소를 `config/modbus_registers.json` 한 곳으로 이관
-- [x] I/O 화면 출력 신호 ON/OFF 버튼, Cobot 작업 속도 설정, 관절/TCP 조그 및 기준 위치 저장 화면
-- [x] 관절 각도(73~78), 기본 프레임 TCP(384~389) 주소 반영
-- [ ] **미확정 Modbus 주소 확인** — 작업 속도, 조그(관절/TCP), 홈 위치 저장, 시작 포즈 저장, 홈 이동
-- [x] 현재 TCP는 384~389(기본 프레임)로 확정. 260~265는 사용하지 않음
-- [x] 원점 기준 상대좌표(280~285) Z 부호 수정, state==4일 때만 발행하도록 게이트 (dus_init.script)
-- [x] 메인 화면 우측에 사각형 작업 모델(RectWorkView) 추가 — 너비/높이/스캐너높이/겹침 입력, ㄹ자 경로, 실시간 위치
-- [x] job_cmd 토픽에 grid 블록(cell_id/segment_index/segment_count/grid_index/grid_count/width/height/scan_h/overlap) 확장 — mqtt_topic_form.md 갱신
-- [x] 로봇 write 레지스터 256~259(작업 영역)+266(param_src) 추가, robot/command/work_area 토픽으로 UI→로봇 전달 완료
-- [x] AMR 원주 구역 수를 12 고정에서 MQTT로 가변으로 (InspectionSimulator.set_segment_position)
-- [x] 구역/격자 자동 순회는 MC가 아니라 Operator UI/로봇 쪽 책임으로 확정. job_cmd를 job_info+scan(segment_count/width/scan_h/overlap)만 담는 "전체 작업 시작" 명령으로 단순화(cell_id/segment_index/grid_index 제거), mc_cmd=일시정지·재개, job_clear=정지로 매핑
-- [x] 격자 자동 진행 상태 머신 설계 완료 — `docs/grid_sequencer_design.md`. 열(1~12)=AMR 정차 구역, 행(A~F)=리프트 높이. 리프트가 오르면 로봇 좌표계도 함께 올라가므로 로봇은 셀마다 같은 동작을 반복한다(작업 영역 256~259는 1회만 기록). 리프트/AMR은 더미 어댑터로 두고 1A~12F 전체 순회 검증 가능
-- [x] 1단계: `job_cmd`를 작업 계획(`plan`: column_count/row_count/cell_width/cell_height/overlap)으로 정리, `mqtt_test` 도구 갱신. **ㄹ자는 셀 하나(cell_height)만 그린다 — job_info.height(원통 전체 높이)를 셀 높이로 쓰던 버그 수정**
-- [x] 2단계: `scan_h`(스캐너 장비 고유값)를 MQTT에서 빼고 로컬 설정(작업 영역 대화상자) 값을 사용하도록 변경
-- [x] 3단계: `scan_state`(290~298) 읽기 → `robot/status/scan_state` 발행 → `ros_status_client` 구독. 셀 완료 판정은 `290==5 && 295==1`
-- [x] 4단계: 리프트/AMR 더미 어댑터(`motion_adapters.py`) + `JobSequencer` 신설, 1A~12F 셀 순회 완성
-- [x] 5단계: 셀마다 제로점에서 29999 play로 로봇 재시작 (param_src 재기록 아님)
-- [x] 6단계: 제로점 기준 TCP 좌표(280~285)에 격자 번호를 붙여 `doosan/robot/tcp`(T-008)로 발행. 격자별 상태는 `doosan/robot/job_state`(T-009)로 발행 — job_id가 곧 격자 이름
-- [x] 7단계: 실차 경로 구현 완료 — `vehicle_adapters.py`(AMR·리프트·아웃트리거) + `vehicle_sim`. 연결 설정의 '차량 제어'에서 더미/실차를 바꿔 끼운다. 남은 것은 실차로 맞춰 보는 일뿐
-- [x] 실장비(VM) 확인: 셀마다 제로점 재시작이 되는지 → **`remoteControl -on` → `stop` → (1.2초) → `play`** 순서로 확인 완료. 원격 제어 모드가 아니면 play/stop 전부 거부됨, 이미 RUNNING 이면 play 거부됨
-- [x] 태스크 상태 레지스터 500 추가 (1 실행중/2 일시중지/3 중지됨). **input register(0x04)** 로 읽힘. `robot/status/task_state` 로 발행
-- [x] `play` 응답 문자열이 아니라 상태 레지스터로 진행을 판단하도록 변경
-- [ ] **실차로 확인 필요**: 리프트·AMR·아웃트리거 실제 동작 (코드 경로는 `vehicle_adapters.py` 로 준비됨)
-- [x] ERUT 인터페이스 구현 — `erut_client.py`(전송) + `erut_session.py`(9개 동작). 봉투가 doosan 규격과 달라(content 래퍼, 숫자 timestamp) 접속을 따로 둠. `evt/status`(retained+LWT, 접속 시 + 30~60초 주기 재발행)로 생존 감시 — telemetry 는 규격에 없어 제거
-- [x] ERUT 시뮬레이터 `mqtt_test/erut_sim.py` — 규격 탭3 시나리오 자동 진행
-- [x] ERUT 시퀀스 ①~⑤ 검증 (로봇 시뮬레이터 기준). 진행률 1A(25%)→1B(50%)→2A(75%)→2B(100%)
-- [ ] **실장비(VM) ERUT 시퀀스 재검증** — ①②③⑤는 통과했으나 ④ 도중 VM 이 내려가 미완
-- [x] ERUT 규격 20260818 반영 — `area` 가 셀 크기를 정하고 겹침이 셋으로 갈림(`pitch_scan`=ㄹ자 줄→로봇 259, `pitch_y`=리프트 상승, `pitch_x`=AMR 이동). `GridPlan` 에서 분리
-- [x] `evt/error` 봉투를 규격대로 수정 — `code`·`message` 는 최상위, `level`·`recovery`·`detail` 은 content 안
-- [x] 장애·알람 조작판 `mqtt_test/alarm_sim.py` — 버튼으로 RCS 를 찔러 RCS 가 evt/error 를 발행. stop/estop 이면 자동 일시정지, reset 으로 해제
-- [x] `mqtt_job_sim.py` 가 오가는 MQTT 를 전부 표시 (`doosan/#`·`erut/#`·`3s/test/#`). tcp 는 한 줄로 접음
-- [x] ERUT 캘리브레이션 실제화 (2026-09-22) — `req/calibrate` 가 모재 지름을 받아 작업 영역 반지름을 고치고, 차량을 고정한 뒤 로봇 3점 측정을 돌린다. 접촉점(330~355)을 프로브 중심(347~349)으로 옮겨 원을 맞춘 뒤 입력 반지름과의 차이를 `calibration_error_mm` 으로 낸다. **무엇에 대한 캘리브레이션인지**: 규격상 격자 한 칸이 아니라 모재 기준 좌표계 1회 수립이다(검사 시작 전 + 위치 이탈·재배치 후). 차량은 선 자리가 곧 1A 자리이고 따로 교정하지 않는다
-- [x] **ERUT 표준 인터페이스 if-0.4 반영** (2026-09-30) — `evt/status` 에 activity(8값)·calibrated·job_id(5초 + 바뀌면 바로), query 의 activity·errors[{code,level,recovery,message}]·last_job, 장애 해제는 같은 code + `cleared=true`, 준비 실패는 `evt/complete(action=prepare)` 5xx, 모르는 동작 501·모르는 surface 400·속도 초과 400, 바쁠 때 409·장애 중 423(탭9 초안), pause 는 준비·캘리브레이션 중에도, reset 멱등(장애 없으면 200), 비상정지 때 하던 구간은 끝난 것으로(재개 없음), 좌표계 무효 시 E1003, `evt/contact`(탐촉자 접촉 — ERUT 가 물을 켠다)·`evt/info`(자기소개), `erut/status` 20초 무소식이면 브릿지 없음으로 보고 일시정지, 진행률·좌표 정수, keepalive 15초·client_id 고정
-- [x] ERUT 응답에 위치를 같이 싣는다 — `pos{x,y}`(검사면 좌표) + 3S 확장 `location{cell, vehicle_mm, lift_mm, robot{x,y}}`. 앞 구역 완료를 못 받은 채 다음 구역이 와도 어느 구역·어느 자리 값인지 가를 수 있게. 준비해 둔 구역과 다른 job_id 의 start 가 오면 준비를 버리고 새로 돈다
-- [x] 마킹 = ERUT 마커(`mark_positioning`) — 로봇이 마킹 자리(290 = 11)에서 **278 = 1 이 올 때까지 선다**(v4·v5 마킹 태스크). RCS 는 `evt/mark_ready` 를 내고 ERUT 의 `req/mark_next` 를 받으면 278 을 세운다. 사내 MC 마킹은 바로 푼다. ※ 규격상 아직 초안(탭2 「마킹 주체」)
-- [x] 홈 명령 — `req/home` → 202 → 홈 플래그(276)가 서면 `evt/complete(action=home)`. ※ if-0.5 는 확인 신호(evt/home)만 표준에 넣었고 홈 **명령**은 없다 — 3S 확장으로 남김
-- [x] **ERUT if-0.5 반영** (2026-10-02) — 이동 안전 자세 `evt/home`(home / deployed, 붙을 때 + 바뀔 때만, retain), query 의 `home`, 기능 `home`, 판 0.5. 장비 쪽 규칙도 넣었다: 캘리브레이션을 마치면 원점에 세워 두지 않고 홈으로 거둔다 · 차량·리프트를 움직이기 전에 팔이 나와 있으면 먼저 홈으로 보낸다 · 30초가 지나도 홈이 아니면 **움직이지 않고** E9302 ROBOT_NOT_HOME(예전에는 그대로 움직였다) · 이동 중 팔이 홈을 벗어나면 차량·리프트를 세우고 E9303. evt/status 의 at_home 칸은 뺐다
-- [x] **ERUT 작업 순서 개편** (2026-10-02, ERUT 확인) — `req/calibrate` 는 **차량(AGV) 캘리브레이션**: 모재 지름을 받아 반지름(지름/2)을 잡고, 아웃트리거를 풀고(로봇은 홈) 차량이 외벽을 따라 한 바퀴 돌아 좌표계를 잡는다. 다 돌면 차량 위치를 0 으로 맞추고 `total_length_mm`(달린 거리)·`calibration_error_mm`(|달린 거리 − π·지름|)을 낸다. 일시정지·재개·abort 는 바퀴를 세웠다 잇는다. `req/prepare` 는 차량·리프트만 구간 자리에 세우고(로봇은 홈) 시퀀서 READY → `evt/ready`. `req/start` 가 오면 그때 **로봇 3점 측정 → 시작점에 붙어 대기(290 = 7) → `evt/contact`(attached) → 2초 뒤 스캔 허가(267) → 적심 → ㄹ자 스캔**. 3점 측정 결과(잰 벽 반지름)는 알림에만 남긴다. prepare 없이 온 start 는 한 번에 끝까지 간다
-- [x] **일시정지 = 로봇 pause, 재개 = play** (2026-10-02, 실기에서 재개가 처음부터 다시 하던 것) — 스캔 중 일시정지는 29999 `pause` 로 태스크를 줄 한가운데서도 그 자리에 세우고, 재개는 `play` 로 그 자리에서 잇는다(예전에는 stop → 처음부터 play). 일시정지한 태스크(500 = 2)는 실행 중과 같이 본다 — 차량·리프트·홈·작업 영역 쓰기를 막는다. 대비책: pause 를 거절하면 stop 으로 세우고 재개 때 구간을 처음부터 / 재개 때 태스크가 중지돼 있으면(펜던트 stop 등) 알리고 처음부터 / play 를 보내기 전에 멈추면 play 만 거둔다 / 접촉 뒤 2초 대기 중에 멈추면 스캔 허가를 안 보낸다. 장애·정지·abort 는 지금처럼 stop
-- [ ] 실기 확인: v5 servoJ 호 이동 중 pause → play 가 매끄럽게 이어지는지(낮은 속도 비율로 먼저). `nr_servo_arc` 는 재개 때 멈추기 전 속도(sv_v)를 그대로 들고 시작한다 — 튀면 긴 틈(sv_h > 0.05 s)을 보면 sv_v 를 0 으로 되돌려 다시 가속하게 고친다
-- [x] 같은 req_id 판정 고침 (2026-10-02, 실기) — 작업 정지 뒤 같은 req_id 로 다시 보낸 calibrate·prepare 에 이전 응답만 돌려주던 것, 거절(428)까지 기억해 캘리브레이션 뒤에도 428 을 돌려주던 것. 이제 재전송 = 같은 내용 + 받아들인 요청 + 30초 안 또는 그 일이 아직 도는 중
-- [x] ERUT 구간을 모재 전체 자리로 (2026-10-02) — area 원점 → 구간 번호(x ÷ 가로, y ÷ 세로), 차량은 번호 × (가로 - 겹침), 리프트는 번호 × (세로 - 겹침) 으로 간다(예전엔 area.start 그대로 → 옆 구간과 안 겹침). 원주 링은 둘레(π × 모재 지름)를 area 가로 길이로 잘라 실제 자리에 그리고, 지금·끝낸 구간·층(높이 ÷ (세로 - 겹침))과 원주 진행률을 그 기준으로 보여 준다. 캘리브레이션을 다시 하면 끝낸 구간 표시를 지운다. ※ ERUT 가 area 를 가로 길이 단위(0·600·1200…)로 놓는다고 보고, 겹침을 빼서 보내도(580) 같은 구간으로 읽는다(구간 15개 이내)
-- [x] 구간 가로 한계 (2026-10-02, 실기 — ERUT 가 area x 0~1000 을 보내 호 1000 이 그대로 나가 probe_l 역기구학 오류) — 로봇 팔 좌우 현 한계 700 mm(MAX_PROBE_CHORD_MM)를 EOAT 와 상관없이 건다. ERUT prepare/start 는 넘으면 400 `reason: area_width` + `max_width`(지름 1690 이면 약 721 mm)로 거절, 사내 MC·RCS 는 최대값으로 줄여 진행(알림)
-- [ ] ERUT 에 구간 가로 최대값(현 700 mm → 지름별 호 길이) 알리기 — 지금은 400 응답의 max_width 로만 안다
-- [x] **ERUT if-0.6 반영** (2026-10-02) — paused 는 장비가 실제로 선 뒤에만(태스크 pause 2·TCP 0.5초 정지·차량 PAUSED/STOP/HOLD·리프트 정지), 그 전엔 running 이고 resume 은 409. resumable 은 선 자리를 지킬 때만 — 팔 2 mm·차량/리프트 5 mm 넘게 옮겨졌거나 태스크가 중지(3)되면 false, resume 은 412 NOT_RESUMABLE. 멈춘 채 abort → idle → 홈(시뮬 확인). 일시정지 중 도착한 차량·리프트·아웃트리거는 재개 때 이어 받는다(예전엔 재개 뒤 영영 기다렸다). 판 0.6
-- [ ] 탭2 초안 「요청 만료」 408 REQUEST_EXPIRED(일 시키는 요청이 timestamp 보다 10초 넘게 늦으면 거절) — 초안이라 아직 안 넣음. 넣으면 MQTT Explorer 수동 시험의 timestamp 0 이 모두 거절된다
-- [x] 초기화 때 자동 홈 복귀 (2026-10-02) — ERUT req/reset·화면 알람 리셋으로 장애가 풀리면 펴진 팔을 홈으로 거둔다. 안 하는 때: 멈춰 둔 작업이 있을 때(일시정지는 제자리)·작업이나 태스크가 돌 때·이미 홈·로봇 연결 없음. 시뮬: 스캔 중 비상정지 → reset → evt/home home
-- [x] ERUT 문의(if-0.6 탭11, 2026-10-02)로 고친 것 — Q-01·05 home 은 홈 플래그 + 태스크가 쉼(실행·일시정지 아님) + 탐촉자 안 붙음 + 접는 중 아님일 때만 / Q-02 progress 를 297(경로)이 아니라 298(진행률)에서 / Q-03 로봇 알람 E9201 은 warning·auto, 10초 잠잠하면 cleared / Q-08 스캔 중 태스크가 스스로 멈추면 E9202 ROBOT_TASK_STOPPED(stop·reset_required) + 구간 5xx / Q-09 M2001·M2002 알림은 ERUT 가 시킨 일이 있을 때만
-- [ ] 실기 확인: 스캔 중 홈 플래그(276)가 1 로 남던 원인 — 태스크 발행 스레드의 hm_flag 가 실기에서 도는지(시험 기록상 일시정지 때에만 0 이 됐다). RCS 는 위 조건으로 막아 두었다
-- [x] 줄 간격(296) 0.1 mm · moved_mm (2026-10-06) — 태스크(v4·v5 dus_init)가 296 을 0.1 mm 로 쓴다(정수 mm 면 29.6 → 30 이라 pos.y 가 줄마다 0.4 mm, 28줄이면 11 mm 위로 밀렸다). RCS 는 작업 영역 높이 ÷ (줄 수 - 1) 과 비교해 옛 태스크(mm)도 맞게 읽는다. evt/progress 의 moved_mm 은 차량 위치가 아니라 이 구간에서 훑은 거리(287, 뒤로 안 감) — 끝나면 scanned_distance_mm
-- [x] 옆 세로 줄로 갈 때 순서 (2026-10-06) — 리프트 0 mm → 아웃트리거 해제 → 주행 → 고정 → 리프트를 그 구간 높이로(예전엔 리프트를 올린 채·아웃트리거를 고정한 채 달렸다). 같은 세로 줄의 위·아래 구간이면 차량은 그대로 리프트만. 캘리브레이션 주행 전에도 리프트를 내린다. 원주 링은 구간 수로 똑같이 나눠 그린다(겹침·자투리 조각 없음)
-- [x] retain 으로 남은 요청은 버린다 (2026-10-06 — MQTT Explorer 로 retain 을 켜고 보낸 query 가 재접속마다 들어왔다)
-- [ ] ERUT 에 알림: 브릿지 시계가 NTP 와 안 맞는다(10/2 +2.2초, 10/6 −2.5초 — 3S PC 는 NTP 와 0.24초)
-- [x] **ERUT if-0.7 반영** (2026-10-06) — 판 0.7 · evt/info area_limit{diameter, max_width}(캘리브레이션 성공 뒤 다시 보냄, 좌표계 무효면 뺌) · area_height/max_height 거절 자리(값은 미정 — max_area_height 0) · 마킹 ②: marker 없으면 device → 501, 기다리는 점이 아닌 mark_next 는 400(waiting_point_id), 멈춘 동안 mark_next 409, pause 는 그 자리(점에서 기다리던 중이면 그대로·가던 중이면 로봇 pause), resume 이면 기다리던 점 mark_ready 다시, mark_ready 에 pos · 마킹 점으로 갈 때도 리프트 내림·아웃트리거 해제 뒤 주행
-- [ ] ERUT 확인: 마킹 중 activity — 0.7 탭2 44행 ③ 은 marking 이라 했는데 탭5 activity 표(8값)에는 marking 이 없다. 지금은 running
-- [x] 한 구간 세로 한계 1200 mm (2026-10-06 결정) — ERUT 는 400 area_height·max_height, area_limit 에 max_height, 사내 MC·RCS 는 시작 전에 막는다
-- [x] 접는 시간: 속도 비율을 따라 느려진다(100 % 5~8초, 최대 17초 · 40 % 16.5초). 접을 때만 100 % 로 올리지 않기로 함(2026-10-06) — ERUT 가 기다리는 시간을 속도에 맞춘다
-- [x] 차량 주행 속도 0.3 m/s (2026-10-06, 예전 0.2)
-- [x] evt/info timings.home_within_ms (if-0.7 탭8 69행) — 속도 비율 100 % 에서 20초, 비율이 낮으면 그만큼 늘린다(40 % → 50초). 로봇 속도 비율이 바뀌면 evt/info 를 다시 낸다. stop_latency_ms · reset_within_ms · complete_within_ms 는 아직 안 싣는다(리프트 실제 속도 등 미정)
-- [x] **ERUT if-0.8 반영** (2026-10-07) — 판 0.8 · activity marking(마킹 중, 9값) · E2002 HOME_FAILED(홈 명령 거절·home_within_ms 안에 못 접음 → stop·reset_required, home 되면 cleared — 3S E9302 대신) · reset 은 장애가 없어도 펴진 팔을 거둔다(이미 home 이면 200, 작업 중·일시정지면 200 그대로)
-- [x] ERUT 문의 Q-18 · Q-19 (10/7) — abort 뒤 다음 구역 start 직후 attached(멈춘 로봇의 옛 290 을 접촉으로 읽음 → 이번 출발에서 3점 측정을 본 뒤에만 접촉) · 이미 홈인 팔에 홈을 보내면 deployed 로 굳음(플래그 0→1 만 도착으로 봄 → 노드가 받은 뒤 1초 지나 플래그 1·태스크 쉼·팔 정지면 도착)
-- [x] **사내 MC MQTT · UT 설정 제거** (2026-10-07) — 외부 통신은 ERUT 브로커(MQTT Explorer → 나중에 랜선으로 ERUT 쪽 PC) 하나와 TPAC(Modbus 502)뿐. `mqtt_server.py`·`mqtt_job_sim.py`·MC 시험 UI, 연결 설정의 MQTT 칸, 상단 UT 표시·「UT 시스템 설정」·체크리스트 「UT 준비」를 뺐다. PLC 표시는 남김(차량 제어 노드가 PLC 로 차량을 움직일 자리). MC probe_ack 자리: RCS '검사 시작' 작업은 원점 접촉 2초 뒤 RCS 가 스스로 scan_go, ERUT 작업은 그대로(contact attached → ERUT 물 → 2초 뒤 적심·스캔). `run_rcs.sh` 는 ERUT 브로커를 확인한다
-- [x] 리눅스 PC 실행 문제 (2026-10-07) — ① `./run_rcs.sh` Permission denied: 저장소에 실행 권한 없이 올라갔다(이 워크스페이스는 core.fileMode=false 라 chmod 가 git 에 안 남는다) → `git update-index --chmod=+x` 로 run_rcs.sh·win_sim.sh 에 실행 권한. ② 「ERUT 브로커 연결 거부 (rc=3)」: ERUT 시험 브로커는 mosquitto 2.1.2 라 3 을 보내지 않는다(계정 오류는 5 — 실측) → 리눅스 PC 가 ERUT 브로커가 아닌 곳에 붙은 것. 겹친 원인: RCS 가 저장된 설정을 읽기 **전에** 기본값 127.0.0.1:1883 에 먼저 붙었다 → 설정을 읽은 뒤 한 번만 붙게 고침. 거부 알림에 주소·포트·뜻·확인할 것을 싣고, `python3 -m smr_operator_ui.erut_check` 점검 도구를 run_rcs.sh 가 켜기 전에 돌린다
-- [ ] 리눅스 PC 에서 `python3 -m smr_operator_ui.erut_check` 결과 확인 — 저장된 ERUT 주소·포트·계정, rc=3 을 준 곳이 무엇인지
-- [x] **ERUT if-0.9 반영** (2026-10-12) — 판 0.9 · 답(res · ready · complete · mark_ready)은 맨 바깥 status_code + 2xx 아니면 content.error{code, name, detail} · evt/error 는 content{job_id, error{… cleared}} · errors[]·last_job.status_code · 거절 번호 E6001~E6005 · E6101~E6104 · E6501(402·408·412·423·428 없앰) · 늦은 일 요청 400 E6005(보낸 시각 없으면 받음 — MQTT Explorer 시험) · timings.stop_latency_ms 5000 · 탐촉자 접촉 실패 E3001 PROBE_CONTACT_FAILED + error.probe(Q-26 제안, 예전 E9101~3) · 차량 이동 실패 E2001(예전 E9301) · 실패 완료의 까닭 E9401 작업자 정지 · E9402 원점 실패 · E9403 마킹 실패 · evt/message 도 content 안으로
-- [x] 구역 위치 = ERUT 좌표 그대로 (2026-10-12 결정) — 겹침은 노트북이 좌표에 넣어 보낸다. 차량 = **구역 가운데**(start.x + 가로/2 — 차량 위치는 로봇 중심의 x 이고 로봇이 거기서 좌우로 가로/2 씩 훑는다, 2026-10-13. QR 영점에서 0~150 구역이면 75) × (캘리브레이션 한 바퀴 실측 ÷ π×지름 — 차량은 바깥 궤적을 돈다), 둘레를 넘으면 감긴 자리. 마킹 점도 x 그대로(예전 x − W/2). 리프트 = start.y. 예전 「구역 번호 × (가로 − 겹침)」은 x 5159 같은 이음매 구역을 3900 mm 에 세웠다. 이음매를 넘는 구역(end.x > 둘레) 받음 · start.x ≥ 둘레면 400 E6001 · pos.x 는 감긴 자리
-- [x] 로봇 연결이 0.01초 간격으로 끊겼다 붙었다 (2026-10-14) — 로봇 제어 노드가 둘(12:01 · 12:34 에 켠 RCS 가 하나씩 띄우고 남김). 원인: RCS 를 Ctrl+C · 터미널 닫기로 끄면 노드가 고아로 남았고(창을 닫을 때만 껐다), 다시 켤 때 ROS 탐색 전이라 「노드 없음」으로 보고 또 띄웠다. 고침: 노드 실행 파일을 직접 띄우고 PR_SET_PDEATHSIG 로 RCS 와 같이 죽게 · /proc 로 이 PC 의 노드를 보고 있으면 안 띄움 · 둘 이상이면 알람
-- [x] ERUT prepare · start 순서 (2026-10-14) — prepare 는 작업 값(구역 · 스캔 값 · 좌표계 · 크기 한계)만 확인해 두고 바로 evt/ready(장비는 그대로), start 를 받으면 차량 이동 → 아웃트리거 고정 → 리프트 → 로봇(3점 → 적심 → 스캔). 예전에는 prepare 에서 차량 · 리프트를 움직였다
-- [x] 상단 ERUT 표시 = ERUT MQTT 연결됨 / 연결 안 됨(+ ID 중복) · 화면 문구에서 "브로커" 뺌 · ERUT 접속 정보 빈칸 허용(주소 · 장치 ID 가 비면 붙지 않음, 예전엔 127.0.0.1 로 붙었다) (2026-10-14)
-- [x] 스캔 상승 높이 제한(5축 · 8축)을 RCS Cobot 설정에서 입력 (2026-10-12) — 기본 30 / 167.5 mm. 장착한 EOAT 의 값이 작업 시작 때(쉬고 있으면 저장 즉시) 레지스터 258 · 263 → 로봇 scan_h 로 간다. 예전에는 코드 고정값(PROBE_COVERAGE_MM)
-- [x] 로봇 태스크 v5: 프로브 사이 이동(move_start · move_start_waypoint · probe_l/r · goto_zero · mark_point)을 EOAT 끝점 TCP 로 — 플랜지 기준이라 245mm 앞 끝점이 휘둘렸다(ERUT 가 반지름 0.14 m 를 줘 크게 드러남). 실기 확인 필요: waypoint 블렌드 구간
-- [x] ERUT 접속 ID 충돌 (2026-10-12) — 이 PC 와 리눅스 PC 의 RCS 가 둘 다 robot1(접속 ID 3s-robot1)로 ERUT 브로커에 붙어 1초마다 서로 끊었다(알림 「연결되었습니다/끊겼습니다」 반복). 붙자마자 끊기기를 세 번 연달아 겪으면 물러나 다시 붙지 않는다(offline 도 안 냄 — 상대 online 을 덮지 않게) · 연결 설정 저장 = 다시 시도 · 상단에 ERUT 표시(연결됨 · 브릿지 없음 · 연결 안 됨 · ID 중복)
-- [x] 로봇 출발 감시 — 스캔을 틀고 20초 안에 로봇 태스크가 안 돌면(play 거부 · 로봇 미연결) E9203 ROBOT_START_FAILED · 구역 complete 500. 예전에는 화면에만 알려 ERUT 는 running · 0 으로 끝없이 기다렸다
-- [x] Q-29 원인 — 10/8 시험 중 PC 업데이트로 VMware(로봇 시뮬레이터)가 꺼졌다. 답변은 사용자가 문서에 직접 적는다
-- [x] ~~실제 차량이 붙으면: 캘리브레이션 한 바퀴를 실측(MeasureLap)으로 바꾸고, total_length_mm 은 검사면 둘레(차량 궤적 − 2π×궤적 간격)로 내야 한다 — 지금은 차량 이동량(= π×지름)을 그대로 낸다. calibration_error_mm 도 원점 표식으로 돌아왔을 때의 오차로~~ — 2026-11-24 한 바퀴는 작업자 몫으로 접음(위 「캘리브레이션 = QR 정렬 + HOLD」)
-- [ ] timings.complete_within_ms(start) — 실제 장비로 가장 큰 구역 · 낮은 속도의 시간을 재서 속도 비율에 맞춰 싣기(Q-31)
-- [ ] 좌표 원점(if-0.8 탭5 77행): x 0 = ERUT QR 세로줄 — 차량이 읽는 원점 표식을 ERUT QR 과 맞출지 차량 개발 쪽과 확인 · 실제 AGV 의 주행 방향이 x+ (위에서 보면 반시계)와 같은지 확인 · y 0 = 검사체 맨 아래 — 리프트 최저에서 로봇 스캔 시작 높이와 다르면 보정값 필요
-- [x] 반지름 0 막기 (2026-10-02) — 로봇 태스크는 256(호 길이)·260(반지름) 중 하나라도 0 이면 펜던트에 "ARC IS ZERO" 를 띄우고 멈춘다. 작업 영역 반지름이 비어 있으면 검사 대상 지름의 절반을 쓰고(MC·RCS·ERUT 공통), 그래도 0 이면 play 전에 막고 E9304 WORK_AREA_NOT_SET 을 낸다
-- [x] 창을 닫을 때 ERUT 연결(offline 발행·paho 스레드)과 걸어 둔 지연 동작(play 등)을 거둔다 — 안 하면 닫힌 뒤에 로봇에 play 가 나가거나 프로세스가 죽었다(UI 시험이 가끔 segfault 나던 원인)
-- [x] `run_sim_test.py` 격리 — 설정 파일·데이터 폴더를 임시 경로로, ROS 도메인을 77 로 고정, UI 가 노드를 따로 띄우지 않게. 예전에는 운영 설정(검사 대상·작업 영역)과 D:/SMR/Data 기록에 시험 값이 섞였다
-- [x] ERUT 시험 브로커 접속 (2026-10-02) — 연결 설정에 ERUT 계정·비밀번호 칸 추가(비밀번호는 가려 보임), MQTT 3.1.1 고정. 받은 주소·계정으로 접속·인증 확인, 브릿지 erut/status 5초 주기 수신 확인. 접속 정보는 이 PC 설정 파일(~/.config/smr-operator-ui/settings.json)에만 두고 저장소에는 넣지 않는다
-- [x] 시각 확인 — 이 PC 는 NTP 와 0.03초 차이. 브릿지 timestamp 는 우리보다 약 1.4초 앞선다(ERUT 버림 기준 10초). RCS 가 erut/status 마다 시각차를 재서 5초를 넘으면 알린다
-- [ ] ERUT 에 회신: 장치ID 는 robot1 그대로 쓴다 · 장치 주소(요청 토픽 앞부분)는 doosan/robot · 브릿지 시계가 약 1.4초 빠르다
-- [ ] ERUT 에 회신(if-0.5/0.6 home 질문): ① 확인 방식 — 276 은 **실제 관절값**을 홈 관절과 비교한 값이다(명령 사실이 아니라 확인한 자세). 태스크가 돌 때는 태스크가, 안 돌 때는 노드가(_watch_home) 관절값으로 판정한다 ② 쉬는 동안 — 구간·마킹 태스크는 끝에 홈으로 가고, abort 뒤·캘리브레이션 뒤에도 RCS 가 홈으로 보낸다. 예외: 비상정지·장애로 끝난 뒤(초기화해도 팔은 그 자리), 작업자가 RCS 에서 조그한 뒤 — 이때는 이동 명령을 받으면 RCS 가 먼저 홈으로 보낸다(최대 30초 기다림). 초기화(reset)로 장애가 풀리면 RCS 가 펴진 팔을 스스로 홈으로 거둔다(2026-10-02 결정 — 사람이 가까이 있으면 차량 라이다가 막는다). 남는 예외는 작업자가 조그한 뒤뿐 ③ 접는 시간 — 실측 필요(벽 앞에서 홈까지)
-- [x] RCS 장애 코드를 표준 형식의 제조사 대역으로 — E9101~E9108(로봇 태스크 299), E9201(로봇 알람), E9301(차량 동작 실패), E9302/E9303(홈 아님·이동 중 홈 이탈), E9304(작업 영역 반지름·호 길이 0). message 는 영문 상수, 한글 문구는 detail
-- [ ] **배터리·충전** — 차량 개발자에게 받기로 함(`docs/vehicle_request_calibration_lap_battery.md`). 그때까지 ERUT 에 칸을 싣지 않는다(규격: 없으면 빼라)
-- [x] ~~**캘리브레이션 한 바퀴를 차량 쪽 기능으로** — 지금은 RCS 가 차량에 "둘레만큼 이동"을 시키고 달린 거리(위치 변화)를 `total_length_mm` 로 낸다(더미·차량 공통). 외벽을 따라 붙어 도는 것·원점 재인식·맵은 차량 몫이라 요청서(`docs/vehicle_request_calibration_lap_battery.md`)의 MeasureLap 이 오면 그걸로 바꾼다~~ — 2026-11-24 접음(QR 정렬만)
-- [ ] 로봇 태스크 `dus5_init`(v5·논센서 판 포함): `arc_run = app_arc` 가 `app_arc <= 0 → 1000` 기본값보다 **먼저** 와서 기본값이 호 계산에 안 쓰인다. RCS 가 0 을 막으니 급하진 않지만 순서를 바로잡을 것
-- [ ] 차량·리프트 위치 정확도 — 차량 개발 완료 후 확정(로봇은 1/100 mm 수준)
-- [x] **ERUT if-0.10 반영** (2026-10-19) — 판 0.10 · prepare/start 의 `diameter` 가 원점 때와 1 mm 넘게 다르면 409 E6104(둘레 · 한계 검사보다 먼저) · `scan.overlap` 필수(겹침, 없으면 400) · `scan.pitch` = 검사 줄 간격 최대값(가안) · 크기 0 이하 구역 400 · 새 표준 번호 E3002 · E3003 · E2003 · E1004(예전 E9106 · E9105 · E9303 · E9402) · abort 뒤 다 서면 idle · 일하는/일시정지 중 reset 은 200 · 작업 없는 evt/contact 는 job_id 칸 뺌. 탭11 Q-32~Q-41 답(Q-38 은 장비 구성이라 직접 작성)
-- [x] **ERUT if-0.11 반영** (2026-10-29) — 판 0.11 · 속도 두 칸(`scan.speed_pct` 를 비율로 씀, 없으면 `speed_mm_s` 를 100 mm/s = 100 % 로, 둘 다 없으면 옛 칸 `scan.speed`(mm/s) · 셋 다 없거나 잘못된 값 · 2 % 미만은 400 E6001) · `holder.channel_count` 형식 검사(이동에는 안 씀, 장착 EOAT 와 다르면 화면 경고 + evt/message M2003) · 이동 방향 알림 `evt/motion`(capability motion_direction — 로봇 노드가 277 을 읽는다, remain_mm 포함) · `timings.scan_speed_max_mm_s` = 100 % 일 때 100 mm/s. 탭11 Q-42~Q-46 답
-- [x] **로봇 태스크 dusan_v6** (2026-11-04) — 로봇을 반대로 설치(벽이 베이스 -X). v5 를 복사해 원점(왼쪽 끝)을 베이스 Y 가 작은 쪽으로, 발행 좌표(280~285)는 뒤집지 않게, 벽에서 물러나기 · 대기 위치 선상 맞추기를 -X 기준으로 바꿨다. 새 홈 · 시작 포즈를 변수에 넣었고 RCS 기본 태스크를 v6 으로. 호 · 회전 계산은 툴 방향 기준이라 그대로
-- [x] **v6 시작 포즈 · 속도** (2026-11-04) — 시작 포즈(gripper_target_pose)를 EOAT 를 단 채 장착 EOAT TCP(5축)로 티칭한 프로브 중심으로 보고 init 이 오프셋을 빼 플랜지로 바꾼다. ㄹ자 스캔(호 · 줄 바꿈)은 v_scan × 307, 스캔 외 이동은 새 변수 v_move · v_move_j(306 = RCS 「작업 속도」, 상한 250 mm/s = 로봇 안전 TCP 한계), 벽 접근은 예전처럼 v_l / 3 · / 10. ERUT 스캔 속도는 307 만(scan_speed_ratio) — 전체 비율은 안 바꾼다
-- [ ] 현장 PC: 로봇 노드 · RCS 주소표가 설치본(install/)을 읽으므로 `colcon build` 해야 277 읽기(evt/motion) · scan_speed_ratio 가 산다
-- [ ] v6 스캔 대기 위치(Standby_joint) 티칭 — 지금은 새 홈과 같은 값. 현장 RCS 에 예전 설치 방향으로 저장된 홈 · 대기 · 시작 포즈가 있으면 접속할 때 다시 써 넣으므로 새로 저장할 것
-- [x] 센서판 태스크의 접촉 실패: 펜던트 확인 창(popup blocking)을 띄운 **뒤에** 299 · 290 을 써서, 확인을 누르기 전까지 RCS · ERUT 는 running · 진행률 0 으로만 본다(ERUT Q-43 ② 오전 15분). → v6 (센서 · 논센서) probe_c/l/r · mark_point · init(줄 수 초과, 299 = 9)에서 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, Q-49 ②). v5 · v4 는 그대로
-- [ ] ERUT 에 회신: 3S 확장 칸(`location`·`at_home`·`req/home`·`evt/message`)과 E9xxx 코드표, 위치 정확도 (`scan.pitch`/겹침은 if-0.10 Q-39 로 정리됨)
-- [ ] 장애 수집 실제화 — 지금은 로봇 태스크(299)·로봇 알람·차량 실패만 올라간다. 비상정지 버튼 등 안전 신호 경로는 실물 연결 후
-- [ ] **겹침 계산 확정 대기** — 마지막 행/열 나머지 처리(설계안 C: 천장 맞춤), `pitch_scan` 부호, `surface_length` 의미. 스캔업체 회신 후 적용
-- [ ] start 가 prepare 와 값이 겹치는 건에 대한 협의 (규격 20260818 탭3 12행 3S 검토 요청)
-- [x] 안전 순서 5단계를 시퀀서에 대응 — 1 정지·고정(SECURING) / 2 수평 보정(LEVELING) / 3 Cobot 검사(SCANNING·MOVING_LIFT) / 4 안전 위치(RETRACTING) / 5 다음 구간 이동(MOVING_AMR). 5단계는 구간(열)마다 반복되며 열 안의 셀 이동은 3단계 안이다. 차량이 이미 1구역에 있으므로 1번부터 시작
-- [x] 로봇 속도 조절 UI — RCS 메인 화면 오른쪽 세로 바(SpeedBar), MQTT 시뮬레이터 슬라이더+프리셋
-- [x] TCP 직선 속도 운영 상한 100 mm/s · 가속도 400 mm/s² 를 로봇 태스크(dus_init.script)·로봇 노드(홈·조그)·UI 에 적용 (2026-09-17, 이전 150 mm/s)
-- [x] 로봇 동작 속도 비율(2~100 %) 실시간 제어 — 29999 `speed -v N` 으로 전송, Modbus 레지스터 17 로 읽기, MQTT `doosan/robot/req/speed`(T-010) 및 Cobot 설정 화면에서 조절
-- [x] 속도가 바뀌었다 100 으로 되돌아가던 버그 수정 — `robot/status/connected` 가 10 Hz 로 계속 오는데 `_on_connected` 가 그대로 흘려보내, `_restore_robot_settings()` 가 초당 열 번 저장값(100 %)을 다시 밀어 넣고 있었다. 연결 상태가 **바뀔 때만** 알리도록 수정
-- [x] **실장비 확인 완료: 속도 비율이 레지스터 17 에 반영된다** (2026-09-22). 원인은 명령 형식이었다 — (2026-09-17) 원인 후보 — 대시보드 명령표의 형식은 `speed -v N` 인데 `speed -set N` 을 보내고 있었다. `speed -v` 로 고쳤으니 레지스터 17 이 바뀌는지 다시 볼 것. 예전 기록: 명령은 `setting speed to N` 으로 응답하는데 레지스터 17 이 100 에서 안 바뀜(원격 제어 모드·safety NORMAL·태스크 정지 상태에서도 동일). 초기 1회는 정상 반영됐었음. 태스크 실행/정지·원격 제어 모드·safety NORMAL 어느 조합에서도 동일하고, 로봇 태스크 스크립트에도 속도를 되돌리는 코드는 없음. 펜던트에서 속도 슬라이더가 잠겨 있는지, operationMode 가 NONE 인 것이 원인인지 확인 필요
-- [x] `dusan_ws/mqtt_test/`에 MC 대역 시뮬레이션 MQTT 도구 작성 (tkinter, Operator UI와 독립)
-- [ ] robot_task/scripts/dus_init.script 재적용 필요 (오늘 수정한 pub_rel 반영) — 로봇에 넣기만 하면 됨
-- [ ] 조그 값 인코딩 확인 (축 번호와 방향을 한 레지스터에 담는 방식)
-- [x] I/O 화면의 로봇 디지털 출력 연결 (2026-09-22) — `robot/command/digital_out` [번호, 값] → 노드가 레지스터 2 의 그 비트만 바꿔 쓴다. 상태는 `robot/status/digital_in|out`. (물 분사 · 마킹기는 ERUT 장비라 여기 붙지 않는다 — 2026-11-12)
-- [ ] 차량용 PLC 출력(Y000 등)은 실물 PLC 경로가 생기면 잇는다 (지금은 화면에서 안내만)
-- [x] Cobot 수동 제어 화면의 대시보드 명령을 `robot/dashboard/*` 서비스에 연결 (연결·해제 포함)
-- [x] 로봇 미연결 시에도 노드가 살아 있도록 변경 (연결 버튼으로 재시도 가능)
-- [x] TCP 현재값 및 제로점 기준값의 Modbus 레지스터 주소 확인 (현재 384~389, 원점 기준 280~285)
-- [ ] 위치 환산 계수 실장비 검증 (`POSITION_SCALE = 0.1`이 맞는지, 레지스터가 0.1 mm 단위인지)
-- [x] 운영 UI를 `robot/status/tcp_pose`, `robot/status/tcp_pose_zero` 토픽에 연결
-- [x] 로봇 모드·제어 방식·운전 모드·알람 토픽 UI 연결
-- [x] 이식 코드(`robot_driver.py`, `robot_control_node.py`)의 flake8/pep257 위반 정리 (2026-09-22). `test_pep257` 은 D213 만 끈다 — 이 저장소는 요약을 첫 줄에 쓴다
-- [x] TCP 위치·회전 성분의 단위 확정 (위치 mm, 회전 mrad) 및 화면 표기
-- [x] 연결 설정의 MQTT·ERUT 브로커 주소를 실제 접속에 반영 (2026-09-22). 허브 건너편 브로커에 붙어야 해서 환경변수만으로는 부족했다. 저장·불러오기 때 주소가 바뀌면 그 접속만 다시 잡는다
-- [ ] PLC 접속 정보(IP·포트·프로토콜·국번)는 실물 PLC 경로가 생기면 잇는다
-- [ ] 엘리트 로봇 실장비 연결 후 토픽/서비스 동작 검증
-- [ ] 운영 UI(MQTT) ↔ ROS 2 브리지 구현 — 규격은 `docs/mqtt_topic_form.md`
-- [ ] 운영 UI의 Linux 실행 환경 확인 (PyQt6, PostgreSQL, MQTT Broker)
-- [x] 장비 없이 도는 회귀 시험 확장 (2026-09-22) — `mqtt_test/run_sim_test.py` 가 네 가지를 돈다: `mc`(격자 순회 + 원점 프로브 확인), `erut`(calibrate→prepare→start→complete), `io`(로봇 DO), `tpac`(스캔 구간 DO 신호). 로봇 시뮬레이터도 지금 태스크와 같은 상태 흐름(차량 고정 대기·원점 허가·구간 신호)으로 고쳤다
-- [x] RCS ↔ AGV 추가 칸 (2026-11-17, docs/RCS_AGV_인터페이스_20261117.xlsx) — vehicle_interfaces 에 RobotStatus 칸(battery_pct · charging · estop · obstacle_stop · level_state · standoff_meas · plc_link · lap_*) · MeasureLap.srv · <ns>/start_request 를 정의하고, 모의기와 RCS 처리(비상정지 E1002 · 접근 감지 일시정지 · 309 조건 · 상단 PLC/배터리 · ERUT battery · measure_lap 캘리브레이션 · 차량 버튼 → 계측 시작)를 넣었다. 기본값 = 모름. AGV 노드가 채우면 바로 붙는다
-- [x] if-0.13 · 곡판 (2026-11-18) — ERUT geometry{shape · diameter · height · width} 를 읽고(맨 바깥 diameter 는 없다) evt/info shapes[cylinder, curved_plate] 를 싣는다. 검사 순서 400 → 501 → 409(E6104 에 모양 대조), 모재 밖 구역 400, evt/contact job_id 는 start 뒤만 · 단독 작업 닿음도 알림. 곡판 캘리브레이션 = 차량이 한 바퀴 돌지 않고 QR 정렬만(MeasureLap mode ALIGN, 차량 설정 「곡판 QR 정렬 최대 시간」), x 는 감지 않는다
-- [x] **ERUT 구간 마감 순서** (2026-11-24) — 구간을 다 돌면 로봇이 홈에 들어간 뒤 `evt/complete`(start)를 낸다(예전에는 290 = 5 를 보자마자). 마지막 높이 구간(구역 위 끝 ≥ 모재 높이 geometry.height)이면 로봇 홈 → 리프트 0 mm 까지 마친 뒤 낸다 — 그동안 activity running. ERUT 정지(abort)는 로봇 홈 뒤 리프트 0 mm, 리프트가 0 에 닿은 뒤 idle
-- [x] **캘리브레이션 = QR 정렬 + HOLD** (2026-11-24) — 한 바퀴는 작업자가 수동으로 돌고 차량을 QR 앞에 둔다. calibrate 가 오면 리프트 0 → 작업 끝(FINISH) → 로봇 홈 확인 → `measure_lap` mode `ALIGN`(원통 · 곡판 같다, `LAP` 은 안 씀) → `evt/complete`(2026-12-01 정렬 뒤 HOLD 는 뺐다)(원통 `total_length_mm` = π × 바깥 지름) → prepare 대기. 차량 설정 「캘리브레이션 최대 시간」 · 「곡판 QR 정렬 최대 시간」을 「정렬 최대 시간」(기본 120 s) 하나로 합쳤고 ERUT `complete_within_ms.calibrate` 도 이 값이다. 차량이 ALIGN 을 거절하면 실패(E1004) — SetJob 한 바퀴 대신은 없앴다. 정렬 중 일시정지는 재개 때 정렬부터 다시 한다
-- [ ] 현장: vehicle_interfaces · vehicle_sim 다시 빌드(MeasureLap.mode) · AGV 노드에 mode ALIGN 구현 요청 · 곡판 QR 정렬 시간 실측해 차량 설정에 넣기
-- [x] 물 분사 · 마킹기 — 우리 쪽 제어가 아니다(2026-11-12). 로봇이 원점에 붙으면 RCS 가 ERUT 에 접촉을 알리고 ERUT 가 물을 켠다. 마커도 ERUT 것이다(mark_positioning). 태스크의 물 분사 TODO · I/O 화면의 「물 분사 밸브 · 마킹기 예정」 표기를 뺐다
-- [x] 밀착 센서 → 툴 디지털 입력(2026-11-12): 툴 T0 5축 홀더 밀착 · T1 8축 홀더 밀착 · T2 밀착 리미트. dus6_init 이 장착 홀더로 di_touch(0/1)를 고르고 di_limit = 2, 센서는 get_tool_digital 로 읽는다. RCS 는 레지스터 1(xxxxTTTTCCCCCCCC, 비트 8~11 툴 입력)에서 바로 읽어 I/O 화면에 보인다(2026-11-17 — 태스크가 279 에 써 주던 우회는 뺐다)
-- [ ] 수평 보정(2단계) 실제화 — IMU·아웃트리거 개별 제어. 센서 사양 회신 뒤
-- [ ] AMR 패키지 skeleton 생성 — 구성안은 `plan.md` 6절
-- [ ] 장비별 더미 드라이버 설계
-- [ ] AMR 수동/자동 모드 상태 관리 설계
-- [ ] IMU 센서 데이터 수집 모듈 설계
-- [ ] 아웃트리거 제어 및 수평 보정 알고리즘 설계
-- [ ] 검사 시퀀스 상태 머신 설계
-- [x] 운영 UI 화면 구성안 작성 (`operator-ui/design.md`)
-- [ ] 데이터 저장 구조 설계
+## 차량 · PLC
+
+- [ ] `alignment.py` 의 ALIGN 전체 시간 제한이 주행 시험 때문에 꺼져 있다 — 시험 뒤 되살리기
+- [ ] 수평(IMU) 값이 없다. `level_state` 는 늘 「모름」이라 수평 인터락이 동작하지 않는다(요구사항 FR-004 · FR-005 · IL-002)
+- [ ] PLC 새 장치값 백업 받기
+- [ ] PLC 담당에게 확인: 충전 중 전원, 충전구 위치, 충전기 표시등, 전원을 켠 직후 리프트가 움직이는지
+- [ ] `src/agv_controller/steer_agv2` 폴더와 zip 정리(반영은 끝남)
+
+## RCS
+
+- [ ] 원점 마커가 안 보일 때 정렬을 다시 시도하는 동안의 안내 문구
+- [ ] 주행 중 비상정지 뒤 원점 잃음(E1003) 알림이 맞게 나가는지
+- [ ] TPAC 좌표 중계가 시스템 시계를 쓴다 — 단조 시계로 바꾸기
+- [ ] 원통 상단면(`cylinder_top`) 검사는 하지 않는다(501). 할지 ERUT 와 결정
+
+## 설치 · 문서
+
+- [ ] 설치 목록(`apt-packages.txt`)에 VNC 프로그램(Remmina) 넣기 — 로봇 화면을 여기서 본다
+- [ ] D 드라이브 `백업복구업데이트설치/dusan_ws_update` 를 최신 코드 묶음으로 바꾸기
+- [ ] 안전 담당자가 교육자료의 특별교육 항목 확인
+- [ ] 안전 인증 · 위험성 평가 진행 상황 정리(요구사항 6장)

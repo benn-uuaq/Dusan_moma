@@ -1,4 +1,4 @@
-"""RCS 알람 목록 번호 — docs/RCS_알람_목록_20261119.xlsx 의 코드가 알람 목록 · 운영 기록에 붙는다."""
+"""RCS 알람 목록 번호 — docs/RCS_알람_목록.xlsx 의 코드가 알람 목록 · 운영 기록에 붙는다."""
 
 from smr_operator_ui.app import OperatorWindow
 

@@ -49,10 +49,10 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | ERS-REQ-001 | 2026-06-16 | 프로젝트 주관사는 이로운 솔루션으로 정의한다. | 프로젝트 문서와 요청사항 관리 기준을 명확히 하기 위함 | 높음 | 반영완료 | `README.md`, `docs/erounsolution_requests/README.md` |
 | ERS-REQ-002 | 2026-06-16 | 주관사 요청사항을 별도 폴더로 관리한다. | 요청사항 누락 방지 및 변경 이력 관리 | 높음 | 반영완료 | `docs/erounsolution_requests/` |
-| ERS-REQ-003 | 2026-06-16 | AMR은 리모컨으로 목적지까지 수동 이동한다. | 현장 작업자가 검사 위치까지 직접 접근시키기 위함 | 높음 | 반영완료 | `docs/08_amr_leveling_and_outrigger.md` |
-| ERS-REQ-004 | 2026-06-16 | 목적지 도착 후 AMR은 소형원자로 기준으로 자동 원주 이동하며 검사를 수행한다. | 검사 구간 반복 수행 및 위치 재현성 확보 | 높음 | 반영완료 | `docs/08_amr_leveling_and_outrigger.md` |
-| ERS-REQ-005 | 2026-06-16 | 협동로봇 검사 중 AMR은 아웃트리거로 본체를 고정한다. | 검사 중 본체 흔들림과 로봇 경로 오차 방지 | 높음 | 반영완료 | `docs/02_requirements.md`, `docs/06_safety_risk.md`, `docs/08_amr_leveling_and_outrigger.md` |
-| ERS-REQ-006 | 2026-06-16 | IMU 센서로 AMR 본체 수평을 확인하고 아웃트리거로 보정한다. | 초음파 검사 품질과 협동로봇 안정성 확보 | 높음 | 반영완료 | `docs/02_requirements.md`, `docs/06_safety_risk.md`, `docs/08_amr_leveling_and_outrigger.md` |
+| ERS-REQ-003 | 2026-06-16 | AMR은 리모컨으로 목적지까지 수동 이동한다. | 현장 작업자가 검사 위치까지 직접 접근시키기 위함 | 높음 | 반영완료 | `docs/system_overview.md` |
+| ERS-REQ-004 | 2026-06-16 | 목적지 도착 후 AMR은 소형원자로 기준으로 자동 원주 이동하며 검사를 수행한다. | 검사 구간 반복 수행 및 위치 재현성 확보 | 높음 | 반영완료 | `docs/system_overview.md` |
+| ERS-REQ-005 | 2026-06-16 | 협동로봇 검사 중 AMR은 아웃트리거로 본체를 고정한다. | 검사 중 본체 흔들림과 로봇 경로 오차 방지 | 높음 | 반영완료 | `docs/requirements.md`, `docs/system_overview.md` |
+| ERS-REQ-006 | 2026-06-16 | IMU 센서로 AMR 본체 수평을 확인하고 아웃트리거로 보정한다. | 초음파 검사 품질과 협동로봇 안정성 확보 | 높음 | 반영완료 | `docs/requirements.md`, `docs/system_overview.md` |
 
 ## 확인 필요 사항
 

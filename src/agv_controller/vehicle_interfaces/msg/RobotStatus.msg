@@ -24,7 +24,7 @@ Position6D position
 float64 lift_h           # 리프트 높이 (단위: m)
 string lift_state             # 예: "STOP", "RUNNING", "PAUSE", "FINISH"
 
-# ---- RCS 와 맞춘 필드 (2026-11-17 — docs/AGV_노드_토픽_서비스_목록_20261119.xlsx) ----------
+# ---- RCS 와 맞춘 필드 (2026-11-17 — docs/RCS_AGV_인터페이스.xlsx) ----------
 # 값을 아직 못 채우면 기본값 그대로 둔다 — RCS 는 기본값을 「모름」으로 보고 조건에서 뺀다.
 uint8 battery_pct 255        # 배터리 잔량 [%] 0~100. 255 = 모름 · 배터리 없음(ERUT 에 싣지 않는다)
 bool charging false          # 충전 중

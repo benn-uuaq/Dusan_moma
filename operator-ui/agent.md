@@ -11,11 +11,9 @@
 작업 전에 변경 범위에 해당하는 문서를 확인한다.
 
 1. `operator-ui/design.md`: UI 구조와 구현 기준
-2. `docs/02_requirements.md`: 기능 및 인터락 요구사항
-3. `docs/03_system_architecture.md`: 장비 구성과 통신 경계
-4. `docs/06_safety_risk.md`: 안전 정지와 위험 관리
-5. `docs/08_amr_leveling_and_outrigger.md`: AMR 및 수평 보정 절차
-6. `docs/erounsolution_requests/pptx/UI Design.pptx`: 최신 시각 참고안
+2. `docs/requirements.md`: 기능 · 인터락 요구사항, 위험과 대응
+3. `docs/system_overview.md`: 장비 구성, 통신 경계, 검사 흐름, 인터락
+4. `docs/erounsolution_requests/pptx/UI Design.pptx`: 최신 시각 참고안
 
 초기 PPTX는 시각 참고 자료이며 안전성, 상태 일관성, 사용성에 관한 `design.md`의 보완 규칙이 우선한다.
 

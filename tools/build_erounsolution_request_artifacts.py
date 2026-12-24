@@ -175,11 +175,8 @@ def build_docx():
 
     add_heading(doc, "5. 회신 후 반영 예정 문서", 1)
     for item in [
-        "docs/02_requirements.md",
-        "docs/03_system_architecture.md",
-        "docs/04_inspection_workflow.md",
-        "docs/05_software_plan.md",
-        "docs/07_data_management.md",
+        "docs/requirements.md",
+        "docs/system_overview.md",
         "docs/erounsolution_requests/README.md",
     ]:
         p = doc.add_paragraph(style=None)

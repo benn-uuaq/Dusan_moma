@@ -1,7 +1,7 @@
 # 현장 PC 설치 · 백업 · 되살리기 (tools/site_install)
 
 인터넷이 없는 현장 리눅스 PC(Ubuntu 22.04)를 USB 하나로 설치 · 업데이트 · 백업 · 되살리는 도구 모음이다(2026-12-15).
-사용자용 절차는 `docs/RCS_User_Manual/RCS_복구_절차서.md`, 업데이트 요약은 `docs/rcs_update_guide.md`.
+사용자용 절차는 `docs/RCS_User_Manual/복구절차서/RCS_복구_절차서.md`, 업데이트 요약은 `docs/rcs_update_guide.md`.
 
 ## USB 맨 위 구성
 

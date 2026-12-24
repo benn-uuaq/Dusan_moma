@@ -1,12 +1,18 @@
 # RCS 리눅스 PC 업데이트 순서
 
-현장 RCS 리눅스 PC 에서 깃허브의 새 버전을 받아 쓰는 순서다.
-처음 설치가 아니라 **이미 설치해 쓰던 PC 를 새 버전으로 올리는 경우**다.
-처음 설치는 [run_guide.md](run_guide.md) 「0. 최초 1회 준비」를 본다.
+이미 설치해 쓰던 PC 를 새 버전으로 올리는 순서다. 두 가지 길이 있다.
+
+| PC | 방법 |
+|---|---|
+| 현장 PC (인터넷 없음) | **USB.** 노트북에서 만든 `dusan_ws_update` 폴더를 USB 맨 위에 두고, RCS 를 끈 뒤 바탕화면 「dusan_ws 업데이트(USB)」를 누른다. 현장 값 백업 · 받기 · 빌드 · 아이콘 설치까지 한다. 자세한 것은 `tools/site_install/README.md` |
+| 인터넷이 되는 PC | 아래 1 ~ 9 번 (`git pull`) |
+
+두 길 모두 **8. 로봇 태스크**는 따로 올려야 한다. 켠 뒤 확인은 7번을 같이 쓴다.
+새 PC 에 처음 설치하는 것은 `tools/site_install/README.md` 를 본다.
 
 - 저장소: `benn-uuaq/Dusan_moma`
 - 브랜치: `main` 과 `feature/ros2-workspace-setup` 은 같은 내용으로 올린다. 그 PC 가 받던 브랜치를 그대로 쓰면 된다.
-- RCS 의 외부 통신은 **ERUT MQTT 하나**다(RCS 는 ERUT 가 띄운 MQTT 서버에 접속만 한다 — 브로커를 띄우지 않는다). 사내 MC MQTT 와 UT 설정은 2026-10-07 판에서 뺐다 — 연결 설정에 「MQTT Broker 주소」·「MQTT 포트」 칸이 없어지고, 상단에 UT 표시와 설정 메뉴의 「UT 시스템 설정」이 없어진다. 예전 설정 파일에 남은 MQTT·UT 값은 읽지 않고 그냥 둔다.
+- RCS 의 외부 통신은 **ERUT MQTT 하나**와 TPAC(Modbus TCP 502)다. RCS 는 ERUT 가 띄운 MQTT 서버에 접속만 한다 — 브로커를 띄우지 않는다.
 - 아래 명령은 모두 워크스페이스 폴더(저장소를 받은 곳, 예: `~/dusan_ws`)에서 실행한다.
 - **RCS 는 `./run_rcs.sh` 로 켠다.** 환경을 불러오고, ERUT 에 붙는지 먼저 보고, `authbind` 로 RCS 를 띄운다. 그냥 `python3 -m smr_operator_ui` 로 켜면 TPAC(초음파 장비) 서버 포트 502 를 못 열어 TPAC 시뮬레이터·장비와 안 붙는다.
 
@@ -72,21 +78,13 @@ git log --oneline -1
 
 ## 4. ROS 패키지를 다시 빌드한다
 
-로봇 제어 노드와 레지스터 표(`config/modbus_registers.json`)가 바뀌었을 수 있으므로 매번 다시 빌드한다.
+로봇 · 차량 노드와 메시지가 바뀌었을 수 있으므로 매번 다시 빌드한다.
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/humble/setup.bash && colcon build --symlink-install
 ```
 
-```bash
-colcon build --symlink-install --packages-select elite_robot_controller
-```
-
-`Summary: 1 package finished` 가 나오면 된다. 차량 인터페이스(`vehicle_interfaces`)가 바뀐 업데이트면 패키지 이름 없이 전체를 빌드한다.
-
-```bash
-colcon build --symlink-install
-```
+`Summary: … packages finished` 가 나오고 `failed` 가 없으면 된다.
 
 ## 5. 환경을 불러오고 RCS 를 다시 설치한다
 
@@ -108,7 +106,7 @@ pip install -e operator-ui
 ./run_rcs.sh
 ```
 
-`bash: ./run_rcs.sh: Permission denied` 가 나오면 실행 권한이 빠진 것이다(10/7 첫 판은 저장소에 실행 권한 없이 올라갔다 — 이번 판에서 고쳤다). 받은 뒤에도 그러면 권한을 주거나 `bash` 로 켠다.
+`bash: ./run_rcs.sh: Permission denied` 가 나오면 실행 권한이 빠진 것이다. 권한을 주거나 `bash` 로 켠다.
 
 ```bash
 chmod +x run_rcs.sh
@@ -138,12 +136,13 @@ authbind --deep python3 -m smr_operator_ui
 | 확인할 것 | 어디서 | 정상 |
 |---|---|---|
 | 로봇 연결 | RCS 상단 Cobot 표시 | 연결됨 |
+| 차량 연결 | RCS 상단 AMR 표시 · 연결 설정 「차량」 | 연결됨 · PLC 「연결됨」 |
 | ERUT 연결 | RCS 상단 ERUT 표시 · 알림 | 「연결됨」. 접속 주소 · 장치 ID 를 비워 두면 붙지 않고 「연결 안 됨」(RCS 단독) |
-| 규격 판 번호 | MQTT Explorer `erut/robot1/evt/info` | `interface_version` 이 지금 규격 판(예: `"0.11"`) |
+| 규격 판 번호 | MQTT Explorer `erut/robot1/evt/info` | `interface_version` 이 지금 규격 판(예: `"0.20"`) |
 | 시각 | RCS 알림 | 「ERUT 브릿지와 시각이 … 어긋납니다」 경고가 없을 것(10초 넘게 어긋나면 ERUT 가 메시지를 버린다) |
 | 홈 상태 | MQTT Explorer `erut/robot1/evt/home` | 팔이 접혀 있으면 `home` |
-| 홈 · 스캔 대기 위치 | 설정 → Cobot 조그 / 위치 저장 · 로봇 화면(VNC) | 「스캔 대기 위치」에 예전 홈 값이 옮겨져 있다(옛 「홈 위치 저장」 값). 홈은 RCS 에 저장하지 않는다(2026-12-03) — 로봇 변수 `Home_joint` 가 접힌 자세인지 로봇 화면에서 확인하고, 다르면 거기서 티칭한다 |
-| 장착 EOAT | 설정 → Cobot 설정 「장착 EOAT」 | 실제 단 EOAT(5축 십자형 / 8축 직사각). 고르는 즉시 로봇 264 로 간다. 「없음」이면 RCS 로 돌릴 때 EOAT 오프셋이 안 걸린다 |
+| 홈 · 스캔 대기 위치 | 설정 → Cobot 조그 / 위치 저장 · 로봇 화면(VNC) | 홈은 RCS 에 저장하지 않는다 — 로봇 변수 `Home_joint` 가 접힌 자세인지 로봇 화면에서 확인한다 |
+| 장착 홀더 | 설정 → Cobot 설정 「장착 홀더」 | 실제 단 홀더(5축 홀더 / 8축 홀더). 고르는 즉시 로봇으로 간다. 「노그리퍼」면 홀더 오프셋이 안 걸린다 |
 
 다시 켰으면 ERUT 에 알린다 — 꺼져 있는 동안 ERUT 는 시작·재개를 「로봇에 연결할 수 없습니다」로 거절한다.
 
@@ -157,18 +156,18 @@ authbind --deep python3 -m smr_operator_ui
 git diff --stat <이전 커밋> HEAD -- robot_task
 ```
 
-올리는 파일 — 지금 쓰는 v5 기준:
+올리는 파일 — 지금 쓰는 v7 (`robot_task/dusan_task_v7/`):
 
 | 파일 | 쓰는 때 |
 |---|---|
-| `robot_task/dusan_task_v5/dusan_v5_nosensor_seq.task` | 논센서 판 구역 검사 |
-| `robot_task/dusan_task_v5/dusan_v5.task` | 센서 판 구역 검사 |
-| `robot_task/dusan_task_v5/dusan_v5_nosensor_mark.task` · `dusan_v5_mark.task` | 마킹 |
+| `dusan_v7.task` · `dusan_v7_nosensor.task` | 구역 검사 (센서 / 논센서) |
+| `dusan_v7_mark.task` · `dusan_v7_nosensor_mark.task` | 마킹 (센서 / 논센서) |
+| `dusan_v7_park.task` · `dusan_v7_unpark.task` | 받침대 거치 / 되돌리기 |
 
-- 기존에 올리던 방법(펜던트 파일 관리 등)으로 로봇의 같은 자리(`Dusan/dusan_v5/`)에 덮어쓴다. RCS 는 이 경로의 태스크를 불러 쓴다.
+- 로봇의 `Dusan/dusan_v7/` 에 덮어쓴다. RCS 는 이 경로의 태스크를 불러 쓴다. **여섯 개를 같은 판으로** 올린다.
 - `.task` 안에 스크립트 본문이 들어 있으므로 `.task` 만 올리면 된다(`scripts*/*.script` 는 따로 올리지 않는다).
-- 설치 변수 목록(`dusan_v5.configuration.variables`)이 바뀐 경우에만 설치 설정도 다시 올린다. 바뀌었는지는 위 `git diff --stat` 에 이 파일이 나오는지로 본다.
-- 올린 뒤 RCS 「태스크 판」 설정이 쓰려는 판(v5 · 센서/논센서)과 맞는지 확인한다.
+- 설치 설정(`dusan_v7.configuration` · `.variables`)은 바뀌었을 때만 올린다. **티칭한 위치와 안전 설정이 함께 덮이므로** 로봇을 먼저 백업하고 3S 담당자와 확인한다.
+- 올린 뒤 RCS 「태스크 판」 설정이 쓰려는 판(v7 · 센서/논센서)과 맞는지 확인한다.
 
 ## 9. 되돌리기 (새 버전에 문제가 있을 때)
 
@@ -204,7 +203,7 @@ RCS 상단 ERUT 표시가 「연결 안 됨」이거나, 알림에 「ERUT(…) 
    | `rc=5` (권한 없음) · `rc=4` | ERUT 계정·비밀번호가 틀렸다 |
    | `rc=2` | 클라이언트 ID 거부 — 「ERUT 장치 ID」 확인 |
    | `rc=1` | MQTT 3.1.1 을 안 받는 곳 — 주소·포트가 ERUT 인지 확인 |
-   | `[확인] … 붙었습니다 · mosquitto version …` 인데 RCS 에서만 안 붙음 | RCS 를 다시 켠다. 예전 판은 설정을 읽기 전에 기본값 `127.0.0.1:1883` 에 먼저 붙어 보다가 그 자리의 다른 브로커에 거절당하는 일이 있었다(10/7 두 번째 판에서 고쳤다) |
+   | `[확인] … 붙었습니다 · mosquitto version …` 인데 RCS 에서만 안 붙음 | RCS 를 다시 켠다 |
 
 3. 로컬 시험(주소 `127.0.0.1`)이면 이 PC 의 mosquitto 를 본다.
 
@@ -231,7 +230,7 @@ RCS 상단 ERUT 표시가 「연결 안 됨」이거나, 알림에 「ERUT(…) 
 | 「ERUT 에 연결되었습니다 / ERUT 연결이 끊겼습니다」가 1~2초마다 반복, 상단 ERUT 표시가 「ID 중복」 | **같은 장치 ID(예: robot1)로 다른 PC 의 RCS 가 ERUT 에 붙어 있다** — ERUT 가 둘을 번갈아 끊는다. RCS 는 세 번 겪으면 스스로 물러난다. 한쪽 RCS 를 끄거나 장치 ID 를 바꾼 뒤 연결 설정을 저장하면 다시 붙는다 |
 | TPAC(초음파 장비) 시뮬레이터·장비와 안 붙음, 통신 로그에 `[Errno 13] Permission denied` | `authbind` 없이 켰다 — `./run_rcs.sh` 로 켠다. 처음이면 「처음 한 번」의 authbind 설정 |
 | `colcon build` 에서 `ros2`·`ament` 를 못 찾음 | `source /opt/ros/humble/setup.bash` 를 먼저 안 했다 |
-| 로봇 연결이 「끊겼습니다 → 다시 연결됐습니다」를 0.1초도 안 돼 되풀이 · 알람에 「로봇 제어 노드가 2개 떠 있습니다」 | **로봇 제어 노드가 둘 떠 있다** — 예전 판 RCS 를 Ctrl+C · 터미널 닫기로 끄면 노드가 남았고, 다시 켠 RCS 가 하나 더 띄웠다. RCS 를 닫고 `pgrep -af robot_control_node` 로 확인, `pkill -f lib/elite_robot_controller/robot_control_node` 로 모두 끈 뒤 `./run_rcs.sh`. 2026-10-14 판부터는 RCS 가 어떻게 꺼지든 노드도 같이 꺼지고, 떠 있는 노드를 보면 또 띄우지 않는다 |
+| 로봇 연결이 「끊겼습니다 → 다시 연결됐습니다」를 0.1초도 안 돼 되풀이 · 알람에 「로봇 제어 노드가 2개 떠 있습니다」 | **로봇 제어 노드가 둘 떠 있다** — 터미널에서 손으로 띄운 노드가 남아 있다. RCS 를 닫고 `pgrep -af robot_control_node` 로 확인, `pkill -f lib/elite_robot_controller/robot_control_node` 로 모두 끈 뒤 `./run_rcs.sh`. |
 | RCS 가 「로봇 제어 노드를 찾지 못했습니다」 | `source install/setup.bash` 를 안 한 터미널에서 켰다 |
 | RCS 의 모든 로봇 버튼이 잠김 | 워크스페이스를 소싱하지 않아 레지스터 표를 못 읽었다 — 5번 다시 |
 | ERUT 에 안 붙음 | 위 「ERUT 에 안 붙을 때」(설정 파일은 업데이트로 바뀌지 않는다) |

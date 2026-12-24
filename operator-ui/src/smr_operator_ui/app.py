@@ -1038,8 +1038,8 @@ class OperatorWindow(QMainWindow):
     def _connect_erut(self, start: bool) -> None:
         """ERUT 표준 인터페이스(if-0.4)를 로봇·차량과 잇는다.
 
-        배터리·충전과 캘리브레이션의 총 둘레는 차량 자료가 아직 없어 싣지
-        않는다(docs/todo.md). 나머지는 실제 장비가 움직인다.
+        캘리브레이션의 총 둘레는 싣지 않는다 — 한 바퀴를 작업자가 돌아 잰 값이 없다.
+        나머지는 실제 장비가 움직인다.
         """
         self.erut_session = ErutSession(self.erut, self.sequencer, parent=self)
         self.erut_session.activity.connect(self.main_screen.show_activity)

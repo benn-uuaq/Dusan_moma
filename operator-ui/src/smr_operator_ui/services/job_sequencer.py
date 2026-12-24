@@ -12,7 +12,7 @@
 
 셀 완료는 로봇 태스크가 레지스터에 쓰는 값으로 판정한다
 (`state == 5 && finished == 1`). 자세한 모델은
-`docs/grid_sequencer_design.md` 참고.
+`docs/system_overview.md` 참고.
 """
 
 from __future__ import annotations

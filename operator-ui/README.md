@@ -2,7 +2,7 @@
 
 SMR 비파괴 검사 자동화 시스템의 운영자 UI 프로젝트입니다.
 
-현재 단계는 UI 기준과 화면 구조를 확정하는 설계 단계입니다. UI는 Python 3.10 이상과 PyQt6를 사용하는 데스크톱 애플리케이션으로 구현합니다.
+로봇 · 차량 · ERUT · TPAC 을 한 화면에서 운용하는 RCS 입니다. Python 3.10 이상과 PyQt6 를 쓰는 데스크톱 애플리케이션입니다. 시스템 구성과 검사 흐름은 `docs/system_overview.md` 를 봅니다.
 
 ## 실행
 
@@ -12,7 +12,7 @@ python -m venv .venv
 .venv\Scripts\python -m smr_operator_ui
 ```
 
-현재 구현은 실제 장비 대신 비차단 더미 서비스를 사용합니다. `검사 시작`을 누르면 지금 차량 자리에서 한 구역만 아웃트리거 고정 → 리프트 → 로봇 스캔 순서로 돌며(차량은 주행하지 않습니다 — 차량 정렬은 `계측 시작`), `일시정지`와 `재개`가 동작합니다.
+장비가 붙어 있으면 실제 장비를 움직이고, 차량이 없으면 더미가 대신합니다. `검사 시작`을 누르면 지금 차량 자리에서 한 구역만 아웃트리거 고정 → 리프트 → 로봇 스캔 순서로 돌며(차량은 주행하지 않습니다 — 차량 정렬은 `정렬 시작`), `일시정지`와 `재개`가 동작합니다.
 
 ## ROS 2 연동 (선택)
 
@@ -66,27 +66,18 @@ cd operator-ui && python -m pytest
 - `../docs/erounsolution_requests/pptx/UI Design.pptx`: 최신 UI 참고안
 - `../docs/erounsolution_requests/pptx/UI Design_draft0.pptx`: 변경 비교용 초기안
 
-## 예정 구조
+## 폴더
 
 ```text
-operator-ui/
-├── README.md
-├── design.md
-├── pyproject.toml
-├── src/
-│   └── smr_operator_ui/
-│       ├── __main__.py
-│       ├── app.py
-│       ├── components/
-│       ├── screens/
-│       ├── services/
-│       ├── state/
-│       ├── styles/
-│       └── resources/
-└── tests/
+operator-ui/src/smr_operator_ui/
+├── app.py          화면 · 장비 · ERUT 연결, 인터락, 알람
+├── screens/        화면
+├── services/       장비 · ERUT · 저장 · 작업 순서
+├── components/     공통 위젯
+├── config/ styles/ resources/
+operator-ui/tests/  시험
 ```
 
-구현을 시작할 때 `design.md`의 장비 통신 및 배포 관련 미확정 항목을 먼저 확인합니다.
 ## PostgreSQL 설정 저장소
 
 시스템, Cobot 및 검사 대상 설정은 PostgreSQL의 `operator_settings` 테이블에 저장됩니다.

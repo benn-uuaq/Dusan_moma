@@ -1,17 +1,18 @@
-# AGV 가상 차량(테스트 PLC + AGV 제어 노드) 사용법
+# AGV 가상 차량(테스트 PLC + AGV 노드) 사용법
 
-AGV 담당이 만든 **실제 차량 제어 프로그램**과 **테스트 PLC**를 PC 한 대에서 띄워, RCS 를 실제 차량에 붙이듯이
-시험하는 방법이다(2026-11-23 받음, 2026-12-11 새 판을 `src/agv_controller/steer_agv` 로 받음 — 예전 자리 `src/steer_agv` 는 걷어냈다. **고치지 않는다**).
+**실제 AGV 노드**와 **테스트 PLC**를 PC 한 대에서 띄워, RCS 를 실제 차량에 붙이듯이 시험하는 방법이다.
+AGV 노드(`src/agv_controller/steer_agv`)와 인터페이스(`vehicle_interfaces`)는 2026-12-23 부터 우리가 고친다.
+PLC 프로그램만 PLC 담당이 따로 관리한다.
 
-우리 쪽 **AGV 시뮬레이터**(`vehicle_sim`)도 같은 규칙으로 맞춰 두었다. 둘의 쓰임새는 이렇게 나눈다.
+**AGV 시뮬레이터**(`vehicle_sim`)도 같은 규칙으로 맞춰 두었다. 둘의 쓰임새는 이렇게 나눈다.
 
 | | AGV 가상 차량 (이 문서) | AGV 시뮬레이터 (`vehicle_sim`) |
 |---|---|---|
-| 무엇 | AGV 담당의 실제 제어 노드 + 가짜 PLC | 3S 가 만든 흉내 노드 |
+| 무엇 | 실제 AGV 노드 + 가짜 PLC | AGV 노드까지 대신하는 흉내 노드 |
 | 쓰임 | 실제 차량 프로그램과 RCS 를 맞춰 볼 때 | RCS 화면 · 순서 시험, 자동 시험(pytest) |
 | 주행 | 직진만(조향 없음), PLC 값을 직접 바꿔 장애 흉내 | 원주 주행 거리, 화면에 차 · 다리 · 리프트 그림 |
 | 리프트 | 테스트 PLC 는 안 움직임 → **리프트 보조**를 같이 띄운다 | 움직인다 |
-| 캘리브레이션 | `measure_lap` 거절(아직 QR 없음) | ALIGN 동작(정렬 뒤 STOP — RCS 가 HOLD) |
+| 원점 정렬(ALIGN) | 마커 카메라와 QR 이 있어야 한다. 끝 신호(DM035)는 사람이 창에서 넣는다 | 카메라 없이 된다 |
 
 **둘을 같이 띄우지 않는다.** 둘 다 `/vehicle/*` 토픽 · 서비스를 연다(RCS 는 차량 모의기가 이미 보이면 AGV 노드를
 띄우지 않는다).
@@ -23,22 +24,21 @@ AGV 담당이 만든 **실제 차량 제어 프로그램**과 **테스트 PLC**�
 | 패키지 (`src/agv_controller/steer_agv/…`) | 하는 일 |
 |---|---|
 | `steer_agv_controller_py` | **AGV 제어 노드** `QUAD_STEER_AGV_CONTROLLER` — `/vehicle/*` 서비스 · 상태를 열고 PLC 와 TCP(Keyence 상위 링크)로 10 ms 마다 주고받는다 |
-| `steer_agv_bringup` | 실행 파일(`controller.launch.py`)과 설정(`config/controller.yaml` — 기본 PLC 192.168.11.10:**8501**(실제 PLC 포트 — AGV 담당 실행 커맨드 `src/agv_controller/steer_agv/command` 도 8501). RCS 가 띄울 때 연결 설정 값으로 덮어 넘긴다) |
+| `steer_agv_bringup` | 실행 파일(`controller.launch.py`)과 설정(`config/controller.yaml` — 기본 PLC 192.168.11.10:**8501**(실제 PLC 포트 — `src/agv_controller/steer_agv/command` 도 8501). RCS 가 띄울 때 연결 설정 값으로 덮어 넘긴다) |
 | `steer_agv_test_plc` | **테스트 PLC** — 127.0.0.1:8501 에서 PLC 대신 답하고, DM 값을 창에서 바꿀 수 있다 |
 | `steer_agv_operator_ui` | 제어 노드의 조작 패널만 따로 띄우기(`ros2 run steer_agv_operator_ui operator_ui`) |
 | `urdf` (패키지 이름 `steer_agv_description`) | 차량 모델 — RViz2 에서 이동 경로를 본다 |
 | `steer_agv_marker` | ArUco 마커로 차량 위치 재기(카메라 필요, 선택) |
 | `steer_agv_sim_test` | Gazebo 주행 시험(Gazebo · `four_steer_amr_plugin` 필요 — 이 PC 에는 없다) |
-| `1.Documets/` | AGV 담당 문서 — 시나리오 · PLC 통신방식(DM 주소표) · 오류 코드 |
+| `1.Documets/` | AGV 문서 — 시나리오 · PLC 통신방식(DM 주소표) · 오류 코드 |
 
-인터페이스는 `src/agv_controller/vehicle_interfaces` 를 같이 쓴다(2026-12-11 판 — `SetParms` 형상값 서비스가 더해졌다). 빌드:
+인터페이스는 `src/agv_controller/vehicle_interfaces` 를 같이 쓴다. 빌드:
 `colcon build --packages-select steer_agv_description steer_agv_bringup steer_agv_controller_py steer_agv_marker steer_agv_operator_ui steer_agv_sim_test steer_agv_test_plc`
 (소스 폴더는 바뀌지 않는다). AGV 노드의 일별 PLC · 주행 기록 폴더(`debug_log_dir`)는 기본값이 AGV 개발자 PC
-경로(`/home/rnd08/…`)라, RCS 는 띄울 때 `~/.ros/log/steer_agv_debug` 로 바꿔 넘긴다. 작업 끝(FINISH)은 `RobotControl.srv` 의 `string state` 로 보낸다 —
-`state = "FINISH"`(2026-11-23 AGV 측과 정함, 3S 판에 넣었던 `job_finish` 칸은 지웠다).
+경로(`/home/rnd08/…`)라, RCS 는 띄울 때 `~/.ros/log/steer_agv_debug` 로 바꿔 넘긴다.
 
-차량 규칙의 근거는 AGV 담당 문서 **`src/agv_controller/steer_agv/1.Documets/시나리오`** 다(COMMAND · STATE 값, FINISH, 서비스 · 토픽 이름). RCS 와
-`vehicle_sim` 은 이 문서와 제어 노드 코드(`steer_agv_controller_py`)에 맞춘다.
+차량 규칙의 근거는 `1.Documets/시나리오` 와 AGV 노드 코드다. 우리가 정리한 표는
+[RCS_AGV_인터페이스.xlsx](RCS_AGV_인터페이스.xlsx) 에 있다. 규칙을 바꾸면 `vehicle_sim` 과 표도 함께 고친다.
 
 ## 2. 빌드
 
@@ -133,7 +133,7 @@ ROS 도메인을 맞춘다. 방화벽이 DDS(UDP 7400~)를 막으면 서로 안 
 **주의 — ROS 도메인이 다르면 서로 안 보인다.** 2026-11-24 현장: 테스트 PLC · AGV 노드는 `export ROS_DOMAIN_ID=77`
 터미널에서, RCS 는 다른 터미널(도메인 0)에서 띄워 RCS 가 「차량 상태가 들어오지 않습니다」 → 검사 시작 뒤
 「차량 서비스가 없습니다: vehicle/set_job」로 멈췄다. 지금은 AGV 노드를 RCS 가 띄우므로 그럴 일이 없고, 차량이
-안 보이면 RCS 가 검사 · 계측 시작을 거절하며 RCS 의 ROS 도메인을 알려 준다.
+안 보이면 RCS 가 「검사 시작」 · 「정렬 시작」을 거절하며 RCS 의 ROS 도메인을 알려 준다.
 
 RViz2 로 움직임을 보려면 `rviz2` → Fixed Frame `odom`, TF · Path(`/vehicle/path`) 추가(차량 모델은 AGV 담당
 `ros2 launch steer_agv_bringup controller.launch.py` 의 robot_state_publisher 가 있어야 보인다 — RCS 내장 실행은
@@ -151,8 +151,8 @@ DM 칸에 값을 넣고 **Enter** 를 누르면 다음 읽기부터 반영된다
 | DM025 | 아웃트리거 고정 | 0 · 1 | HOLD 면 1, FINISH 면 0 이 된다 |
 | DM026 · 027 | 리프트 높이(float32 mm) | — | 리프트 보조가 채운다 |
 | DM030 | 비상정지 | 0 · 1 | 1 → RCS E1002 · 작업 정지 |
-| DM031 | 자동 운전 준비(차량 「스타트」 · 「스톱」) | 1 · 0 | 노드가 지금 값을 `/vehicle/start_request`(std_msgs/Bool, 2026-12-11)로 늘 낸다 — 1 자동 운전 대기, 0 외부 정지(노드가 출발 · 리프트를 거절 — 형상값 SetParms 는 차량이 서 있으면 받는다, 2026-12-11 AGV 수정). RCS 는 0 → 1 · 1 → 0 을 알리기만 한다 — 계측은 RCS 「계측 시작」으로만(2026-12-10) |
-| DM031 | 자동 운전 준비 풀림(차량 「스톱」 등) | 1 → 0 | RCS 에 「차량 「스톱」 — 자동 운전 준비가 풀렸습니다」 알림(`/diagnostics` auto_ready). RCS 맨 아래 「운전 준비」 칸이 늘 DM031 을 보인다(2026-12-10) |
+| DM031 | 자동 운전 준비(차량 「스타트」 · 「스톱」) | 1 · 0 | 노드가 `/vehicle/start_request`(std_msgs/Bool)로 늘 낸다. 1 자동 운전 대기, 0 외부 정지(노드가 출발 · 리프트를 거절). RCS 는 바뀐 것을 알리고 맨 아래 「운전 준비」 칸에 보인다. 이 신호로 작업이 시작되지는 않는다 |
+| DM035 | 가이드 정렬 끝 | 0 → 1 | **구역에 도착할 때마다 넣어야 한다.** 노드가 정렬을 시작하면(DM130) 테스트 PLC 가 0 으로 지우고, 30 초 안에 1 을 넣지 않으면 오류 105 로 선다. ALIGN 의 끝도 이 값이다 |
 | DM050 · 051 | 앞 · 뒤 장애물 | bit0(1) 정지 · bit1(2) 감속 | 1 → RCS 가 작업을 일시정지 |
 | DM060 | 배터리 잔량 | 0.1 % 단위 (750 = 75 %) | 상단 배터리 |
 | DM062 | 충전 중 | 0 · 1 | |
@@ -174,19 +174,18 @@ RCS 가 무엇을 보냈고 왜 거절됐는지는 이 창의 **RCS 토픽·서�
 **「PLC 전체 DM」의 PC > PLC 송신 칸은 이 제어 노드가 쓴 값만 보인다** — PLC 를 되읽지 않는다(DM100 이후는 읽지
 않음).
 
-**RCS 는 PLC 에 값을 직접 쓰지 않는다**(2026-12-10 사용자 결정). 주행 속도(DM106 TARGET SPEED) · 거리 유지(DM110
+**RCS 는 PLC 에 값을 직접 쓰지 않는다.** 주행 속도(DM106 TARGET SPEED) · 거리 유지(DM110
 GUIDE_OFFSET_DIST)는 RCS 차량 설정 「차량 주행 속도」 · 「모재 거리 유지」 값을 주행 작업(SetJob 의 set_speed ·
 standoff)과 QR 정렬(MeasureLap 의 speed · standoff)에 실어 **제어 노드로** 보내고, 노드가 그 작업 동안 PLC 에 쓴다.
-노드는 PLC 에 붙을 때 · 멈출 때 DM106 을 0 으로 쓴다. 작업 밖에서 PLC 에 값을 미리 두어야 한다면(차량 혼자 하는
-ALIGN 등) 제어 노드가 할 일이다 — 한때 RCS 가 상위 링크로 DM106 · DM110 을 직접 미리 썼으나 걷어냈다.
+노드는 PLC 에 붙을 때 · 멈출 때 DM106 을 0 으로 쓴다.
 
 ## 6. RCS 가 차량과 주고받는 순서 (AGV 제어 노드 규칙)
 
-RCS 를 이 규칙에 맞췄다(2026-11-23). `vehicle_sim` 도 같다.
+`vehicle_sim` 도 같다. 작업마다의 전체 순서는 [RCS_AGV_인터페이스.xlsx](RCS_AGV_인터페이스.xlsx) 「5.작업별 순서」에 있다.
 
 | 무엇 | RCS 가 보냄 | 차량 |
 |---|---|---|
-| 구역 이동 | 리프트 0 → `robot_control FINISH` → `set_job`(새 job_id) → 차량이 STOP 이 되면 `robot_control RUNNING` | 다 가면 **스스로 HOLD**(아웃트리거 고정) |
+| 구역 이동 | 리프트 0 → `robot_control FINISH` → `set_job`(새 job_id) → 차량이 STOP 이 되면 `robot_control RUNNING` | 다 가면 거리 센서 둘로 모재와 나란히 맞춘 뒤(DM130 → DM035, 30 초) **스스로 HOLD**(아웃트리거 고정) |
 | 같은 자리에서 고정만 | 거리 0 `set_job` → `RUNNING` | 바로 HOLD |
 | 리프트 | `lift_control`(목표 m, 속도 m/s) | 아웃트리거 고정 · 서 있을 때만 |
 | 일시정지 · 재개 | `PAUSE` → `RUNNING` (작업 · 간 거리를 그대로 잇는다) | |
@@ -196,7 +195,7 @@ RCS 를 이 규칙에 맞췄다(2026-11-23). `vehicle_sim` 도 같다.
 | 위치 다시 맞추기 | `reset_odometry` | STOP · HOLD 이고 끝나지 않은 주행이 없을 때만 |
 
 - **job_id** 는 제어 노드가 켜진 동안 한 번만 받는다. RCS 는 `RCS-<켠 날 · 시각>-0001` 처럼 번호를 매긴다.
-- **비상정지 토픽** `/vehicle/robot_estop` 은 차량이 PLC 비상정지를 **내는** 토픽이다. RCS 는 더 이상 거기에 내지 않는다
+- **비상정지 토픽** `/vehicle/robot_estop` 은 차량이 PLC 비상정지를 **내는** 토픽이다. RCS 는 거기에 내지 않는다
   (로봇 컨트롤러 비상정지와 차량이 같이 서는 것은 안전 회로가 맡는다).
 - **속도 상한**: RCS 차량 설정 「차량 주행 속도」 최대 980 mm/s, 「리프트 속도」 최대 200 mm/s(제어 노드가 받는 값).
 
@@ -204,10 +203,10 @@ RCS 를 이 규칙에 맞췄다(2026-11-23). `vehicle_sim` 도 같다.
 
 | 항목 | 내용 |
 |---|---|
-| 캘리브레이션(`measure_lap`) | 2026-11-24부터 calibrate = **QR 정렬(`measure_lap` mode `ALIGN`) → 결과**다(2026-12-01 정렬 뒤 HOLD 는 뺐다 — 다음 start 에서 차량이 구역 가운데로 옮겨 가 그 자리에서 고정한다). 한 바퀴는 작업자가 수동으로 돈 뒤 차량을 QR 앞에 세워 둔다(RCS 는 `LAP` 을 쓰지 않는다). 제어 노드는 QR 피드백이 정해질 때까지 `measure_lap` 을 거절하므로 지금은 **캘리브레이션이 실패**(E1004)로 끝난다 — 예전의 「SetJob 한 바퀴」 대신은 없앴다. 한도는 RCS 차량 설정 「정렬 최대 시간」(ERUT `complete_within_ms.calibrate` 도 같은 값) |
-| 리프트 상태(`lift_state`) | `RobotStatus.msg` 에 `string lift_state`(STOP · RUNNING · PAUSE · FINISH — AGV 측과 정함)를 더했다(2026-11-24). RCS 는 리프트 명령 뒤 **FINISH 를 받고 나서 높이를 비교**해 도착을 확인한다(목표 ±5 mm, 다르면 두 높이와 함께 실패 · 움직이다 STOP 이면 실패). AGV 제어 노드는 아직 이 칸을 채우지 않는다 — 빈 값이면 RCS 는 예전처럼 높이만 본다. **메시지가 바뀌었으니 외부 PC 의 AGV 쪽도 같은 `RobotStatus.msg` 로 다시 빌드해야 한다**(안 맞으면 RCS 가 차량 상태를 못 받는다). 차량 모의기는 채운다(`lift_stop_error` 로 목표 옆에 서는 것 흉내) |
-| 리프트 높이 상한 | 제어 노드 `max_lift_height` 기본 **1.5 m**(읽기 전용 파라미터). 실제 리프트는 **5000 mm** 라, RCS 가 내부 프로그램을 띄울 때 차량 설정 「리프트 한계 높이」(기본 5000 mm)를 `-p max_lift_height:=5.000` 으로 넘기고, 그 값을 바꿔 저장하면 노드를 다시 띄운다(작업 중이면 멈춘 뒤). 외부 PC 에서 띄우는 노드는 그 실행 명령에 같은 값을 붙여야 한다 |
-| 수동 제어 화면 | AGV 판 2026-12-14 기준. 조그는 주행 수동(1) · 아웃트리거 해제에서만. 아웃트리거 · 수동 리프트는 **COBOT 수동(0)에서만**(주행 수동은 "outrigger and manual lift require COBOT Manual mode") — 고정(Set)은 늘 되고, 해제(Reset)는 **리프트가 0 mm 에 멈춰 있을 때만**(DM026~027 = 0 · DM033 = 0, 허용 오차 없음). 수동 리프트는 아웃트리거 고정(DM025) 뒤에만. 자동 모드(DM001 = 2)의 ManualCommand 는 "manual mode required" 로 거절돼 RCS 가 자동 명령(거리 0 작업 · FINISH · lift_control)으로 바꿔 보낸다. 수동 명령은 외부 정지(DM031 = 0)와 상관없이 받는다. 「원점(cmd_init)」은 다른 명령 없이 따로 보내면 DM105 = 1 을 한 번 쓴다. RCS 는 이 조건을 먼저 보고 팝업으로 거절한다 |
+| 원점 정렬(`measure_lap` ALIGN) | 마커 카메라 노드가 QR 을 1 초 안에 본 때만 받는다. 한 바퀴(LAP)는 거절한다 — 작업자가 수동으로 돈다. 끝난 뒤 아웃트리거는 내리지 않는다. 한도는 RCS 차량 설정 「정렬 최대 시간」이다. **AGV 노드 안의 ALIGN 전체 시간 제한은 주행 시험 때문에 꺼져 있다**(`alignment.py`) — 시험이 끝나면 되살린다 |
+| 리프트 상태(`lift_state`) | AGV 노드가 STOP · RUNNING · PAUSE · FINISH 를 채운다. RCS 는 FINISH 를 받고 높이가 목표 ±5 mm 인지 본다. 테스트 PLC 는 리프트를 움직이지 않으므로 리프트 보조를 같이 띄운다 |
+| 리프트 높이 상한 | `controller.yaml` 의 `max_lift_height` 는 4.5 m 다. RCS 가 노드를 띄울 때는 차량 설정 「리프트 한계 높이」(처음 값 4400 mm)를 넘긴다. 바꿔 저장하면 노드를 다시 띄운다. 외부 PC 에서 띄우는 노드는 실행 명령에 직접 붙여야 한다 |
+| 수동 제어 화면 | 자동 모드(DM001 = 2)에서는 버튼이 잠긴다. 조그는 주행 수동(1) · 아웃트리거 해제에서만, 아웃트리거 · 리프트 · 리프트 초기화는 코봇 수동(0)에서만 된다. 아웃트리거 해제는 리프트가 **0 mm 이하로 멈춰 있을 때만**(음수도 된다), 수동 리프트는 아웃트리거 고정 뒤에만 된다. RCS 가 이 조건을 먼저 보고 거절한다 |
 | 수평(level_state) | 제어 노드는 늘 -1(모름)로 낸다 — RCS 는 조건에서 뺀다 |
 | 테스트 PLC 주행 | 직진만 흉내 낸다(바퀴 조향각 0). 원주 궤적은 모의를 끄고 값을 직접 넣어야 한다 |
 | 실제 PLC | 192.168.11.10:8501 — RCS 연결 설정 PLC 주소 · 포트(3장). 리프트 보조는 **실제 PLC 에 쓰지 않는다** |

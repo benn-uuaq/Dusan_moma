@@ -1,54 +1,41 @@
 # SMR 비파괴 검사 자동화 프로젝트
 
-소형 원자로(SMR) 설비의 초음파 비파괴 검사(UT)를 자동화하기 위한 프로젝트 문서 및 개발 작업 공간입니다.
+단조품(소형 원자로 설비)의 초음파 비파괴 검사(UT)를 자동으로 하는 로봇 시스템의 작업 공간이다.
+차량(AGV)이 모재 둘레를 돌고, 리프트가 높이를 맞추고, 협동로봇이 탐촉자로 훑는다. 운영 화면은 RCS 다.
 
-> 현장 RCS 리눅스 PC 를 새 버전으로 올릴 때는 [docs/rcs_update_guide.md](docs/rcs_update_guide.md) 순서를 따른다.
+> 현장 PC 를 새 버전으로 올릴 때는 [docs/rcs_update_guide.md](docs/rcs_update_guide.md) 를 따른다.
 
-## 시스템 구성
+## 문서
 
-- 리프트 및 아웃트리거 장착 AMR: 리모컨 수동 이동, 목적지 도착 후 자동 원주 이동, 본체 고정, IMU 기반 수평 보정
-- 협동로봇: 초음파 프로브의 위치 제어, 접촉 유지, 스캔 경로 수행
-- 초음파 검사기: UT 신호 취득, 저장, 결함 판정 지원
-- IMU 센서: AMR 본체의 roll, pitch 확인
-- 아웃트리거: 협동로봇 검사 중 AMR 본체 고정 및 수평 보정
+| 문서 | 내용 |
+| --- | --- |
+| [시스템 설명](docs/system_overview.md) | 구성, 검사 흐름, 인터락, 좌표, 기록 |
+| [요구사항](docs/requirements.md) | 구매사양서 요구와 구현 상태, 안전 기준, 산출물 |
+| [남은 일](docs/todo.md) | 아직 끝나지 않은 것 |
+| [실행 가이드](docs/run_guide.md) | 개발 PC 에서 장비 없이 전체 띄우기 |
+| [업데이트](docs/rcs_update_guide.md) | 이미 설치한 PC 를 새 버전으로 |
+| [AGV 테스트 PLC](docs/agv_test_plc_guide.md) | 실제 AGV 노드와 테스트 PLC 로 시험 |
+| [RCS ↔ AGV 인터페이스](docs/RCS_AGV_인터페이스.xlsx) | 토픽 · 서비스 · 순서 · PLC 주소 · 차량 오류 번호 |
+| [RCS ↔ 로봇 Modbus](docs/3S-Elite_Modbus_인터페이스.xlsx) | 로봇 레지스터와 TPAC 연결 주소 |
+| [RCS 알람 목록](docs/RCS_알람_목록.xlsx) | 알람 번호, 원인, 조치 |
+| [설치 · 백업 · 복구 도구](tools/site_install/README.md) | 현장 PC 용 USB |
+| [이로운솔루션 요청사항](docs/erounsolution_requests/README.md) | 주관사 요청과 원문 |
 
-## 기본 검사 흐름
+엑셀 세 개는 손으로 고치지 않는다. 코드를 고친 뒤 다시 만든다.
 
-1. 작업자가 리모컨으로 AMR을 검사 목적지까지 수동 이동한다.
-2. AMR이 소형원자로 또는 기준 구조물을 기준으로 검사 시작 위치를 확인한다.
-3. 아웃트리거를 전개하고 IMU 센서로 본체 수평을 확인한다.
-4. 아웃트리거 높이를 조정하여 AMR 본체 수평을 보정한다.
-5. 수평 상태가 허용 범위에 들어오면 협동로봇 검사를 시작한다.
-6. 협동로봇이 초음파 프로브를 접촉시키고 검사 데이터를 취득한다.
-7. 검사 구간 완료 후 협동로봇을 안전 위치로 후퇴시킨다.
-8. AMR이 소형원자로를 기준으로 다음 검사 위치까지 자동 원주 이동한다.
-9. 수평 보정과 검사를 반복한다.
-10. 데이터 저장, 분석, 리포트 작성 후 장비를 복귀시킨다.
-
-## 문서 구조
-
-- [프로젝트 개요](docs/01_project_overview.md)
-- [요구사항 정의](docs/02_requirements.md)
-- [시스템 아키텍처](docs/03_system_architecture.md)
-- [검사 운영 절차](docs/04_inspection_workflow.md)
-- [소프트웨어 개발 계획](docs/05_software_plan.md)
-- [안전 및 리스크 관리](docs/06_safety_risk.md)
-- [데이터 관리 계획](docs/07_data_management.md)
-- [AMR 수동 이동 및 아웃트리거 수평 보정](docs/08_amr_leveling_and_outrigger.md)
-- [로봇 시스템 구매사양서 반영 정리](docs/09_robot_system_purchase_spec.md)
-- [이로운 솔루션 요청사항 관리](docs/erounsolution_requests/README.md)
-- [회의록](docs/meeting_notes.md)
-- [작업 로그](docs/work_log.md)
-- [할 일 목록](docs/todo.md)
-- [엘리트 협동로봇 제어 패키지](src/elite_robot_controller/README.md)
+```bash
+python3 tools/build_rcs_agv_interface_xlsx.py && python3 tools/build_modbus_interface_xlsx.py && python3 tools/build_alarm_list_xlsx.py
+```
 
 ## 저장소 구성
 
 | 경로 | 내용 |
 | --- | --- |
 | `docs/` | 프로젝트 문서 및 발주처 요청자료 |
-| `operator-ui/` | 운영자 UI (PyQt6 데스크톱 앱). 독립 실행되며 colcon 빌드 대상이 아니다 |
-| `src/` | ROS 2 패키지 |
+| `operator-ui/` | RCS 운영 화면 (PyQt6 데스크톱 앱). colcon 빌드 대상이 아니다 |
+| `src/` | ROS 2 패키지 — 로봇 노드, AGV 노드, 차량 모의기 |
+| `robot_task/` | 로봇 컨트롤러에 올리는 태스크 (지금 v7) |
+| `mqtt_test/` | ERUT 시뮬레이터와 MQTT 규격 |
 | `tools/`, `work/` | 문서 생성 스크립트 및 산출물 |
 
 ## 개발 환경 준비
@@ -116,7 +103,6 @@ ros2 launch elite_robot_controller elite_cs612.launch.py robot_ip:=192.168.227.1
 ## 진행 원칙
 
 - 검사 신뢰도와 재현성을 우선한다.
-- 장비 동작, 검사 조건, 데이터 파일의 추적성을 확보한다.
-- 수동 이동 구간과 자동 검사 구간을 명확히 구분한다.
-- 협동로봇 검사 중 AMR 주행, 아웃트리거 회수, 수평 이탈을 인터락으로 차단한다.
-- 안전 정지, 충돌 방지, 작업자 보호를 설계 초기부터 반영한다.
+- 장비 동작, 검사 조건, 데이터 파일을 서로 추적할 수 있게 한다.
+- 로봇이 검사하는 동안에는 차량 주행과 아웃트리거 해제를 막는다.
+- 명령을 보낸 것과 장비가 끝낸 것을 구분한다. 완료는 장비 상태로 판단한다.
