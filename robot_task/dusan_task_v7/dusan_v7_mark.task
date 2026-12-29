@@ -279,6 +279,8 @@ end
 #   264 그리퍼 종류(eoat_type) — 0=없음, 5=5축, 8=8축
 #   356 왼쪽 끝 · 357 오른쪽 끝 이동높이 [0.1mm] — ERUT scan.pitch_left · pitch_right
 #       (if-0.12). 둘 다 0 이면 예전처럼 scan_h 로 구역 세로를 고르게 나눈다.
+#   366 스캔 줄 수(0 = 줄 목록 없음) · 367~381 줄마다의 높이 [0.1mm, 첫 줄 기준] — ERUT scan.lines
+#       (if-0.21, 2026-12-29, 최대 15줄). 있으면 356 · 357 · scan_h 대신 이 높이를 그대로 훑는다.
 #   359 이번 구역 아래 끝 높이 — **바닥에서** [mm] (v7, 2026-12-08). dus7_up 이 바닥 근처
 #       (up_clear_h 안)의 줄 바꿈에서 벽에서 물러섰다 오르는 데 쓴다.
 #   361 접근 시작 높이 = 툴 플랜지 Z [0.1mm, 로봇 베이스 기준, 음수 가능] (v7, 2026-12-08)
@@ -658,11 +660,45 @@ pitch_lr = 0
 if (pitch_l + pitch_r &gt; 0):
   pitch_lr = 1
 end
+# ---- ERUT 스캔 줄 목록 (scan.lines, if-0.21, 2026-12-29) -----------------------
+# 366 에 줄 수가 오면 줄 높이는 계산하지 않고 367~381 의 값을 **그대로** 쓴다(pitch_lr = 2).
+# 첫 줄은 구역 왼쪽 아래(원점)에서 오른쪽으로, 그 뒤는 번갈아 — 줄마다 구역 전체 폭이다(RCS 가 확인).
+# 높이는 dus7_up 이 상승 때마다 367 + row_idx 에서 읽는다(RCS 는 태스크가 도는 동안 고쳐 쓰지 않는다).
+if (read_port_register(266, True) == 1 and read_port_register(366, True) &gt; 0):
+  pitch_lr = 2
+end
 row_y = 0
 
 if (app_height &lt;= 0):
   rows = 1
   pitch = 0
+elif (pitch_lr == 2):
+  # 줄 목록 — 2~15 줄, 첫 줄은 0, 내려가지 않는다. 어긋나면 움직이기 전에 멈춘다. pitch = 가장 큰 상승.
+  rows = read_port_register(366, True)
+  pitch = 0
+  lr_y = 0
+  lr_right = 1
+  if (rows &lt; 2 or rows &gt; 15 or read_port_register(367, True) != 0):
+    lr_right = 0
+  end
+  row_idx = 1
+  while (lr_right == 1 and row_idx &lt; rows):
+    lr_rise = read_port_register(367 + row_idx, True) * 0.1 - lr_y
+    if (lr_rise &lt; -0.001):
+      lr_right = 0
+    end
+    if (lr_rise &gt; pitch):
+      pitch = lr_rise
+    end
+    lr_y = lr_y + lr_rise
+    row_idx = row_idx + 1
+  end
+  if (lr_right == 0):
+    write_port_register(299, 9)
+    write_port_register(290, 9)
+    popup(s = "SCAN LINES INVALID (366~381)", title = "dusan_v7", blocking = True)
+    halt()
+  end
 elif (pitch_lr == 1):
   rows = 1
   lr_y = 0

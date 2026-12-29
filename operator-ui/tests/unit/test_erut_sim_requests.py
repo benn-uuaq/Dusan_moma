@@ -1,4 +1,4 @@
-"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.20).
+"""ERUT 시뮬레이터(mqtt_test/erut_sim.py)가 만드는 요청을 RCS 가 그대로 받는지 (if-0.13, 2026-11-24 · 0.21).
 
 시뮬레이터는 RCS 코드에 기대지 않는 단독 도구라, 여기서 그 요청을 RCS 의 ErutSession 에 넣어 본다 —
 원통 · 곡판 모두 calibrate 202, prepare 202(evt/ready) 여야 한다.
@@ -201,7 +201,7 @@ def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
         send=lambda action: sent.append(action) or f"r{len(sent)}",
         _auto_next=lambda: advanced.append(True), _log=lambda tag, text: logs.append(text),
         _result=lambda *a: None, _auto_stop=lambda why: logs.append(why), _check_deadline=lambda: None,
-        _see_activity=lambda activity: None, _schedule_redraw=lambda: None)
+        _see_activity=lambda activity: None, _schedule_redraw=lambda: None, requests=sim.Requests())
     for name in ("_auto_home_check", "_home_gate", "_expect", "_match_wait", "_on_message"):
         setattr(app, name, getattr(sim.ErutSimApp, name).__get__(app))
 
@@ -253,8 +253,8 @@ def test_sim_initialize_is_taken_by_rcs(session):
     assert s.activity_state() == "initializing"
 
 
-def test_sim_is_if_0_20_and_compares_versions_field_by_field():
-    assert sim.INTERFACE_VERSION == "0.20"
+def test_sim_is_if_0_21_and_compares_versions_field_by_field():
+    assert sim.INTERFACE_VERSION == "0.21"
     assert sim.version_tuple("0.10") > sim.version_tuple("0.9") and sim.version_tuple("x") == ()
 
 
@@ -333,3 +333,110 @@ def test_sim_reports_a_stop_that_never_happens(monkeypatch):
     now[0] += 60
     app._check_stop_watch()
     assert app._stop_watch and sent == ["query"], "초기화 중에는 initialize_stop_latency_ms 까지 기다린다"
+
+
+# ------------------------------------------------------------------ if-0.21
+RISES_15 = "17, 16, 167"            # 규격 예시 — 5채널 홀더가 200 mm 를 세 줄로 나눠 훑는다
+SPEC_YS = [75, 92, 108, 275, 292, 308, 475, 492, 508, 675, 692, 708, 875, 892, 908]
+
+
+def _lined(**values):
+    base = {"start_x": 100, "start_y": 75, "cell_w": 500, "cell_h": 840, "columns": 1, "rows": 1,
+            "line_rises": RISES_15}
+    return sim.Plan(**{**base, **values})
+
+
+def test_line_list_repeats_the_rises_and_zigzags_from_the_left():
+    """scan.lines(Q-91) — 규격의 15줄 예시와 같은 높이, area 는 줄을 감싸는 사각형, pitch 두 칸은 뺀다."""
+    plan = _lined()
+    content = sim.Requests().content("start", plan, plan.sections()[0])
+    lines = content["scan"]["lines"]
+    assert [line["start"]["y"] for line in lines] == SPEC_YS
+    assert all(line["start"]["y"] == line["end"]["y"] for line in lines)
+    assert [(line["start"]["x"], line["end"]["x"]) for line in lines[:3]] == [(100, 600), (600, 100), (100, 600)]
+    assert content["area"] == {"start": {"x": 100, "y": 75}, "end": {"x": 600, "y": 908}}
+    assert "pitch_left" not in content["scan"] and "pitch_right" not in content["scan"]
+    assert plan.problems(lines_max=15) == []
+    assert "한도 10줄" in " ".join(plan.problems(lines_max=10))
+
+
+def test_line_list_takes_tenths_and_reports_a_bad_entry():
+    ys = _lined(line_rises="16.7", cell_h=51).line_ys(_lined(cell_h=51).sections()[0])
+    assert ys == [75, 91.7, 108.4, 125.1]
+    plan = _lined(line_rises="16.7", cell_h=51)
+    assert plan.area(plan.sections()[0])["end"]["y"] == 126, "area 는 정수 — 끝 줄을 감싼다"
+    for bad in ("17, 가", "0, 0", "-3, 20"):
+        wrong = _lined(line_rises=bad)
+        assert "줄마다 오르는 높이" in " ".join(wrong.problems())
+        assert "pitch_left" in sim.Requests().content("start", wrong, wrong.sections()[0])["scan"]
+    assert "1줄뿐" in " ".join(_lined(line_rises="2000").problems())
+    assert "lines" not in sim.Requests().content("start", sim.Plan(), sim.Plan().sections()[0])["scan"]
+
+
+@pytest.mark.parametrize("rises", [RISES_15, "16.7, 16.7, 166.6"])
+def test_rcs_takes_the_simulator_line_list(session, rises):
+    s, _client = session
+    s.scan_lines_blocker = lambda: ""                 # 로봇 태스크 · 노드가 줄 목록을 아는 것으로 친다
+    plan = _lined(line_rises=rises)
+    s._calibrated, s._calibrated_geometry = True, dict(plan.geometry())
+    answer = _send(session, "start", sim.Requests().content("start", plan, plan.sections()[0]))
+    assert answer["status_code"] == 202, answer
+
+
+def test_rcs_refuses_more_lines_than_it_announced(session):
+    s, _client = session
+    s.scan_lines_blocker = lambda: ""
+    plan = _lined(line_rises="20")                      # 43줄
+    s._calibrated, s._calibrated_geometry = True, dict(plan.geometry())
+    answer = _send(session, "start", sim.Requests().content("start", plan, plan.sections()[0]))
+    assert (answer["status_code"], answer["error"]["code"], answer["error"]["max_lines"]) == (400, "E6001", 15)
+
+
+def test_plan_info_lists_every_zone_and_clears_with_an_empty_list(session):
+    """req/plan_info(Q-92) — 구역 이름 · outline · area. 값이 바뀌면 새 plan_id, 지울 때는 zones 가 빈 목록."""
+    plan, requests = sim.Plan(), sim.Requests()
+    sent = requests.content("plan_info", plan, None)
+    assert [z["zone_id"] for z in sent["zones"]] == ["A-01", "A-02", "B-01", "B-02"]
+    assert sent["zones"][1]["outline"] == {"start": {"x": 0, "y": 780}, "end": {"x": 600, "y": 1580}}
+    assert sent["zones"][1]["area"] == requests.content("start", plan, plan.sections()[1])["area"]
+    assert sent["surface"] == "outer" and sent["geometry"] == plan.geometry()
+    assert _send(session, "plan_info", sent)["status_code"] == 200
+    assert requests.content("plan_info", plan, None)["plan_id"] == sent["plan_id"], "같은 배치는 같은 번호"
+    changed = requests.content("plan_info", sim.Plan(rows=3), None)
+    assert changed["plan_id"] != sent["plan_id"]
+    clear = requests.content("plan_clear", plan, None)
+    assert set(clear) == {"req_id", "plan_id", "zones"} and clear["zones"] == []
+    assert clear["plan_id"] == changed["plan_id"]
+    assert _send(session, "plan_info", clear)["status_code"] == 200
+
+
+def test_zone_id_goes_only_to_a_device_that_announced_plan_info():
+    plan, requests = sim.Plan(), sim.Requests()
+    second = plan.sections()[1]
+    assert "zone_id" not in requests.content("prepare", plan, second)
+    requests.with_zone_id = True
+    assert requests.content("prepare", plan, second)["zone_id"] == "A-02"
+    assert requests.content("start", plan, second)["zone_id"] == "A-02"
+    assert "zone_id" not in requests.content("pause", plan, second)
+
+
+@pytest.mark.parametrize("mount_type", ["standing", "lying"])
+def test_flat_plate_has_no_diameter_and_rcs_answers_501(session, mount_type):
+    plan = sim.Plan(shape="flat_plate", mount_type=mount_type, width=2000, height=1200, rows=1)
+    assert plan.geometry() == {"shape": "flat_plate", "height": 1200, "width": 2000, "mount_type": mount_type,
+                               "mount_height": 0}
+    assert plan.problems() == [] and plan.surface == "outer" and plan.surface_width() == 2000
+    answer = _send(session, "calibrate", sim.Requests().content("calibrate", plan, None))
+    assert (answer["status_code"], answer["error"]["code"]) == (501, "E6501")
+
+
+def test_auto_run_sends_the_layout_only_when_announced():
+    import types
+
+    sent, advanced = [], []
+    app = types.SimpleNamespace(capabilities=[], send=sent.append, _auto_next=lambda: advanced.append(True))
+    sim.ErutSimApp._auto_plan_info(app, "plan_info")
+    assert sent == [] and advanced == [True]
+    app.capabilities = ["plan_info"]
+    sim.ErutSimApp._auto_plan_info(app, "plan_info")
+    assert sent == ["plan_info"] and len(advanced) == 2, "답을 기다리지 않는다"

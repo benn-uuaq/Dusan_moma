@@ -6,7 +6,7 @@ TPAC(Modbus TCP 502)뿐이라, 도구도 그 둘을 흉내 낸다. (사내 MC MQ
 
 | 도구 | 하는 일 |
 |---|---|
-| `erut_sim.py` | ERUT Robot Service(MQTT 브릿지) 대역 — 모재 · 격자 · 스캔 값을 넣고 버튼으로 명령, 자동 진행 (if-0.20) |
+| `erut_sim.py` | ERUT Robot Service(MQTT 브릿지) 대역 — 모재 · 격자 · 스캔 값을 넣고 버튼으로 명령, 자동 진행 (if-0.21) |
 | `alarm_sim.py` | RCS 를 찔러 `evt/error` 를 내게 하는 장애 조작판 |
 | `tpac_encoder_sim.py` | RCS TPAC 브리지에 붙어 동기 신호를 보는 모니터 |
 | `tpac_tcp_sim.py` | TPAC 쪽 Modbus TCP 서버 단독 모의기 |
@@ -51,13 +51,16 @@ python3 mqtt_test/alarm_sim.py
 
 ## ERUT 시뮬레이터 (`erut_sim.py`)
 
-협력사 ERUT 의 Robot Service(MQTT 브릿지) 역할을 대신해 RCS와 통신을 시험한다. 규격은 이 폴더의 `MQTT_인터페이스/ERUT_검사로봇_MQTT_표준인터페이스_if-0.20.xlsx`(탭6·7 은 ERUT 내부라 3S 무관). 답의 결과는 맨 바깥 `status_code`, 거절 · 실패의 까닭은 `content.error{code, name, detail}` 로 로그 · 「명령별 마지막 결과」에 보인다.
+협력사 ERUT 의 Robot Service(MQTT 브릿지) 역할을 대신해 RCS와 통신을 시험한다. 규격은 이 폴더의 `MQTT_인터페이스/ERUT_검사로봇_MQTT_표준인터페이스_if-0.21.xlsx`(탭6·7 은 ERUT 내부라 3S 무관). 답의 결과는 맨 바깥 `status_code`, 거절 · 실패의 까닭은 `content.error{code, name, detail}` 로 로그 · 「명령별 마지막 결과」에 보인다.
 
 - 값: 모재(원통 · 곡판 — `geometry`), 격자(시작 x · y, 구역 가로 · 세로, 열 · 행, 겹침 → 구역마다 `area`), 스캔(좌 · 우 끝 이동높이, 속도 두 칸, 홀더 채널 수), Job ID.
 - 속도(if-0.20): 「스캔 속도 mm/s」(`speed_mm_s` — 스캔 줄)와 「이동 속도 비율 %」(`speed_pct` — 접근 · 3점 측정 · 줄 바꿈 · 구역 사이 이동)는 별개의 값이다. 하나는 비워도 된다(칸을 싣지 않는다). 장비가 알린 최고 스캔 속도 · 구역 한도를 넘으면 화면에 알린다.
 - 원통 상단면(if-0.20 `cylinder_top`): 벽 두께(`thickness`)와 `surface` top 을 싣는다. RCS 는 아직 하지 않아 501 E6501 로 답하는 것이 맞다.
+- 스캔 줄 목록(if-0.21 `scan.lines`): 「줄마다 오르는 높이」에 `17, 16, 167` 처럼 넣으면 그 차례를 구역 세로 안에서 되풀이해 줄 목록을 만들어 보내고 `pitch_left` · `pitch_right` 는 뺀다. `area` 의 위 끝은 끝 줄 높이다. 비우면 좌 · 우 끝 이동높이로 보낸다. 규격 예시(15줄)는 시작 x 100 · y 75, 구역 500 × 840. RCS 한도는 15줄(`scan_lines_max`)이고, 로봇 태스크가 v7 이 아니거나 로봇 노드가 옛 것이면 501 로 답한다.
+- 구역 배치(if-0.21 `req/plan_info`): 「구역 배치 보내기」 · 「배치 지우기」. 장비가 `plan_info` 를 알렸으면 자동 진행이 첫 calibrate 전에 보내고 끝나면 지우며, prepare · start 에 `zone_id` 를 싣는다. 화면 표시용이라 장비는 움직이지 않는다.
+- 평판(if-0.21 `flat_plate`): 거치 방식(`mount_type` standing 세움 · lying 눕힘)을 고른다. 지름은 싣지 않는다. RCS 는 아직 둘 다 501 E6501 로 답하는 것이 맞다.
 - 정지 시간(if-0.19): pause · abort · resume 뒤 상태가 `stop_latency_ms`(초기화 중 `initialize_stop_latency_ms`) 안에 안 바뀌면 query 로 한 번 묻고, 그래도면 E7203 감이라고 로그에 알린다.
-- job_id(if-0.15): 검사마다 다르다 — 구역 job_id 뒤에 검사를 시작한 시각(UTC)을 붙인다(예: `jb00000001-t261210053005Z`). prepare 가 새 시각을 붙이고 이어지는 start 는 그 값을 쓴다. 같은 구역을 다시 검사하면 새 값이 간다. 장비 `evt/info` 의 `interface_version` 이 0.20 과 다르면 로그에 보인다.
+- job_id(if-0.15): 검사마다 다르다 — 구역 job_id 뒤에 검사를 시작한 시각(UTC)을 붙인다(예: `jb00000001-t261210053005Z`). prepare 가 새 시각을 붙이고 이어지는 start 는 그 값을 쓴다. 같은 구역을 다시 검사하면 새 값이 간다. 장비 `evt/info` 의 `interface_version` 이 0.21 과 다르면 로그에 보인다.
 - 버튼: query · calibrate · prepare · start · mark · home · pause · resume(리스타트) · abort(스탑) · reset · initialize(초기화), 구역 앞 · 뒤, ▶ 자동 진행(지금 구역부터 끝까지).
 - 「현재 값 저장」 — 브로커 · 모재 · 격자 · 스캔 · 체크박스 · 고른 구역을 `~/.config/smr-erut-sim/settings.json`(본인만 읽기 0600, 저장소 밖 — `ERUT_SIM_SETTINGS` 로 바꾼다)에 남기고, 켤 때 저장값을 불러온다. 「저장값 불러오기」로 언제든 되돌린다. 브로커 계정 · 비밀번호도 이 파일에만 남는다(저장소에는 적지 않는다). 요청을 만드는 부분(`Plan` · `Requests`)은 RCS 시험(`operator-ui/tests/unit/test_erut_sim_requests.py`)이 RCS 코드로 직접 확인한다.
 

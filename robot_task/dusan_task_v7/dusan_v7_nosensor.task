@@ -279,6 +279,8 @@ end
 #   264 그리퍼 종류(eoat_type) — 0=없음, 5=5축, 8=8축
 #   356 왼쪽 끝 · 357 오른쪽 끝 이동높이 [0.1mm] — ERUT scan.pitch_left · pitch_right
 #       (if-0.12). 둘 다 0 이면 예전처럼 scan_h 로 구역 세로를 고르게 나눈다.
+#   366 스캔 줄 수(0 = 줄 목록 없음) · 367~381 줄마다의 높이 [0.1mm, 첫 줄 기준] — ERUT scan.lines
+#       (if-0.21, 2026-12-29, 최대 15줄). 있으면 356 · 357 · scan_h 대신 이 높이를 그대로 훑는다.
 #   359 이번 구역 아래 끝 높이 — **바닥에서** [mm] (v7, 2026-12-08). dus7_up 이 바닥 근처
 #       (up_clear_h 안)의 줄 바꿈에서 벽에서 물러섰다 오르는 데 쓴다.
 #   361 접근 시작 높이 = 툴 플랜지 Z [0.1mm, 로봇 베이스 기준, 음수 가능] (v7, 2026-12-08)
@@ -651,11 +653,45 @@ pitch_lr = 0
 if (pitch_l + pitch_r &gt; 0):
   pitch_lr = 1
 end
+# ---- ERUT 스캔 줄 목록 (scan.lines, if-0.21, 2026-12-29) -----------------------
+# 366 에 줄 수가 오면 줄 높이는 계산하지 않고 367~381 의 값을 **그대로** 쓴다(pitch_lr = 2).
+# 첫 줄은 구역 왼쪽 아래(원점)에서 오른쪽으로, 그 뒤는 번갈아 — 줄마다 구역 전체 폭이다(RCS 가 확인).
+# 높이는 dus7_up 이 상승 때마다 367 + row_idx 에서 읽는다(RCS 는 태스크가 도는 동안 고쳐 쓰지 않는다).
+if (read_port_register(266, True) == 1 and read_port_register(366, True) &gt; 0):
+  pitch_lr = 2
+end
 row_y = 0
 
 if (app_height &lt;= 0):
   rows = 1
   pitch = 0
+elif (pitch_lr == 2):
+  # 줄 목록 — 2~15 줄, 첫 줄은 0, 내려가지 않는다. 어긋나면 움직이기 전에 멈춘다. pitch = 가장 큰 상승.
+  rows = read_port_register(366, True)
+  pitch = 0
+  lr_y = 0
+  lr_right = 1
+  if (rows &lt; 2 or rows &gt; 15 or read_port_register(367, True) != 0):
+    lr_right = 0
+  end
+  row_idx = 1
+  while (lr_right == 1 and row_idx &lt; rows):
+    lr_rise = read_port_register(367 + row_idx, True) * 0.1 - lr_y
+    if (lr_rise &lt; -0.001):
+      lr_right = 0
+    end
+    if (lr_rise &gt; pitch):
+      pitch = lr_rise
+    end
+    lr_y = lr_y + lr_rise
+    row_idx = row_idx + 1
+  end
+  if (lr_right == 0):
+    write_port_register(299, 9)
+    write_port_register(290, 9)
+    popup(s = "SCAN LINES INVALID (366~381)", title = "dusan_v7", blocking = True)
+    halt()
+  end
 elif (pitch_lr == 1):
   rows = 1
   lr_y = 0
@@ -2062,7 +2098,7 @@ nl_w1(298, row_idx * 100.0 / rows)
               <ScriptNode scriptType="FILE_TYPE" typeName="스크립트">
                 <cachedFileContents># =============================================================================
 #  dus7_up.script — dusan_v7
-#  다음 줄로 상승한다 — 균등 피치, 또는 ERUT 좌·우 끝 이동높이(if-0.12)
+#  다음 줄로 상승한다 — 균등 피치, ERUT 좌·우 끝 이동높이(if-0.12), 또는 ERUT 줄 목록(if-0.21)
 #  바닥 근처(모재 아래 끝에서 up_clear_h 안)에서는 벽에서 up_clear_d 만큼 물러섰다 올라가 다시 붙는다
 #
 #  펜던트에서 "9_up" 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
@@ -2102,7 +2138,14 @@ up_y0 = row_y
 # 값이다 — pass_r(왼 -&gt; 오)을 끝내면 dir_sign = -1(오른쪽 끝, pitch_r), pass_l 을
 # 끝내면 dir_sign = 1(왼쪽 끝, pitch_l). 위 끝을 넘으면 위 끝까지로 줄인다(dus7_init).
 # 아니면 예전처럼 균등 피치(row_idx * pitch)다.
-if (pitch_lr == 1):
+# ERUT 줄 목록(pitch_lr = 2, if-0.21)이면 다음 줄(row_idx 번째, 0 부터)의 높이를 367 부터 읽어 그대로 쓴다.
+if (pitch_lr == 2):
+  up_rise = read_port_register(367 + row_idx, True) * 0.1 - row_y
+  if (up_rise &lt; 0):
+    up_rise = 0
+  end
+  row_y = row_y + up_rise
+elif (pitch_lr == 1):
   if (dir_sign &lt; 0):
     up_rise = pitch_r
   else:

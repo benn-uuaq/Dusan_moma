@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.20, 2026-11-24 다시 만듦 · 12-23 0.20).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.21, 2026-11-24 다시 만듦 · 12-29 0.21).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -36,10 +36,17 @@
               그래도면 E7203 감이라고 로그에 알린다.
   if-0.20     원통 상단면(cylinder_top) — 벽 두께(thickness) · surface top 을 싣는다. x 는 벽 두께 한가운데 원의 둘레,
               y 는 폭(0 ~ thickness). RCS 는 아직 shapes 에 없어 501 E6501 로 답하는 것이 맞다.
+  if-0.21     스캔 줄 목록(scan.lines, Q-91) — 「줄마다 오르는 높이」에 17, 16, 167 처럼 넣으면 그 차례를 구역 세로
+              안에서 되풀이해 줄 목록을 만들고 pitch_left · pitch_right 는 뺀다(비우면 지금처럼 두 값). area 의 위 끝은
+              끝 줄 높이다. 장비가 알린 scan_lines_max 를 넘으면 화면에 알린다.
+              구역 배치(req/plan_info, Q-92) — 모재 크기와 모든 구역의 outline · area 를 미리 알린다. plan_info 를 알린
+              장비에는 자동 진행이 맨 먼저 보내고 다 끝나면 빈 목록으로 지운다. prepare · start 에 zone_id 를 싣는다.
+              평판(flat_plate, Q-90) — 거치 방식 mount_type(standing 세움 · lying 눕힘), 지름은 싣지 않는다. RCS 는 아직
+              둘 다 501 E6501 로 답하는 것이 맞다.
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset(장애 해제) ·
-              initialize(초기화) · home · mark, 구역 앞 · 뒤, 자동 진행(query → calibrate → 구역마다 prepare → start
-              [→ initialize])
+              initialize(초기화) · home · mark · 구역 배치 보내기 · 지우기, 구역 앞 · 뒤, 자동 진행(query → plan_info →
+              calibrate → 구역마다 prepare → start [→ initialize] → 배치 지움)
   if-0.14     자동 진행은 이동을 시키는 명령(calibrate · prepare) 직전에 브릿지처럼 query 로 home(이동 안전
               자세)을 본다. deployed 면 evt/home 이 home 이 되기를 timings.home_within_ms(없으면 30 초)까지
               기다리고, 그래도 아니면 보내지 않고 멈춘다. 준비가 끝난(ready) 구역의 start 는 확인하지 않는다.
@@ -83,7 +90,12 @@ BROKER_DEFAULT = "127.0.0.1"
 # win_sim.sh 로 Windows 에서 띄우면 1884 (Windows 쪽 1883 은 Windows mosquitto 몫).
 PORT_DEFAULT = int(os.environ.get("SIM_MQTT_PORT", "1883"))
 SHAPE_CYLINDER, SHAPE_PLATE, SHAPE_TOP = "cylinder", "curved_plate", "cylinder_top"
-SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판", SHAPE_TOP: "원통 상단면"}
+SHAPE_FLAT = "flat_plate"
+SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판", SHAPE_TOP: "원통 상단면", SHAPE_FLAT: "평판"}
+#: 평판의 거치 방식(if-0.21 제안) — 세움 · 눕힘.
+MOUNT_TYPES = ("standing", "lying")
+#: 줄 목록을 만들 때의 안전 한도 — 장비 한도(scan_lines_max)와는 따로다.
+LINES_LIMIT = 400
 #: 0.20 전 저장값(속도 % 하나)을 두 칸으로 옮길 때의 100 % — 그때 RCS 가 알리던 scan_speed_max_mm_s.
 OLD_SPEED_TOP_MM_S = 150.0
 #: evt/info 에 정지 시간이 없을 때 섰다는 신호를 기다리는 시간 [s] (값 사전 timings.stop_latency_ms).
@@ -91,7 +103,7 @@ STOP_WAIT_S = 30.0
 #: 시간이 지나 query 로 물은 뒤 답을 기다리는 시간 [s].
 STOP_ASK_S = 10.0
 #: 이 시뮬레이터가 따르는 규격 판 — 장비 evt/info interface_version 과 견주어 로그에 보인다.
-INTERFACE_VERSION = "0.20"
+INTERFACE_VERSION = "0.21"
 
 
 def job_stamp(seconds: float | None = None) -> str:
@@ -167,10 +179,69 @@ class Plan:
     speed_pct: float | None = 100.0    # 그 밖의 동작 비율 — None 이면 싣지 않는다
     channels: str = "5"              # 빈 글자면 holder 를 싣지 않는다
     job_base: str = "jb00000001"
+    line_rises: str = ""             # 줄마다 오르는 높이 「17, 16, 167」 — 비우면 pitch 두 값으로 보낸다(if-0.21)
+    mount_type: str = MOUNT_TYPES[0]   # 평판의 거치 방식(if-0.21)
 
     @property
     def plate(self) -> bool:
         return self.shape == SHAPE_PLATE
+
+    @property
+    def flat(self) -> bool:
+        return self.shape == SHAPE_FLAT
+
+    @property
+    def panel(self) -> bool:
+        """가로가 정해져 감기지 않는 판(곡판 · 평판)."""
+        return self.plate or self.flat
+
+    def rises(self) -> list[float] | None:
+        """「줄마다 오르는 높이」 칸 → 수 목록. 비었으면 [], 잘못 적었으면 None."""
+        words = [w for w in re.split(r"[,\s·/]+", self.line_rises.strip()) if w]
+        try:
+            values = [float(w) for w in words]
+        except ValueError:
+            return None
+        if values and (not all(math.isfinite(v) and v >= 0 for v in values) or sum(values) <= 0):
+            return None
+        return values
+
+    def line_ys(self, section: Section) -> list[float]:
+        """구역의 스캔 줄 높이(모재 y) — 오르는 높이를 차례로 되풀이해 구역 세로 안에 드는 줄까지. 목록을 안 쓰면 []."""
+        rises = self.rises()
+        if not rises:
+            return []
+        y = float(round(section.y0))
+        top = round(section.y1)
+        out = [y]
+        while len(out) < LINES_LIMIT:
+            y = round(y + rises[(len(out) - 1) % len(rises)], 1)
+            if y > top + 1e-6:
+                break
+            out.append(y)
+        return out
+
+    def area(self, section: Section) -> dict:
+        """area(정수 mm). 줄 목록이면 줄을 모두 감싸는 가장 작은 사각형 — 위 끝은 끝 줄 높이다."""
+        ys = self.line_ys(section)
+        return {"start": {"x": round(section.x0), "y": round(section.y0)},
+                "end": {"x": round(section.x1), "y": math.ceil(ys[-1] - 1e-6) if len(ys) > 1 else round(section.y1)}}
+
+    def lines(self, section: Section) -> list[dict]:
+        """scan.lines — 왼쪽 끝에서 시작해 번갈아 훑는다. 다음 줄은 앞 줄이 끝난 x 에서 시작한다."""
+        left, right = round(section.x0), round(section.x1)
+        out = []
+        for k, y in enumerate(self.line_ys(section)):
+            a, b = (left, right) if k % 2 == 0 else (right, left)
+            out.append({"start": {"x": a, "y": _int_or_float(y)}, "end": {"x": b, "y": _int_or_float(y)}})
+        return out
+
+    def zones(self) -> list[dict]:
+        """req/plan_info zones — outline 은 구역 사각형, area 는 그 구역의 start 에 실을 값이다."""
+        return [{"zone_id": s.label,
+                 "outline": {"start": {"x": _int_or_float(s.x0), "y": _int_or_float(s.y0)},
+                             "end": {"x": _int_or_float(s.x1), "y": _int_or_float(s.y1)}},
+                 "area": self.area(s)} for s in self.sections()]
 
     @property
     def top(self) -> bool:
@@ -182,8 +253,8 @@ class Plan:
         return "top" if self.top else "outer"
 
     def surface_width(self) -> float:
-        """펼친 검사면 가로 — 원통은 둘레 π × 지름, 상단면은 벽 두께 한가운데 원의 둘레, 곡판은 판 가로."""
-        if self.plate:
+        """펼친 검사면 가로 — 원통은 둘레 π × 지름, 상단면은 벽 두께 한가운데 원의 둘레, 곡판 · 평판은 판 가로."""
+        if self.panel:
             return self.width
         return math.pi * (self.diameter - (self.thickness if self.top else 0.0))
 
@@ -192,10 +263,13 @@ class Plan:
         return self.thickness if self.top else self.height
 
     def geometry(self) -> dict:
-        """geometry 묶음(if-0.13). 곡판만 width 를 싣는다. 거치 높이는 넣었을 때만(if-0.16)."""
+        """geometry 묶음(if-0.13). 곡판 · 평판만 width 를 싣는다. 거치 높이는 넣었을 때만(if-0.16)."""
         geometry: dict[str, Any] = {"shape": self.shape, "diameter": _int_or_float(self.diameter),
                                     "height": _int_or_float(self.height)}
-        if self.plate:
+        if self.flat:
+            geometry.pop("diameter")                      # 평판은 지름이 없다(if-0.21)
+            geometry["mount_type"] = self.mount_type
+        if self.panel:
             geometry["width"] = _int_or_float(self.width)
         if self.top:
             geometry["thickness"] = _int_or_float(self.thickness)
@@ -234,13 +308,14 @@ class Plan:
         number = int(match.group(1)) + index
         return f"{base[:match.start()]}{number:0{len(match.group(1))}d}"
 
-    def problems(self, scan_speed_max: float = 0.0, area_limit: dict | None = None) -> list[str]:
+    def problems(self, scan_speed_max: float = 0.0, area_limit: dict | None = None,
+                 lines_max: int = 0) -> list[str]:
         """RCS 가 거절할 만한 값 — 보내기 전에 화면에 알린다(보내는 것은 막지 않는다).
 
-        scan_speed_max · area_limit 은 장비가 evt/info 로 알린 값(모르면 견주지 않는다).
+        scan_speed_max · area_limit · lines_max(scan_lines_max) 는 장비가 evt/info 로 알린 값(모르면 견주지 않는다).
         """
         notes = []
-        if self.diameter <= 0 or self.height <= 0:
+        if (self.diameter <= 0 and not self.flat) or self.height <= 0:
             notes.append("지름 · 높이는 0 보다 커야 합니다")
         if self.mount_height is not None and self.mount_height < 0:
             notes.append("거치 높이는 0 이상이어야 합니다")
@@ -248,13 +323,25 @@ class Plan:
             notes.append("거치 높이가 비어 geometry 에 싣지 않습니다 — ERUT 는 늘 싣습니다(0 도). RCS 는 0 으로 봅니다")
         if self.plate and not 0 < self.width < math.pi * self.diameter:
             notes.append(f"곡판 가로는 0 초과 π × 지름({math.pi * self.diameter:,.0f}) 미만이어야 합니다")
+        if self.flat and self.width <= 0:
+            notes.append("평판 가로는 0 보다 커야 합니다")
         if self.top and not 0 < self.thickness < self.diameter / 2:
             notes.append(f"벽 두께는 0 초과 지름 / 2({self.diameter / 2:,.0f}) 미만이어야 합니다")
         if self.cell_w <= 0 or self.cell_h <= 0:
             notes.append("구역 가로 · 세로는 0 보다 커야 합니다")
         if self.overlap < 0:
             notes.append("겹침은 0 이상이어야 합니다")
-        if self.pitch_left < 0 or self.pitch_right < 0 or self.pitch_left + self.pitch_right <= 0:
+        rises = self.rises()
+        if rises is None:
+            notes.append("줄마다 오르는 높이는 0 이상의 수를 쉼표로 적고 합이 0 보다 커야 합니다(예: 17, 16, 167) — "
+                         "지금은 좌 · 우 끝 이동높이로 보냅니다")
+        elif rises:
+            counts = [len(self.line_ys(s)) for s in self.sections()]
+            if min(counts) < 2:
+                notes.append("줄 목록이 1줄뿐입니다 — 구역 세로보다 작은 상승이 있어야 합니다(2줄 이상)")
+            elif lines_max and max(counts) > lines_max:
+                notes.append(f"스캔 줄 {max(counts)}개가 장비 한도 {lines_max}줄을 넘습니다(400 E6001, scan_lines_max)")
+        if not rises and (self.pitch_left < 0 or self.pitch_right < 0 or self.pitch_left + self.pitch_right <= 0):
             notes.append("좌 · 우 끝 이동높이는 0 이상이고 합이 0 보다 커야 합니다")
         if self.speed_mm_s is None and self.speed_pct is None:
             notes.append("스캔 속도 · 이동 비율 중 하나는 있어야 합니다")
@@ -273,16 +360,16 @@ class Plan:
         if sections and max(s.y1 for s in sections) > self.surface_height() + 1e-6:
             notes.append(f"위 끝 {max(s.y1 for s in sections):,.0f} mm 가 {'벽 두께' if self.top else '모재 높이'} "
                          f"{self.surface_height():,.0f} 를 넘습니다")
-        if not self.plate and sections and max(s.x0 for s in sections) >= self.surface_width():
+        if not self.panel and sections and max(s.x0 for s in sections) >= self.surface_width():
             notes.append(f"시작 x 가 둘레 {self.surface_width():,.0f} 이상인 구역이 있습니다(시작 x 는 둘레 미만)")
         limit = area_limit or {}
         if limit.get("diameter") in (None, round(self.diameter)):      # 한계는 그 지름에서만 맞는다
             for name, size, key in (("가로", self.cell_w, "max_width"), ("세로", self.cell_h, "max_height")):
                 if limit.get(key) and size > float(limit[key]):
                     notes.append(f"구역 {name} {size:,.0f} mm 가 장비 한도 {float(limit[key]):,.0f} 를 넘습니다(area_limit)")
-        if self.plate and self.cell_w > self.width:
-            notes.append("곡판 구역 가로가 판 가로보다 큽니다")
-        if not self.plate and sections and max(s.x1 for s in sections) > self.surface_width() + 1e-6:
+        if self.panel and self.cell_w > self.width:
+            notes.append(f"{SHAPE_NAMES[self.shape]} 구역 가로가 판 가로보다 큽니다")
+        if not self.panel and sections and max(s.x1 for s in sections) > self.surface_width() + 1e-6:
             notes.append(f"오른쪽 끝 {max(s.x1 for s in sections):,.0f} mm 가 둘레 "
                          f"{self.surface_width():,.0f} 를 넘습니다(이음매를 지나 감깁니다)")
         return notes
@@ -344,6 +431,10 @@ class Requests:
         self.jobs: dict[int, str] = {}
         self._started: set[int] = set()
         self._last_stamp_s = -1
+        #: 장비가 evt/info 에 plan_info 를 알렸으면 True — prepare · start 에 zone_id 를 싣는다(if-0.21).
+        self.with_zone_id = False
+        self._plan_info = ""                    # 마지막에 보낸 배치 — 값이 바뀌면 새 plan_id
+        self._plan_number = 0
 
     def next_req_id(self) -> str:
         self.seq += 1
@@ -369,24 +460,26 @@ class Requests:
 
     def content(self, action: str, plan: Plan, section: Section | None) -> dict:
         c: dict[str, Any] = {"req_id": self.next_req_id()}
+        if action in ("plan_info", "plan_clear"):
+            return {**c, **self._plan_info_content(plan, clear=action == "plan_clear")}
         job_id = self.job_for(action, plan, section.index) if section is not None else ""
         if action == "calibrate":
             c["geometry"] = plan.geometry()
         elif action in ("prepare", "start") and section is not None:
-            scan: dict[str, Any] = {
-                "pitch_left": _int_or_float(plan.pitch_left),
-                "pitch_right": _int_or_float(plan.pitch_right),
-                "overlap": int(plan.overlap),
-            }
+            scan: dict[str, Any] = {"overlap": int(plan.overlap)}
+            if plan.rises():
+                scan["lines"] = plan.lines(section)       # if-0.21 — 실으면 pitch 두 칸은 뺀다
+            else:
+                scan.update(pitch_left=_int_or_float(plan.pitch_left), pitch_right=_int_or_float(plan.pitch_right))
             # if-0.20 — 서로 별개의 값이다. 한쪽으로 다른 쪽을 계산하지 않고, 비운 칸은 싣지 않는다.
             if plan.speed_mm_s is not None:
                 scan["speed_mm_s"] = _int_or_float(plan.speed_mm_s)
             if plan.speed_pct is not None:
                 scan["speed_pct"] = _int_or_float(plan.speed_pct)
             c.update(job_id=job_id, surface=plan.surface,         # area 는 규격이 정수 mm 다
-                     area={"start": {"x": round(section.x0), "y": round(section.y0)},
-                           "end": {"x": round(section.x1), "y": round(section.y1)}},
-                     scan=scan, geometry=plan.geometry())
+                     area=plan.area(section), scan=scan, geometry=plan.geometry())
+            if self.with_zone_id:
+                c["zone_id"] = section.label
             if plan.channels.strip():
                 c["holder"] = {"channel_count": int(plan.channels.strip())}
         elif action == "mark" and section is not None:
@@ -400,6 +493,16 @@ class Requests:
             if action == "pause":
                 c["reason"] = "operator"
         return c
+
+    def _plan_info_content(self, plan: Plan, clear: bool) -> dict:
+        """req/plan_info(if-0.21) — 같은 배치를 다시 보내면 plan_id 가 같고, 값이 바뀌면 새 번호다. 지울 때는 빈 목록."""
+        body: dict[str, Any] = {} if clear else {"surface": plan.surface, "geometry": plan.geometry(),
+                                                 "zones": plan.zones()}
+        key = json.dumps(body, sort_keys=True)
+        if not clear and key != self._plan_info:
+            self._plan_info = key
+            self._plan_number += 1
+        return {"plan_id": f"pl-{time.strftime('%Y%m%d')}-{max(self._plan_number, 1):02d}", "zones": [], **body}
 
     @staticmethod
     def message(content: dict) -> dict:
@@ -506,8 +609,8 @@ class ErutSimApp:
         self.tk, self.ttk = tk, ttk
         self.root = root
         root.title(f"ERUT 시뮬레이터 — MQTT 브릿지 대역 (if-{INTERFACE_VERSION})")
-        root.geometry("1260x960")
-        root.minsize(1100, 860)
+        root.geometry("1280x1000")
+        root.minsize(1100, 900)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.link = MqttLink(self.events)
         self.requests = Requests()
@@ -523,6 +626,7 @@ class ErutSimApp:
         self.scan_speed_max = 0.0
         self.area_limit: dict = {}
         self.shapes: list[str] = []
+        self.lines_max = 0                        # scan_lines_max(if-0.21)
         self.stop_latency_s = STOP_WAIT_S
         self.initialize_stop_latency_s = STOP_WAIT_S
         self._stop_watch: dict | None = None      # pause · abort · resume 뒤 activity 가 바뀌기를 보는 중
@@ -541,6 +645,7 @@ class ErutSimApp:
             "pitch_left": s(value="30"), "pitch_right": s(value="30"), "speed_mm_s": s(value="100"),
             "speed_pct": s(value="100"),
             "channels": s(value="5"), "job_base": s(value="jb00000001"),
+            "line_rises": s(value=""), "mount_type": s(value=MOUNT_TYPES[0]),
         }
         self.heartbeat_on = tk.BooleanVar(value=True)
         self.auto_marker = tk.BooleanVar(value=True)
@@ -608,8 +713,13 @@ class ErutSimApp:
             row=0, column=1, sticky=tk.W)
         ttk.Radiobutton(material, text="원통 상단면", value=SHAPE_TOP, variable=self.v["shape"]).grid(
             row=0, column=2, columnspan=2, sticky=tk.W)
-        self._fields(material, 1, (("지름 diameter", "diameter"), ("높이 height", "height"),
-                                   ("곡판 가로 width", "width"), ("거치 높이(시작 높이)", "mount_height"),
+        ttk.Radiobutton(material, text="평판", value=SHAPE_FLAT, variable=self.v["shape"]).grid(
+            row=1, column=0, sticky=tk.W)
+        ttk.Label(material, text="거치 방식").grid(row=1, column=1, sticky=tk.E)
+        ttk.Combobox(material, textvariable=self.v["mount_type"], values=MOUNT_TYPES, state="readonly",
+                     width=10).grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=(4, 0))
+        self._fields(material, 2, (("지름 diameter", "diameter"), ("높이 height", "height"),
+                                   ("판 가로 width", "width"), ("거치 높이(시작 높이)", "mount_height"),
                                    ("벽 두께(상단면)", "thickness")))
         grid = ttk.LabelFrame(params, text="격자 (구역 = job)", padding=6)
         grid.pack(fill=tk.X, pady=(6, 0))
@@ -621,6 +731,12 @@ class ErutSimApp:
         self._fields(scan, 0, (("왼쪽 끝 이동높이", "pitch_left"), ("오른쪽 끝 이동높이", "pitch_right"),
                                ("스캔 속도 mm/s", "speed_mm_s"), ("이동 속도 비율 %", "speed_pct"), ("홀더 채널 수", "channels"),
                                ("Job ID 시작", "job_base")))
+        # if-0.21 줄 목록 — 넣으면 위의 두 이동높이 대신 scan.lines 를 싣는다.
+        ttk.Label(scan, text="줄마다 오르는 높이").grid(row=3, column=0, sticky=tk.W, pady=2)
+        ttk.Entry(scan, textvariable=self.v["line_rises"]).grid(
+            row=3, column=1, columnspan=3, sticky=tk.EW, padx=(4, 10), pady=2)
+        ttk.Label(scan, text="예: 17, 16, 167 → scan.lines (비우면 좌 · 우 끝 이동높이)", foreground="#666").grid(
+            row=4, column=0, columnspan=4, sticky=tk.W)
         ttk.Label(params, textvariable=self.problem_text, foreground="#b40", wraplength=330,
                   justify=tk.LEFT).pack(fill=tk.X, pady=(6, 0))
         # 현재 값 저장 · 불러오기(2026-11-24) — 브로커 · 모재 · 격자 · 스캔 · 체크박스 전부. 켤 때 저장값을 불러온다.
@@ -687,6 +803,11 @@ class ErutSimApp:
             for c, (label, action) in enumerate(row):
                 ttk.Button(cmd, text=label, command=lambda a=action: self.send(a)).grid(
                     row=r, column=c, padx=3, pady=3, sticky=tk.EW)
+        # if-0.21 구역 배치 알림 — RCS 화면 표시용이라 장비는 움직이지 않는다.
+        zones = ttk.Frame(nav)
+        zones.pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(zones, text="구역 배치 보내기 plan_info", command=lambda: self.send("plan_info")).pack(side=tk.LEFT)
+        ttk.Button(zones, text="배치 지우기", command=lambda: self.send("plan_clear")).pack(side=tk.LEFT, padx=4)
         for c in range(6):
             cmd.columnconfigure(c, weight=1)
         # if-0.17 처음 자리로 거두기 — 팔 · 리프트 · 아웃트리거가 모두 움직이는 명령이라 따로 크게 둔다(2026-12-23).
@@ -749,7 +870,8 @@ class ErutSimApp:
             columns=int(num("columns", 1)), rows=int(num("rows", 1)), overlap=int(num("overlap", 0)),
             pitch_left=num("pitch_left", p.pitch_left), pitch_right=num("pitch_right", p.pitch_right),
             speed_mm_s=optional("speed_mm_s"), speed_pct=optional("speed_pct"), channels=self.v["channels"].get(),
-            job_base=self.v["job_base"].get())
+            job_base=self.v["job_base"].get(), line_rises=self.v["line_rises"].get(),
+            mount_type=self.v["mount_type"].get())
 
     def current(self) -> Section | None:
         sections = self.plan().sections()
@@ -804,14 +926,18 @@ class ErutSimApp:
             fill = "#cfe8c8" if job and job in self.done_jobs else ""
             if current is not None and s.index == current.index:
                 fill = "#ffe08a"
-            outline = "#c0262d" if s.y1 > plan.surface_height() or (plan.plate and s.x1 > width) else "#2d6db0"
+            outline = "#c0262d" if s.y1 > plan.surface_height() or (plan.panel and s.x1 > width) else "#2d6db0"
             a, b = xy(s.x0, s.y0)
             d, e = xy(s.x1, s.y1)
             c.create_rectangle(a, e, d, b, fill=fill, outline=outline, width=2 if fill else 1)
+            if current is not None and s.index == current.index:
+                for line in plan.lines(s):                # 지금 구역의 스캔 줄(if-0.21 줄 목록)
+                    c.create_line(*xy(line["start"]["x"], line["start"]["y"]),
+                                  *xy(line["end"]["x"], line["end"]["y"]), fill="#b06a00")
             if d - a >= 34:
                 c.create_text((a + d) / 2, (b + e) / 2, text=s.label, fill="#223",
                               font=("TkDefaultFont", 9 if d - a >= 60 else 7))
-        if plan.plate:
+        if plan.panel:
             qr, _ = xy(0.0, 0)
             c.create_text(qr + 18, y0 + 12, text="QR (x 0)", fill="#777")
         if plan.mount_height and not plan.top:
@@ -823,13 +949,16 @@ class ErutSimApp:
             shown = job or f"{plan.job_id(current.index)}-t…Z(보낼 때 시각)"
             mount = ("거치 높이 없음(칸 안 실음 — RCS 0)" if plan.mount_height is None
                      else f"거치 높이 {plan.mount_height:,.0f}")
+            lines = plan.lines(current)
+            listed = (f" · 줄 목록 {len(lines)}줄(y {lines[0]['start']['y']:g}~{lines[-1]['start']['y']:g})"
+                      if lines else "")
             self.section_text.set(
                 f"구역 {current.index + 1}/{len(sections)} · {current.label} · job {shown} · "
-                f"x {current.x0:,.0f}~{current.x1:,.0f} · y {current.y0:,.0f}~{current.y1:,.0f} mm{done}\n"
+                f"x {current.x0:,.0f}~{current.x1:,.0f} · y {current.y0:,.0f}~{current.y1:,.0f} mm{listed}{done}\n"
                 f"바닥 기준 높이 {plan.floor_mm(current.y0):,.0f}~{plan.floor_mm(current.y1):,.0f} mm "
                 f"({mount} + {'모재 높이' if plan.top else 'y'} — RCS 가 리프트 · 플랜지 Z 를 정하는 기준)")
-        problems = plan.problems(self.scan_speed_max, self.area_limit)
-        notes = [("곡판: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.plate else "")]
+        problems = plan.problems(self.scan_speed_max, self.area_limit, self.lines_max)
+        notes = [(f"{name}: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.panel else "")]
         self.problem_text.set("\n".join([n for n in notes if n] + [f"⚠ {p}" for p in problems]))
 
     def _click_canvas(self, event) -> None:  # noqa: ANN001
@@ -886,10 +1015,16 @@ class ErutSimApp:
             self._log("error", "장비가 evt/info capabilities 에 initialize 를 선언하지 않았습니다(브릿지라면 보내지 "
                                "않는다) — 시험으로 보냅니다.")
         plan = self.plan()
-        if action in ("calibrate", "prepare", "start") and self.shapes and plan.shape not in self.shapes:
+        if action in ("calibrate", "prepare", "start", "plan_info") and self.shapes and plan.shape not in self.shapes:
             self._log("error", f"장비가 evt/info shapes 에 {plan.shape} 을(를) 선언하지 않았습니다(브릿지라면 보내지 "
                                "않는다) — 시험으로 보냅니다. 501 E6501 이 맞습니다.")
+        needs = ("plan_info" if action in ("plan_info", "plan_clear")
+                 else "scan_lines" if action in ("prepare", "start") and plan.rises() else "")
+        if needs and self.capabilities and needs not in self.capabilities:
+            self._log("error", f"장비가 evt/info capabilities 에 {needs} 를 선언하지 않았습니다(브릿지라면 보내지 "
+                               "않는다) — 시험으로 보냅니다. 501 E6501 이 맞습니다.")
         content = self.requests.content(action, plan, self.current())
+        action = "plan_info" if action == "plan_clear" else action
         payload = Requests.message(content)
         topic = f"{REQ_PREFIX}{action}"
         self.link.publish(topic, payload)
@@ -946,7 +1081,7 @@ class ErutSimApp:
         start = self.current()
         if start is None:
             return
-        steps: list[Callable[[], None]] = [self._auto_query]
+        steps: list[Callable[[], None]] = [self._auto_query, lambda: self._auto_plan_info("plan_info")]
         if not (self.skip_calibrated.get() and self.last_status.get("calibrated") is True):
             steps.append(lambda: self._auto_home_check("calibrate"))
             steps.append(self._auto_calibrate)
@@ -956,6 +1091,7 @@ class ErutSimApp:
             steps.append(lambda i=s.index: self._auto_start_section(i))
         if self.auto_initialize.get():
             steps.append(self._auto_initialize)
+        steps.append(lambda: self._auto_plan_info("plan_clear"))
         self._auto_steps = steps
         self._log("info", f"자동 진행 시작 — 구역 {start.label}부터 {len(plan.sections()) - start.index}개")
         self.status_vars["auto"].set("진행 중")
@@ -996,6 +1132,15 @@ class ErutSimApp:
 
     def _auto_query(self) -> None:
         self._expect("res", "query", self.send("query"), 20, "query 응답")
+
+    def _auto_plan_info(self, action: str) -> None:
+        """if-0.21 — 첫 calibrate 전에 구역 배치를 알리고 검사를 마치면 지운다. 기능을 알린 장비에만.
+
+        답을 기다리지 않는다 — 장비가 거절하거나 답하지 않아도 브릿지는 검사를 막지 않는다(규격).
+        """
+        if "plan_info" in self.capabilities:
+            self.send(action)
+        self._auto_next()
 
     def _auto_home_check(self, before: str) -> None:
         """if-0.14 — 이동을 시키는 명령 직전에 query 로 home 을 본다(브릿지와 같다)."""
@@ -1121,6 +1266,8 @@ class ErutSimApp:
             if timings.get("home_within_ms"):
                 self.home_within_s = float(timings["home_within_ms"]) / 1000.0
             self.capabilities = [str(c) for c in (content.get("capabilities") or [])]
+            self.requests.with_zone_id = "plan_info" in self.capabilities
+            self.lines_max = int(content.get("scan_lines_max") or 0) if "scan_lines" in self.capabilities else 0
             if "home" in self.capabilities:
                 self.home_feature = True
             self._log("info", "   capabilities " + " · ".join(self.capabilities))
@@ -1135,6 +1282,8 @@ class ErutSimApp:
                           + (" — major 가 다릅니다(브릿지는 E7901 로 알린다)" if major else ""))
             if timings:
                 self._log("info", "   timings " + " · ".join(f"{k} {v}" for k, v in timings.items()))
+            if self.lines_max:
+                self._log("info", f"   scan_lines_max {self.lines_max}")
             if self.area_limit:
                 self._log("info", "   area_limit " + " · ".join(f"{k} {v}" for k, v in self.area_limit.items()))
             self._schedule_redraw()                       # 최고 속도 · 구역 한도로 다시 견준다
@@ -1151,6 +1300,8 @@ class ErutSimApp:
             text += f" {error.get('code', '')} {error.get('name', '')} — {error.get('detail', '')}"
             if error.get("cause"):
                 text += f" · cause {error['cause']}"            # if-0.18 E1003 · E1004
+            if error.get("max_lines"):
+                text += f" · max_lines {error['max_lines']}"    # if-0.21 줄 목록이 너무 길다
         if tail == "res" and action == "start" and content.get("contact_mode") == "none":
             # if-0.16 — 비접촉(허공 시험) 구역: 브릿지는 밀착 없이 기록하고 물은 attached 일 때만 켠다.
             text += " · 비접촉(contact_mode none)"

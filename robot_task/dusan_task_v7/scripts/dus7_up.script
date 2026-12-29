@@ -1,6 +1,6 @@
 # =============================================================================
 #  dus7_up.script — dusan_v7
-#  다음 줄로 상승한다 — 균등 피치, 또는 ERUT 좌·우 끝 이동높이(if-0.12)
+#  다음 줄로 상승한다 — 균등 피치, ERUT 좌·우 끝 이동높이(if-0.12), 또는 ERUT 줄 목록(if-0.21)
 #  바닥 근처(모재 아래 끝에서 up_clear_h 안)에서는 벽에서 up_clear_d 만큼 물러섰다 올라가 다시 붙는다
 #
 #  펜던트에서 "9_up" 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
@@ -40,7 +40,14 @@ up_y0 = row_y
 # 값이다 — pass_r(왼 -> 오)을 끝내면 dir_sign = -1(오른쪽 끝, pitch_r), pass_l 을
 # 끝내면 dir_sign = 1(왼쪽 끝, pitch_l). 위 끝을 넘으면 위 끝까지로 줄인다(dus7_init).
 # 아니면 예전처럼 균등 피치(row_idx * pitch)다.
-if (pitch_lr == 1):
+# ERUT 줄 목록(pitch_lr = 2, if-0.21)이면 다음 줄(row_idx 번째, 0 부터)의 높이를 367 부터 읽어 그대로 쓴다.
+if (pitch_lr == 2):
+  up_rise = read_port_register(367 + row_idx, True) * 0.1 - row_y
+  if (up_rise < 0):
+    up_rise = 0
+  end
+  row_y = row_y + up_rise
+elif (pitch_lr == 1):
   if (dir_sign < 0):
     up_rise = pitch_r
   else:

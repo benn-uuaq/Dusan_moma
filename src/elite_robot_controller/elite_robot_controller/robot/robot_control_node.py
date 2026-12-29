@@ -256,6 +256,9 @@ class RobotControlNode(Node):
         # 앞에 보내고, 태스크는 266 = 1 일 때 work_area 와 같이 읽는다.
         self.create_subscription(
             Float32MultiArray, 'robot/command/scan_pitch', self.cb_scan_pitch, 10)
+        # ERUT 스캔 줄 목록 [0.1 mm, 첫 줄 기준] -> 366(줄 수) · 367~381 (if-0.21, 2026-12-29). 빈 목록 = 없음.
+        self.create_subscription(
+            Float32MultiArray, 'robot/command/scan_lines', self.cb_scan_lines, 10)
         # 리프트 대신 팔을 들어 스캔할 높이 [mm] -> 358 (2026-11-09). 플래그는 work_area 가 세운다.
         self.create_subscription(
             Int32, 'robot/command/scan_z_offset', self.cb_scan_z_offset, 10)
@@ -698,7 +701,7 @@ class RobotControlNode(Node):
         'linear_speed', 'speed_ratio', 'scan_speed_ratio', 'scan_probe_speed',
         'home_joint', 'home_src', 'standby_joint', 'start_pose', 'pose_src',
         'work_area', 'param_src', 'scan_pitch', 'scan_z_offset', 'scan_y_base',
-        'start_z', 'mark_target'})
+        'scan_line_count', 'scan_lines', 'start_z', 'mark_target'})
     #: 태스크가 실행 중으로 이만큼 이어진 뒤에 본다 [s].
     CONFIRM_AFTER_S = 2.0
 
@@ -921,6 +924,28 @@ class RobotControlNode(Node):
     def cb_scan_pitch(self, msg):
         """좌·우 끝 이동높이 [0.1 mm] 두 개를 356 · 357 에 쓴다(플래그는 work_area 가 세운다)."""
         success, message = self.write_pose('scan_pitch', list(msg.data))
+        if not success:
+            self._write_failed(message)
+
+    def cb_scan_lines(self, msg):
+        """스캔 줄 높이 목록 [0.1 mm] 을 367~381 에, 줄 수를 366 에 쓴다(v7 태스크, if-0.21 scan.lines).
+
+        줄 수를 먼저 0 으로 지우고 높이를 다 쓴 뒤 마지막에 쓴다 — 도중에 실패하면 줄 목록이 없는 것이 되고,
+        반쯤 쓰인 목록으로 훑지 않는다. 자리보다 긴 목록은 쓰지 않는다. 남는 자리는 0 이다.
+        """
+        heights = list(msg.data)
+        if not heights and not self.registers.write_entry('scan_line_count').available:
+            return
+        success, message = self.write_register('scan_line_count', 0)
+        if success and heights:
+            room = self.registers.write_entry('scan_lines').count
+            if len(heights) > room:
+                success, message = False, f"[scan_lines] 줄이 {len(heights)}개입니다 — {room}개까지 됩니다"
+            else:
+                success, message = self.write_pose(
+                    'scan_lines', heights + [0.0] * (room - len(heights)))
+            if success:
+                success, message = self.write_register('scan_line_count', len(heights))
         if not success:
             self._write_failed(message)
 

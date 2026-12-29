@@ -76,6 +76,7 @@ ros2 run elite_robot_controller robot_control_node --ros-args -p register_map:=/
 | `write.work_area` | 256~259 | 작업 영역 [너비, 높이, 스캐너높이, 겹침] mm. **정수 mm 그대로** 저장한다(`kind: "raw"`, 0.1mm 아님) |
 | `write.param_src` | 266 | 1이면 태스크가 256~259의 작업 영역을 쓴다 |
 | `write.scan_pitch` | 356~357 | ERUT 왼쪽 끝 · 오른쪽 끝 이동높이 [0.1 mm] (if-0.12 `scan.pitch_left` · `pitch_right`). 둘 다 0 이면 태스크가 고르게 나눈다 |
+| `write.scan_line_count` · `scan_lines` | 366 · 367~381 | ERUT 스캔 줄 목록(if-0.21 `scan.lines`) — 줄 수(0 = 없음, 최대 15)와 줄마다의 높이 [0.1 mm, 첫 줄 기준]. 토픽 `robot/command/scan_lines` 하나로 받아 줄 수를 마지막에 쓴다 |
 | `write.scan_z_offset` | 358 | 팔을 들어 스캔할 높이 [mm] — 리프트 대신 시작 자세를 올린다(2026-11-09). 음수는 0 |
 | `write.scan_y_base` | 359 | 이번 구역 아래 끝 높이 — 모재 아래 끝에서 [mm](2026-11-23). 태스크가 바닥 근처(`up_clear_h` 안) 줄 바꿈에서 벽에서 `up_clear_d` 만큼 물러섰다 오른다. 음수는 0 |
 
@@ -112,6 +113,7 @@ ros2 run elite_robot_controller robot_control_node --ros-args -p register_map:=/
 | 토픽 (`std_msgs/Float32MultiArray`) | `robot/command/home_joint` | `home_joint` |
 | 토픽 (`std_msgs/Float32MultiArray`) | `robot/command/start_pose` | `start_pose` |
 | 토픽 (`std_msgs/Float32MultiArray`) | `robot/command/work_area` | `work_area` (성공 시 `param_src`도 1로 세운다) |
+| 토픽 (`std_msgs/Float32MultiArray`) | `robot/command/scan_lines` | `scan_line_count` · `scan_lines` (빈 목록 = 줄 목록 없음, `work_area` 바로 앞) |
 | 토픽 (`std_msgs/Float32MultiArray`) | `robot/command/scan_pitch` | `scan_pitch` (RCS 가 `work_area` 바로 앞에 보낸다) |
 | 토픽 (`std_msgs/Int32`) | `robot/command/scan_z_offset` | `scan_z_offset` (구역마다 리프트를 정할 때 · 마킹 전 0) |
 | 토픽 (`std_msgs/Int32`) | `robot/command/scan_y_base` | `scan_y_base` (구역마다 — 구역 아래 끝의 모재 높이 mm) |

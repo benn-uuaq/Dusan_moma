@@ -676,6 +676,36 @@ def test_scan_pitch_goes_to_356_and_357_as_tenths_of_a_mm():
     assert node.robot_modbus.writes == [(356, 0), (357, 400)]
 
 
+def test_scan_lines_go_to_367_and_the_count_is_written_last():
+    """ERUT 스캔 줄 목록(if-0.21) — 366 을 0 으로 지우고 높이 15 칸, 마지막에 줄 수. 빈 목록은 0 만."""
+    import os
+    source = os.path.join(os.path.dirname(__file__), "..", "config", "modbus_registers.json")
+    registers = register_map.load(source)
+    count, heights = registers.write_entry("scan_line_count"), registers.write_entry("scan_lines")
+    assert (count.address, heights.address, heights.count, heights.kind) == (366, 367, 15, "raw")
+
+    node = make_node(map_data={
+        "scale": {"position_per_count": 0.1, "rotation_per_count": 1.0},
+        "read": {},
+        "write": {"scan_line_count": {"address": 366, "count": 1},
+                  "scan_lines": {"address": 367, "count": 15, "kind": "raw"}},
+    })
+    node.cb_scan_lines(FakeMessageList([0.0, 170.0, 333.0]))
+    assert node.robot_modbus.writes == (
+        [(366, 0), (367, 0), (368, 170), (369, 333)]
+        + [(a, 0) for a in range(370, 382)] + [(366, 3)])
+
+    node.robot_modbus.writes.clear()
+    node.cb_scan_lines(FakeMessageList([]))
+    assert node.robot_modbus.writes == [(366, 0)]
+
+    failed = []
+    node._write_failed = failed.append
+    node.robot_modbus.writes.clear()
+    node.cb_scan_lines(FakeMessageList([float(k) for k in range(16)]))
+    assert node.robot_modbus.writes == [(366, 0)] and "15" in failed[0], "자리보다 길면 쓰지 않는다"
+
+
 def test_scan_z_offset_goes_to_358_in_mm_and_never_below_zero():
     """리프트 대신 팔을 들어 스캔할 높이(2026-11-09) — mm 그대로 358 에. 음수는 0."""
     import os

@@ -1087,6 +1087,7 @@ class OperatorWindow(QMainWindow):
         # 100 % 스캔 속도 = 홀더 중심이 검사면을 지나는 속도(if-0.15) — 모재 지름 · 홀더에 따라 다르다.
         self.erut_session.scan_speed_max = self._scan_speed_max
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
+        self.erut_session.scan_lines_blocker = self._scan_lines_blocker
         self.erut_session.motion_remain = self._segment_remain_mm
         self.erut_session.zone_reach_blocker = self._zone_reach_blocker
         # Cobot 설정 「논센서 태스크」 = 비접촉(허공 시험) — start 답에 contact_mode none(if-0.16 Q-60).
@@ -1473,7 +1474,7 @@ class OperatorWindow(QMainWindow):
         self.retractor.arrived.connect(seq.retracted)
 
         # 로봇: 셀 치수는 한 번만, play는 셀마다.
-        seq.work_area_requested.connect(self._send_work_area)
+        seq.work_area_requested.connect(self._send_job_work_area)
         seq.robot_start_requested.connect(self._start_robot_scan)
         seq.robot_stop_requested.connect(self._stop_robot_scan)
         seq.robot_pause_requested.connect(self._pause_robot_scan)
@@ -1482,6 +1483,7 @@ class OperatorWindow(QMainWindow):
         seq.robot_resume_requested.connect(self._resume_robot_scan)
         self.ros_status.scan_state_changed.connect(seq.handle_scan_state)
         self.ros_status.scan_state_changed.connect(self._handle_probe_error)
+        self.ros_status.scan_state_changed.connect(self._check_scan_lines_taken)
         self.ros_status.scan_state_changed.connect(self._handle_alive)
         self.ros_status.scan_state_changed.connect(self._handle_origin_wait)
         self.ros_status.scan_state_changed.connect(self._handle_vehicle_wait)
@@ -1927,18 +1929,30 @@ class OperatorWindow(QMainWindow):
                 f"최대값 {limit:.0f} mm 로 줄여 진행합니다.")
         return limit
 
+    #: 지금 작업의 ERUT 스캔 줄 목록(if-0.21 scan.lines) — 줄 높이 [mm, 첫 줄 기준]. 없으면 ().
+    _line_heights: tuple[float, ...] = ()
+
+    def _send_job_work_area(self, *values: float) -> None:
+        """시퀀서가 구역을 시작했다 — 그 구역의 줄 목록(있으면)과 함께 작업 영역을 보낸다."""
+        plan = self.sequencer.plan
+        self._send_work_area(*values, line_heights=tuple(getattr(plan, "line_heights", None) or ()))
+
     def _send_work_area(
         self, width_mm: float, height_mm: float, scan_h_mm: float,
         overlap_mm: float, radius_mm: float = 0.0,
         eoat_w_mm: float = 0.0, eoat_h_mm: float = 0.0,
         eoat_type: float = 0.0,
         pitch_left: float | None = None, pitch_right: float | None = None,
+        line_heights: tuple[float, ...] | None = None,
     ) -> None:
         """셀 치수와 호 정보를 로봇(레지스터 256~264)과 저장소에 반영한다.
 
         좌 · 우 끝 상승(`pitch_left` · `pitch_right`, if-0.12)을 주지 않으면(None) 지금
         값을 그대로 잇는다 — ERUT 에서 마지막으로 받은 값이 RCS 「검사 시작」까지 남는다
         (2026-11-12). 0 이상 두 값이면 그 값으로, 음수 · 합 0 이면 「자동」(고르게 나눔)으로.
+
+        스캔 줄 목록(`line_heights`, if-0.21)은 그 구역에만 쓴다 — 주지 않으면 작업 중에는 지금 목록을
+        잇고(도중에 다시 보내도 경로가 안 바뀌게), 작업 중이 아니면 비운다.
 
         `width_mm` 은 **호 길이**다(현이 아니다). 로봇이 반지름과 함께
         현을 계산해 호 세 점을 만든다. `radius_mm` 은 벽 바깥 반지름이고, 주지
@@ -1959,6 +1973,10 @@ class OperatorWindow(QMainWindow):
         }
         self._show_eoat_choice(eoat_type)
         width_mm = self._clamp_work_width(width_mm, radius_mm, eoat_w_mm)
+        if line_heights is not None:
+            self._line_heights = tuple(line_heights)
+        elif not self._job_running():
+            self._line_heights = ()
         side = self._set_side_pitch(pitch_left, pitch_right)
         self.main_screen.set_work_area(width_mm, height_mm, scan_h_mm, overlap_mm,
                                        eoat_w_mm, radius_mm)
@@ -2059,7 +2077,12 @@ class OperatorWindow(QMainWindow):
         # 상승은 어차피 위 끝에서 잘리므로 높이로 줄여 16bit 칸에 담는다.
         # 줄 높이는 그 값으로 정해진다 — 로봇 태스크와 같은 규칙으로 미리 구해 화면 ·
         # ERUT 위치 계산에 쓴다(job_sequencer.scan_row_heights).
-        if pitch_left >= 0 and pitch_right >= 0:
+        # ERUT 줄 목록(if-0.21)이 있으면 그 높이가 먼저다 → 366 · 367~381. 0.1 mm 로 보낸다.
+        self._pending_scan_lines = [round(h * 10) for h in self._line_heights]
+        if self._line_heights:
+            self._pending_scan_pitch = [0, 0]
+            self._robot_row_heights = list(self._line_heights)
+        elif pitch_left >= 0 and pitch_right >= 0:
             top = max(float(height_mm), 0.0)
             self._pending_scan_pitch = [round(min(pitch_left, top) * 10),
                                         round(min(pitch_right, top) * 10)]
@@ -2068,7 +2091,8 @@ class OperatorWindow(QMainWindow):
         else:
             self._pending_scan_pitch = [0, 0]
             self._robot_row_heights = None
-        self.main_screen.rect_view.set_row_heights(self._robot_row_heights)
+        self.main_screen.rect_view.set_row_heights(
+            self._robot_row_heights, "ERUT 줄 목록" if self._line_heights else "ERUT 좌·우 이동높이")
         self._pending_work_area = values
         # 로봇이 다음 play 에서 읽을 값. 스캔 시작 전에 0 이 없는지 본다.
         self._robot_work_area = values
@@ -2100,6 +2124,7 @@ class OperatorWindow(QMainWindow):
 
     def _send_work_area_now(self, values: list) -> None:
         self._send_scan_pitch()
+        self._send_scan_lines()
         if self.ros_status.send_pose("work_area", values):
             self._pending_work_area = None
             self.main_screen.clear_error("M2002")       # 못 보냈다던 빨간 줄은 보냈으면 지운다
@@ -2120,6 +2145,59 @@ class OperatorWindow(QMainWindow):
         if not any(values) and not self.ros_status.writable("scan_pitch"):
             return
         self.ros_status.send_pose("scan_pitch", values)
+
+    def _send_scan_lines(self) -> None:
+        """스캔 줄 목록(366 · 367~381)을 작업 영역보다 먼저 보낸다. 없으면 빈 목록을 보내 지난 구역 것을 지운다."""
+        values = getattr(self, "_pending_scan_lines", None) or []
+        if not values and not self.ros_status.writable("scan_lines"):
+            return                              # 줄 목록 칸을 모르는 옛 제어 노드 — 지울 것도 없다
+        self.ros_status.send_pose("scan_lines", values)
+
+    #: 스캔 줄 목록(366 · 367~381)을 읽는 로봇 태스크 판(2026-12-29).
+    SCAN_LINES_TASKS = frozenset({"dusan_v7"})
+
+    def _scan_lines_blocker(self) -> str:
+        """ERUT 스캔 줄 목록(scan.lines)을 지금 못 쓰면 그 까닭(→ 501 E6501 detail). 쓰면 ""."""
+        version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
+        if version not in self.SCAN_LINES_TASKS:
+            return (f"로봇 태스크 {version} 는 스캔 줄 목록(scan.lines)을 쓰지 못합니다 — "
+                    f"{', '.join(sorted(self.SCAN_LINES_TASKS))} 로 바꿔야 합니다")
+        if self.ros_status.lacks_write("scan_lines"):
+            return ("로봇 제어 노드가 스캔 줄 목록 칸(레지스터 366 ~ 381)을 모릅니다 — "
+                    "RCS PC 에서 colcon build 를 다시 해야 합니다")
+        return ""
+
+    #: 로봇이 줄 목록과 다른 경로를 알리는 값이 이만큼 이어지면 세운다 — 방금 튼 태스크가 지난 구역 값을
+    #: 지우기 전 한두 번은 봐준다(로봇 상태는 0.1 초마다 온다).
+    SCAN_LINES_MISMATCH_LIMIT = 5
+
+    def _check_scan_lines_taken(self, values: list) -> None:
+        """줄 목록 구역에서 로봇이 그 목록을 받았는지 3점 측정 중에(벽을 훑기 전에) 확인한다.
+
+        로봇에 올라간 태스크가 옛 판이면 366 을 모르고 구역을 고르게 나눠 훑는다 — ERUT 계획과 다른 경로가
+        말없이 검사된다. 태스크가 시작하며 내는 줄 수(292)와 가장 큰 상승(296, 0.1 mm)을 목록과 견준다.
+        고르게 나눈 줄이 둘 다 맞으면 목록도 고른 간격이라 같은 경로다.
+        """
+        plan = self.sequencer.plan
+        heights = list(getattr(plan, "line_heights", None) or []) if self._job_running() else []
+        if (not heights or self.mark_runner.running or len(values) <= 6
+                or int(values[0]) not in self._CONTACT_ARM_STATES
+                or getattr(self, "_robot_task_state", 0) != self._TASK_STATE_RUNNING):
+            self._scan_lines_mismatch = 0
+            return
+        rise = max(b - a for a, b in zip(heights, heights[1:]))
+        if int(values[2]) == len(heights) and abs(int(values[6]) - rise * 10) <= 1:
+            self._scan_lines_mismatch = 0
+            return
+        self._scan_lines_mismatch = getattr(self, "_scan_lines_mismatch", 0) + 1
+        if self._scan_lines_mismatch != self.SCAN_LINES_MISMATCH_LIMIT:
+            return
+        text = (f"로봇이 ERUT 스캔 줄 목록을 받지 않아 멈췄습니다 — 보낸 줄 {len(heights)}개, 로봇이 훑으려는 줄 "
+                f"{int(values[2])}개. 로봇의 태스크(dusan_v7)가 최신인지 확인하세요")
+        self.main_screen.show_activity(text)
+        self._add_alarm("E9211", text)
+        self.erut_session.raise_error({"code": "E9211", "name": "SCAN_LINES_NOT_APPLIED", "level": "stop",
+                                       "recovery": "reset_required", "detail": text})
 
     #: 좌·우 끝 이동높이(356 · 357)를 읽는 로봇 태스크 판.
     SIDE_PITCH_TASKS = frozenset({"dusan_v6", "dusan_v7"})
@@ -2241,6 +2319,7 @@ class OperatorWindow(QMainWindow):
 
     def _apply_task_choice(self, label: str, what: str) -> None:
         self._save_robot_task()
+        self.erut_session.refresh_info()        # 태스크 판에 따라 scan_lines 기능을 넣고 뺀다
         pushed = self._push_task_paths()
         busy = (self.sequencer.state not in (
             SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
@@ -4605,6 +4684,7 @@ class OperatorWindow(QMainWindow):
                 cobot_screen.set_task_version(self._task_version)
                 # 목록에 없는 값이었으면 화면이 기본값으로 둔다 — 그 값을 따른다.
                 self._task_version = cobot_screen.task_version()
+            self.erut_session.refresh_info()
             self._push_task_paths()
             return
         if scope == "inspection_target":
@@ -5859,7 +5939,8 @@ class OperatorWindow(QMainWindow):
         # 보통은 펜던트에서 값을 직접 바꿨을 때만 난다.
         # v7(2026-12-22) — RCS 생존 신호(364)가 15 초 멈춰 로봇이 스스로 섰다.
         10: ("E9110", "RCS_SIGNAL_LOST", "RCS 신호가 끊겨 로봇이 스스로 멈췄습니다 — RCS PC · 로봇 통신을 확인하세요", {}),
-        9: ("E9109", "SCAN_ROWS_OVER_LIMIT", "줄 수가 로봇 한도(200 줄)를 넘어 멈췄습니다 — 구역 높이·이동높이를 확인하세요", {}),
+        9: ("E9109", "SCAN_ROWS_OVER_LIMIT", "줄 수가 로봇 한도를 넘었거나 스캔 줄 목록이 맞지 않아 멈췄습니다 — "
+            "구역 높이·이동높이·줄 목록을 확인하세요", {}),
     }
 
     def _handle_probe_error(self, values: list) -> None:

@@ -234,8 +234,12 @@ class RectWorkView(QWidget):
             self._radius_mm = radius_mm
         self.update()
 
-    def set_row_heights(self, heights: list[float] | None) -> None:
-        """ERUT 좌·우 끝 이동높이(if-0.12)로 정한 줄 높이 [mm]. None 이면 균등 분할."""
+    #: 줄 높이를 무엇이 정했나 — 치수 글에 적는다.
+    _row_source = "ERUT 좌·우 이동높이"
+
+    def set_row_heights(self, heights: list[float] | None, source: str = "ERUT 좌·우 이동높이") -> None:
+        """ERUT 가 정한 줄 높이 [mm] — 좌·우 끝 이동높이(if-0.12) 또는 줄 목록(if-0.21). None 이면 균등 분할."""
+        self._row_source = source
         self._row_heights = list(heights) if heights else None
         self.update()
 
@@ -401,7 +405,7 @@ class RectWorkView(QWidget):
             QRectF(text_area.x(), text_area.y() + 22 + start_line, text_area.width(), 40),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
             f"{plan['width']:.0f} × {plan['height']:.0f} mm  "
-            + (f"(ERUT 좌·우 이동높이)\n최대 상승 {plan['pitch']:.1f} mm  {plan['rows']} 행"
+            + (f"({self._row_source})\n최대 상승 {plan['pitch']:.1f} mm  {plan['rows']} 행"
                if self._row_heights else
                f"(덮는 높이 {plan['scan_h']:.0f} / 겹침 {plan['overlap']:.1f} mm 자동)\n"
                f"피치 {plan['pitch']:.1f} mm  {plan['rows']} 행"),

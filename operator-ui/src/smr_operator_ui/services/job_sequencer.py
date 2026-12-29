@@ -152,6 +152,9 @@ class GridPlan:
     # 로봇이 탐촉자 유효 높이(scan_h)로 구역 세로를 고르게 나눈다.
     pitch_left: float | None = None
     pitch_right: float | None = None
+    # ERUT 스캔 줄 목록(if-0.21 scan.lines)의 줄 높이 [mm, 첫 줄 기준]. 있으면 pitch_* 는 None 이고
+    # 이 높이를 그대로 훑는다(services/scan_lines).
+    line_heights: tuple[float, ...] | None = None
 
     @property
     def has_side_pitch(self) -> bool:
@@ -159,7 +162,9 @@ class GridPlan:
         return self.pitch_left is not None and self.pitch_right is not None
 
     def row_heights(self) -> list[float] | None:
-        """좌·우 이동높이로 정한 줄 높이(로봇 단위로 맞춘 값). 없으면 None."""
+        """ERUT 가 정한 줄 높이(줄 목록 또는 좌·우 이동높이, 로봇 단위로 맞춘 값). 없으면 None."""
+        if self.line_heights:
+            return list(self.line_heights)
         if not self.has_side_pitch:
             return None
         return scan_row_heights(round(self.cell_height), round(self.pitch_left * 10) / 10,

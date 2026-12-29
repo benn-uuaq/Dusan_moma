@@ -45,6 +45,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
@@ -55,6 +56,7 @@ from smr_operator_ui.services.erut_errors import make_error
 from smr_operator_ui.services.job_sequencer import (
     SCAN_ROW_LIMIT, GridPlan, SequencerState, cell_label, scan_row_heights,
 )
+from smr_operator_ui.services.scan_lines import SCAN_LINES_MAX, read_scan_lines
 from smr_operator_ui.services.zone_plan import ZonePlan, read_zones, zone_id_of
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
@@ -431,6 +433,9 @@ class ErutSession(QObject):
         self.scan_speed_max: Callable[..., float] = lambda *_a, **_k: float(SCAN_SPEED_MAX)
         # 좌·우 끝 이동높이(if-0.12)를 지금 로봇 태스크가 못 쓰면 그 까닭, 쓰면 "".
         self.side_pitch_blocker: Callable[[], str] = lambda: ""
+        # 스캔 줄 목록(if-0.21 scan.lines)을 지금 로봇 태스크가 못 쓰면 그 까닭, 쓰면 "". 까닭이 있으면
+        # evt/info 의 scan_lines 기능 · scan_lines_max 를 빼고 501 로 거절한다.
+        self.scan_lines_blocker: Callable[[], str] = lambda: ""
         # 그 구간(277)에서 움직일 남은 거리 [mm] — 재개할 때 evt/motion 에 다시 싣는다.
         self.motion_remain: Callable[[int], float | None] = lambda _segment: None
         # 구역(아래 끝 y, 세로)을 리프트 · 로봇 팔로 닿을 수 없으면 그 까닭, 닿으면 "".
@@ -541,10 +546,11 @@ class ErutSession(QObject):
         self._publish_contact()
 
     def _info_content(self) -> dict:
+        scan_lines = not self.scan_lines_blocker()
         content: dict[str, Any] = {
             "interface_version": INTERFACE_VERSION,
             "vendor": VENDOR, "model": MODEL, "device_type": DEVICE_TYPE,
-            "capabilities": list(CAPABILITIES) + (
+            "capabilities": list(CAPABILITIES) + (["scan_lines"] if scan_lines else []) + (
                 ["battery", "charging"] if self.battery_state() else []),
             # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
             "shapes": list(SHAPES),
@@ -555,6 +561,8 @@ class ErutSession(QObject):
                 "scan_speed_max_mm_s": self._speed_top(),
             },
         }
+        if scan_lines:
+            content["scan_lines_max"] = SCAN_LINES_MAX      # 한 구역에 받는 줄 수(if-0.21 Q-91)
         home_ms = int(self.home_within_ms() or 0)
         if home_ms > 0:
             # 이동 명령 전에 ERUT 가 home 을 기다리는 시간(if-0.7 탭8 69행).
@@ -1401,14 +1409,26 @@ class ErutSession(QObject):
         `_fits_origin` 이 한다. geometry 가 통째로 없으면 받는다(견주지 않는다 — if-0.13).
         """
         scan = content.get("scan")
-        if isinstance(scan, dict) and "lines" in scan:
-            # 줄 목록(if-0.21 제안, Q-91)은 아직 못 한다 — 줄 간격이 없다는 400 보다 이 답이 맞다.
-            self._refuse(req_id, action, E.NOT_IMPLEMENTED, "scan.lines(스캔 줄 목록)는 아직 지원하지 않습니다")
-            return None
+        with_lines = isinstance(scan, dict) and "lines" in scan
+        if with_lines:
+            blocker = self.scan_lines_blocker()
+            if blocker:
+                # 줄 목록을 못 하는 로봇 태스크다 — 줄 간격이 없다는 400 보다 이 답이 맞다.
+                self._refuse(req_id, action, E.NOT_IMPLEMENTED, blocker)
+                return None
         plan, reason = self._read_plan(content)
         if plan is None:
             self._refuse(req_id, action, E.BAD_REQUEST, reason)
             return None
+        cannot = ""
+        if with_lines:
+            lines = read_scan_lines(scan, (plan.origin_x, plan.origin_y, plan.origin_x + plan.cell_width,
+                                           plan.origin_y + plan.cell_height))
+            if lines.reason:
+                self._refuse(req_id, action, E.BAD_REQUEST, lines.reason, **lines.fields)
+                return None
+            cannot = lines.unsupported             # 값은 맞지만 못 하는 줄 — 400 을 다 본 뒤 501
+            plan = replace(plan, line_heights=lines.heights)
         surface = str(content.get("surface", "")).strip()
         raw = content.get("geometry")
         surfaces = (TOP_SURFACES if isinstance(raw, dict) and raw.get("shape") == SHAPE_CYLINDER_TOP
@@ -1435,8 +1455,8 @@ class ErutSession(QObject):
             return None
         if geometry is not None:
             self._note_outside_material(action, plan, geometry)
-        if code:
-            self._refuse(req_id, action, code, reason)
+        if code or cannot:
+            self._refuse(req_id, action, code or E.NOT_IMPLEMENTED, reason if code else cannot)
             return None
         return plan, geometry
 
@@ -2274,6 +2294,7 @@ class ErutSession(QObject):
 
             area : { start:{x,y}, end:{x,y} }   검사면 좌표 mm — end 가 start 보다 커야 한다
             scan : { pitch_left, pitch_right, overlap, speed_mm_s?, speed_pct? }
+                   pitch_* 대신 lines(스캔 줄 목록, if-0.21)가 올 수 있다 — `_parsed_plan` 이 읽는다.
 
         **구간 하나 = job 하나.** 크기와 위치는 area 가 정한다. 반지름(검사 대상
         바깥 지름 / 2)·검사장비 종류는 RCS 설정에서 채운다(app.py
@@ -2312,9 +2333,11 @@ class ErutSession(QObject):
         overlap = float(raw)
         if overlap < 0:
             return None, "scan.overlap 은 0 이상이어야 합니다"
-        pitches, reason = self._read_side_pitch(scan, y1 - y0)
-        if reason:
-            return None, reason
+        pitches: tuple[float | None, float | None] = (None, None)
+        if "lines" not in scan:
+            pitches, reason = self._read_side_pitch(scan, y1 - y0)
+            if reason:
+                return None, reason
         return GridPlan(
             column_count=1, row_count=1,
             cell_width=x1 - x0, cell_height=y1 - y0,

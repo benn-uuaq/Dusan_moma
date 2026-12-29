@@ -1,4 +1,4 @@
-"""ERUT if-0.21 — 구역 배치(req/plan_info)와 아직 못 하는 모양 · 줄 목록의 거절 번호(2026-12-29)."""
+"""ERUT if-0.21 — 구역 배치(req/plan_info)· 스캔 줄 목록(scan.lines)과 아직 못 하는 모양의 거절 번호(2026-12-29)."""
 
 import pytest
 from test_erut_session import AREA, SCAN, session  # noqa: F401 — session 은 픽스처
@@ -92,7 +92,6 @@ TOP = {"shape": "cylinder_top", "diameter": 1690, "height": 2000, "thickness": 2
     ({"geometry": TOP, "surface": "top"}, 501),
     ({"geometry": TOP, "surface": "outer"}, 400),          # 상단면은 top 과 짝이다
     ({"geometry": GEOMETRY, "surface": "top"}, 400),
-    ({"scan": {"overlap": 20, "speed_mm_s": 40, "lines": [rect(0, 0, 600, 0), rect(600, 17, 0, 17)]}}, 501),
 ])
 def test_what_the_device_cannot_do_yet(session, extra, status):  # noqa: F811
     s, client, _seq = session
@@ -104,3 +103,45 @@ def test_what_the_device_cannot_do_yet(session, extra, status):  # noqa: F811
     if status == 501 and "geometry" in extra:
         s.handle_request("calibrate", {"req_id": "c1", "geometry": extra["geometry"]})
         assert client.res[-1]["status_code"] == 501
+
+
+LINES = {"overlap": 20, "speed_mm_s": 40,
+         "lines": [rect(0, 0, 600, 0), rect(600, 17, 0, 17), rect(0, 200, 600, 200)]}
+LINES_AREA = rect(0, 0, 600, 200)
+
+
+def ask(s, client, action="prepare", scan=LINES, req_id="p1", **extra):
+    s.handle_request(action, {"req_id": req_id, "job_id": "jb1", "surface": "outer", "area": LINES_AREA,
+                              "scan": scan, **extra})
+    return client.res[-1]
+
+
+def test_scan_lines_are_taken_as_sent(session):  # noqa: F811
+    s, client, seq = session
+    info = s._info_content()
+    assert "scan_lines" in info["capabilities"] and info["scan_lines_max"] == 15
+    assert ask(s, client)["status_code"] == 202
+    assert s._plan.line_heights == (0.0, 17.0, 200.0) and not s._plan.has_side_pitch
+    assert s._plan.row_heights() == [0.0, 17.0, 200.0]
+
+
+def test_scan_lines_refusals(session):  # noqa: F811
+    s, client, _seq = session
+    both = ask(s, client, scan={**LINES, "pitch_left": 0, "pitch_right": 17}, req_id="p1")
+    assert (both["status_code"], both["error"]["code"]) == (400, "E6001")
+    many = {**LINES, "lines": LINES["lines"] * 6}
+    answer = ask(s, client, scan=many, req_id="p2")
+    assert answer["status_code"] == 400 and answer["error"]["max_lines"] == 15
+    right_first = {**LINES, "lines": [rect(600, 0, 0, 0), rect(0, 200, 600, 200)]}
+    assert ask(s, client, scan=right_first, req_id="p3")["status_code"] == 501
+    # 400 을 다 본 뒤 501 이다 — 속도가 틀렸으면 그 답이 먼저다.
+    assert ask(s, client, scan={**right_first, "speed_mm_s": -1}, req_id="p4")["status_code"] == 400
+
+
+def test_a_robot_task_without_the_list_refuses_it_and_does_not_announce_it(session):  # noqa: F811
+    s, client, _seq = session
+    s.scan_lines_blocker = lambda: "로봇 태스크 dusan_v6 는 못 씁니다"
+    info = s._info_content()
+    assert "scan_lines" not in info["capabilities"] and "scan_lines_max" not in info
+    answer = ask(s, client)
+    assert (answer["status_code"], answer["error"]["code"]) == (501, "E6501")

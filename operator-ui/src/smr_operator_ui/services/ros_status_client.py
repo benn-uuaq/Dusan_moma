@@ -94,6 +94,8 @@ class RosTopics:
     # ERUT 좌·우 끝 이동높이 [0.1 mm] (레지스터 356 · 357, if-0.12). work_area 와
     # 함께 보내고, 로봇은 266 = 1 일 때 같이 읽는다.
     SCAN_PITCH = "robot/command/scan_pitch"
+    # ERUT 스캔 줄 목록 [0.1 mm, 첫 줄 기준] (레지스터 366 · 367~381, if-0.21). 빈 목록 = 없음.
+    SCAN_LINES = "robot/command/scan_lines"
     # 리프트 대신 로봇 팔을 들어 스캔할 높이 [mm] (레지스터 358, 2026-11-09). 0 = 예전과 같다.
     SCAN_Z_OFFSET = "robot/command/scan_z_offset"
     # 이번 구역 아래 끝 높이 — 모재 아래 끝에서 [mm] (레지스터 359, 2026-11-23). 로봇이 바닥 근처
@@ -463,6 +465,8 @@ class RosStatusClient(QObject):
                     Float32MultiArray, RosTopics.WORK_AREA, 10),
                 "scan_pitch": self._node.create_publisher(
                     Float32MultiArray, RosTopics.SCAN_PITCH, 10),
+                "scan_lines": self._node.create_publisher(
+                    Float32MultiArray, RosTopics.SCAN_LINES, 10),
                 "mark_target": self._node.create_publisher(
                     Float32MultiArray, RosTopics.MARK_TARGET, 10),
             }
