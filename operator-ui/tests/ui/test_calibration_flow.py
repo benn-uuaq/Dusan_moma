@@ -351,6 +351,8 @@ def test_next_band_up_in_the_same_column_raises_the_arm_not_the_lift(qtbot):
     window = _window(qtbot)
     qtbot.waitUntil(lambda: not window._initial_scopes, timeout=5000)   # 켤 때 불러오기가 판을 덮지 않게
     window._task_version = "dusan_v6"
+    vehicle = window.screens["vehicle"]
+    vehicle.field(vehicle.REACH_FIELD).setValue(1600)
     _tap(window)
     window.erut_session._calibrated = True
     window.main_screen.orbit_view.set_target_dimensions(1.69, 6.0)

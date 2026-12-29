@@ -61,9 +61,9 @@ def test_defaults_keep_todays_behaviour_and_lift_limit_is_4400(qtbot) -> None:
     vehicle = window.screens["vehicle"]
     vehicle.apply_values({vehicle.LIFT_MAX_FIELD: vehicle.DEFAULTS[vehicle.LIFT_MAX_FIELD]})
     assert vehicle.lift_max_mm() == 4400
-    assert vehicle.reach_mm() == 1600                  # 로봇 상승 한계 — 베이스 위로
+    assert vehicle.reach_mm() == 840                  # 로봇 상승 한계 — 베이스 위로
     assert vehicle.field(vehicle.OLD_CONTACT_FIELD) is None   # 로봇팔 하강 한계 칸은 뺐다(2026-12-09)
-    assert vehicle.arm_reach_mm() == 1600 and vehicle.top_limit_mm() == 6000
+    assert vehicle.arm_reach_mm() == 840 and vehicle.top_limit_mm() == 5240
     assert vehicle.speed_mm_s() == 100                 # 차량 주행 속도 기본 0.1 m/s
     # 모재 목표 거리는 다시 입력칸(2026-12-11, 처음 850) · 가이드 센서 거리 처음 600(SetParms).
     assert (vehicle.standoff_mm(), vehicle.body_offset_mm()) == (850, 600)
@@ -116,7 +116,7 @@ def test_saving_applies_speed_and_the_manual_lift_limit(qtbot) -> None:
 ))
 def test_lift_stays_when_the_arm_reaches(qtbot, lift_now, bottom, height, expected) -> None:
     window = _window(qtbot)
-    _set(window, lift_max=3500)
+    _set(window, lift_max=3500, reach=1600)
     window.lift.reset(float(lift_now))
     lift, offset, reason = window._plan_lift(bottom, height)
     assert reason == ""
@@ -126,7 +126,7 @@ def test_lift_stays_when_the_arm_reaches(qtbot, lift_now, bottom, height, expect
 
 def test_zone_beyond_the_lift_limit_and_the_arm_is_not_reachable(qtbot) -> None:
     window = _window(qtbot)
-    _set(window, lift_max=3500)
+    _set(window, lift_max=3500, reach=1600)
     _lift, _offset, reason = window._plan_lift(4600, 600)           # 위 끝 5200 > 3500 + 1600
     assert "5,200" in reason and "3,500" in reason
     assert "리프트 한계" in window._zone_reach_blocker(4600, 600)
@@ -148,7 +148,7 @@ def test_older_tasks_always_use_the_lift(qtbot) -> None:
 
 def test_erut_zone_out_of_reach_is_refused_with_the_reason(qtbot) -> None:
     window = _window(qtbot)
-    _set(window, lift_max=3500)                         # 위 끝 5200 > 3500 + 1600
+    _set(window, lift_max=3500, reach=1600)             # 위 끝 5200 > 3500 + 1600
     _events, responses = _tap(window)
     window.erut_session._calibrated = True
     window.main_screen.orbit_view.set_target_dimensions(1.69, 6.0)

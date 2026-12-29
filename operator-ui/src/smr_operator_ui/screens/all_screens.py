@@ -1187,6 +1187,8 @@ class VehicleSettingsScreen(FormScreen):
     #: 예전 「로봇팔 하강 한계」(그리퍼 접촉 높이) 저장 키 — 2026-12-09 에 뺐다(높이는 스캔 시작 높이로 셈한다).
     #: 저장된 옛 값은 읽지 않는다.
     OLD_CONTACT_FIELD = "그리퍼 접촉 높이"
+    #: 로봇팔 상승 한계 [mm] — 처음 값 840(2026-12-29 사용자, 예전 1600). 모재가 떨어져 있어 센서가 닿을 때까지 앞으로
+    #: 뻗고 좌우로도 훑으면 플랜지가 이보다 높이 오르지 못한다. 저장된 값이 있으면 그 값을 쓴다.
     REACH_FIELD = "로봇 상승 한계"
     SPEED_FIELD = "차량 주행 속도"
     #: 리프트 속도 [mm/s] — 자동 작업의 SetMvLift.set_speed 로 싣는다. 수동 화면 리프트 속도는 PLC 가
@@ -1212,7 +1214,7 @@ class VehicleSettingsScreen(FormScreen):
     LIFT_LIMIT_MM = 4400
     DEFAULTS = {SENSOR_GAP_FIELD: 806, STANDOFF_FIELD: 850, BODY_OFFSET_FIELD: 600,
                 LIFT_MAX_FIELD: LIFT_LIMIT_MM,
-                REACH_FIELD: 1600, SPEED_FIELD: 100,
+                REACH_FIELD: 840, SPEED_FIELD: 100,
                 ALIGN_FIELD: 120, LIFT_SPEED_FIELD: 50, BATTERY_MIN_FIELD: 30}
     DISPLAY_LABELS = {
         SENSOR_GAP_FIELD: "거리 센서 간격 (모재 거리 센서 두 개 사이)",
