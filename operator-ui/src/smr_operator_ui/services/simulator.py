@@ -118,7 +118,8 @@ class InspectionSimulator(QObject):
             self.snapshot.cycle,
             total_segments=total,
             phase=phase,
-            current_segment=max(1, min(current_segment, total)),
+            # 0 = 아직 어느 구간도 아니다(ERUT 구역 배치만 받은 때) — 전체 수를 준 때만.
+            current_segment=max(0 if total_segments is not None else 1, min(current_segment, total)),
             completed_segments=max(0, min(completed_segments, total)),
             running=phase not in (CyclePhase.IDLE, CyclePhase.COMPLETE),
             paused=phase is CyclePhase.PAUSED,

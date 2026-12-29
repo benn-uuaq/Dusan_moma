@@ -1102,6 +1102,7 @@ class OperatorWindow(QMainWindow):
         # 처음 자리로 거두기(ERUT initialize, if-0.17) — 순서는 WrapUpSequence 머리말.
         self.erut_session.initialize_requested.connect(self._start_wrapup_for_erut)
         self.erut_session.work_forgotten.connect(self._forget_erut_work)
+        self.erut_session.zone_plan_changed.connect(self._on_zone_plan_changed)
         self.erut_session.initialize_pause_requested.connect(self._pause_wrapup)
         self.erut_session.initialize_resume_requested.connect(self._resume_wrapup)
         self.erut_session.at_initial_position = self._at_initial_position
@@ -1313,6 +1314,7 @@ class OperatorWindow(QMainWindow):
         self._push_task_paths()
         self._record_job("ERUT", self.erut_session.job_id, plan)
         self._erut_layout_plan = plan
+        self._layout_zone_id = self.erut_session.zone_id
         self.sequencer.label_override = self._erut_cell_name
         self.sequencer.start(plan, scan_h_mm, base_lift_mm=plan.lift_offset_mm,
                              move_first=True, hold_before_scan=prepare_only)
@@ -1528,12 +1530,13 @@ class OperatorWindow(QMainWindow):
         """ERUT 구역의 셀 이름(4B 등, 2026-12-01). ERUT 작업이 아니면 빈 글자.
 
         ERUT 는 구역을 하나씩 보내 시퀀서 안에서는 늘 1A 다 — 알림이 계속 「1A」로 나왔다. ERUT evt/progress 의
-        location.cell 과 같은 이름(area 원점으로 센 전체 격자 자리)을 쓴다.
+        location.cell 과 같은 이름(area 원점으로 센 전체 격자 자리)을 쓴다. 요청에 zone_id 가 실렸으면(if-0.21) ERUT
+        화면과 같은 그 이름이다.
         """
         plan = self.sequencer.plan
         if plan is None or plan is not getattr(self, "_erut_layout_plan", None):
             return ""
-        return cell_label(plan.section_column, plan.section_row)
+        return self._layout_zone_id or cell_label(plan.section_column, plan.section_row)
 
     #: 이보다 가까우면 차량은 안 움직인다고 본다 [mm].
     DRIVE_TOLERANCE_MM = 1.0
@@ -1798,6 +1801,7 @@ class OperatorWindow(QMainWindow):
         self.screens["vehicle"].set_target_diameter(float(diameter_m) * 1000.0)
         width, height, scan_h, overlap = self.main_screen.rect_view.work_area()
         self._send_work_area(width, height, scan_h, overlap, **self._work_area_extra)
+        self._show_erut_layout()               # 받아 둔 ERUT 구역 배치가 이 모재 것이면 그린다
 
     def _set_target_dimensions(self, diameter_m: float, height_m: float) -> None:
         """검사 대상 바깥 지름 · 높이를 바꾼다(ERUT calibrate 등) — 화면 · 저장 · 로봇."""
@@ -3563,10 +3567,13 @@ class OperatorWindow(QMainWindow):
     def _forget_erut_work(self) -> None:
         """ERUT initialize 를 마쳤다 — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다)."""
         self._erut_done_sections = set()
+        self._erut_done_zones = set()
         self._local_origin_known = False
         self._erut_layout_plan = None
+        self._layout_zone_id = None
         self.sequencer.label_override = None
         self.main_screen.orbit_view.clear_sections()
+        self._show_erut_layout()               # 받아 둔 구역 배치는 남는다 — 브릿지가 빈 목록으로 지운다
 
     def _wrapup_active(self) -> bool:
         wrapup = getattr(self, "wrapup", None)
@@ -4413,12 +4420,62 @@ class OperatorWindow(QMainWindow):
         self._sync_cycle_display()
         self._show_erut_layout()
 
+    #: 지금 도는 ERUT 구역의 이름(zone_id). ERUT 작업이 아니면 None, 요청에 안 실렸으면 "".
+    _layout_zone_id: str | None = None
+    #: 끝낸 ERUT 구역의 이름들과, 지금 배치에서 구역마다의 자리(outline).
+    _erut_done_zones: frozenset[str] | set[str] = frozenset()
+    _zone_outlines: dict[str, tuple] = {}
+    #: 지금 링이 ERUT 구역 배치로 그려져 있는가 — 배치가 지워지거나 모재가 달라지면 거둔다.
+    _zone_ring_shown = False
+
+    def _zone_plan_layout(self):
+        """ERUT 구역 배치(plan_info, if-0.21)로 센 (열 수, 층 수, 열, 층, 이 층에서 끝낸 열들, 이 층에 없는 열들).
+
+        예전에는 지금 구역의 크기로 전체를 나눠 셌다 — 맨 윗줄 · 마지막 열처럼 작은 구역이 오면 전체 수가 바뀌었다.
+        지금 구역을 모르면(아직 시작 전 · zone_id 가 없거나 목록에 없음) 열은 -1 이고 아무 구역도 강조하지 않는다.
+        배치가 없거나 다른 모재 것이거나 RCS 혼자 하는 작업이 도는 중이면 None.
+        """
+        zone_plan = getattr(getattr(self, "erut_session", None), "zone_plan", None)
+        if zone_plan is None or not zone_plan.fits(self._target_geometry()):
+            return None
+        if self._layout_zone_id is None and self._job_running():
+            return None
+        column, row = zone_plan.cell(self._layout_zone_id or "") or (-1, -1)
+        shown_row = max(row, 0)
+        done = {c for c, r in (zone_plan.cell(z) or (-1, -1) for z in self._erut_done_zones) if r == shown_row}
+        absent = frozenset(range(zone_plan.columns)) - zone_plan.columns_in_row(shown_row)
+        return zone_plan.columns, zone_plan.rows, column, row, done, absent
+
+    def _on_zone_plan_changed(self) -> None:
+        """ERUT 구역 배치가 왔거나 지워졌다 — 화면만 다시 그린다(움직이지 않고 검사 대상도 안 바꾼다)."""
+        plan = self.erut_session.zone_plan
+        # 자리가 그대로인 구역만 끝낸 표시를 이어 간다 — 같은 이름이라도 다른 자리면 새 구역이다.
+        outlines = {z.zone_id: z.outline for z in plan.zones} if plan is not None else {}
+        self._erut_done_zones = {z for z in self._erut_done_zones
+                                 if z in outlines and outlines[z] == self._zone_outlines.get(z)}
+        self._zone_outlines = outlines
+        self._show_erut_layout()
+
+    def _clear_zone_ring(self) -> None:
+        """구역 배치로 그린 링을 거둔다 — 도는 작업이 없으면 구간 · 층 수도 비운다(지난 배치가 남지 않게)."""
+        if not self._zone_ring_shown:
+            return
+        self._zone_ring_shown = False
+        self.main_screen.orbit_view.clear_sections()
+        if not self._job_running():
+            self.simulator.apply_external_state(self.simulator.snapshot.cycle.phase, 0, 0, 1)
+            self.main_screen.set_grid_position(0, 0, 0, 0)
+            self.main_screen.set_work_cell_label("")
+
     def _erut_layout(self):
         """ERUT 구간의 모재 전체 배치 — (열 수, 층 수, 열, 층, 이 층에서 끝낸 열들).
 
         열 수 = 둘레(π × 모재 지름) / (가로 - 겹침), 층 수 = 높이 / (세로 - 겹침)
         (둘 다 올림). ERUT 작업이 아니거나 모재 크기를 모르면 None.
         """
+        zones = self._zone_plan_layout()
+        if zones is not None:
+            return zones[:5]
         plan = self.sequencer.plan
         if plan is None or plan is not getattr(self, "_erut_layout_plan", None):
             return None
@@ -4443,12 +4500,27 @@ class OperatorWindow(QMainWindow):
         자리에, 층은 높이 / (세로 - 겹침) 으로 센다.
         """
         layout = self._erut_layout()
+        zones = self._zone_plan_layout()
+        if zones is None:
+            self._clear_zone_ring()
         if layout is None:
             return
         columns, rows, column, row, done = layout
+        view = self.main_screen.orbit_view
+        if zones is not None:
+            self._zone_ring_shown = True
+            view.set_zone_columns(columns, column, done, zones[5])
+            if column < 0 and not self._job_running():
+                cycle = self.simulator.snapshot.cycle
+                self.simulator.apply_external_state(cycle.phase, 0, len(done), columns)
+            self.main_screen.set_grid_position(column + 1, columns, row + 1, rows)
+            self.main_screen.set_total_cells(columns)
+            self.main_screen.set_work_cell_label(
+                f"{self._layout_zone_id} (구간 {column + 1}/{columns} · 층 {row + 1}/{rows})" if column >= 0
+                else self._layout_zone_id or "")
+            return
         plan = self.sequencer.plan
         circumference = self._target_length_mm()       # 곡판은 판 가로 — 링의 판 몫에 그린다
-        view = self.main_screen.orbit_view
         view.set_sections(circumference, plan.cell_width, plan.column_pitch,
                           column % columns, done)
         self.main_screen.set_grid_position(column + 1, columns, row + 1, rows)
@@ -4498,6 +4570,8 @@ class OperatorWindow(QMainWindow):
             done = getattr(self, "_erut_done_sections", set())
             done.add((plan.section_column, plan.section_row))
             self._erut_done_sections = done
+            if self._layout_zone_id:
+                self._erut_done_zones = {*self._erut_done_zones, self._layout_zone_id}
             self._show_erut_layout()
         self.simulator.stop_cycle()
         self.main_screen.show_activity("전체 격자 스캔을 완료했습니다.")
@@ -4988,10 +5062,12 @@ class OperatorWindow(QMainWindow):
         if drive:
             # 모재 전체 배치의 한 구역 — ERUT 구역과 같게 이름(3B 등) · 차량 자리 · 끝낸 구역 표시를 쓴다.
             self._erut_layout_plan = grid
+            self._layout_zone_id = None          # RCS 가 고른 구역 — ERUT 구역 배치로 보이지 않는다
             self.sequencer.label_override = self._erut_cell_name
         else:
             # RCS 격자는 열 수로 똑같이 나눠 그린다.
             self._erut_layout_plan = None
+            self._layout_zone_id = None
             self.sequencer.label_override = None
             self.main_screen.orbit_view.clear_sections()
         self.simulator.begin_external(grid.column_count)
@@ -5887,6 +5963,7 @@ class OperatorWindow(QMainWindow):
         """
         # 좌표계를 새로 잡는다 — 앞서 끝낸 구간 표시는 지운다.
         self._erut_done_sections = set()
+        self._erut_done_zones = set()
         # ERUT 의 diameter 는 **바깥 지름**이다(곡판은 바깥면 반경 × 2). 검사 대상 바깥 지름을
         # 바꾸면 로봇 반지름도 그 절반이 된다(_outer_radius_mm) — 두께는 쓰지 않는다.
         self._set_target_geometry(geometry)

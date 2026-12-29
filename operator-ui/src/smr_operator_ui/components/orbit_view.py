@@ -36,6 +36,8 @@ class OrbitView(QWidget):
         # 원주 위 실제 구간 배치(ERUT). None 이면 열 수로 똑같이 나눈다(RCS '검사 시작').
         #   (둘레, 구간 가로, 구간 간격, 지금 구간 번호(0부터), 끝낸 구간 번호들)
         self._sections: tuple[float, float, float, int, frozenset[int]] | None = None
+        # 이 층에 구역이 없는 열(ERUT 구역 배치 — 검사에서 뺀 구역) — 그리지 않는다.
+        self._absent_sections: frozenset[int] = frozenset()
         source = QPixmap(str(files("smr_operator_ui.resources").joinpath("amr-cobot2.png")))
         if source.isNull():
             self._robot_pixmap = source
@@ -108,6 +110,7 @@ class OrbitView(QWidget):
         회색 조각이 지금 구간 옆에 붙어 보여 헷갈렸다, 2026-10-06).
         `current` 는 0 부터 센 지금 구간, `done` 은 끝낸 구간들이다.
         """
+        self._absent_sections = frozenset()
         if circumference_mm <= 0 or width_mm <= 0 or step_mm <= 0:
             self._sections = None
         else:
@@ -115,8 +118,21 @@ class OrbitView(QWidget):
                               int(current), frozenset(done))
         self.update()
 
+    def set_zone_columns(self, columns: int, current: int, done: set[int] | frozenset[int] = frozenset(),
+                         absent: set[int] | frozenset[int] = frozenset()) -> None:
+        """ERUT 구역 배치(plan_info, if-0.21)의 열 수로 나눠 그린다 — 구역 크기로 세지 않는다.
+
+        칸은 set_sections 처럼 똑같이 나눈다. `current` 가 -1 이면 아직 어느 구역도 아니다. `absent` 는 이 층에
+        구역이 없는 열이라 비워 둔다.
+        """
+        columns = max(1, int(columns))
+        self._sections = (float(columns), 1.0, 1.0, int(current), frozenset(done))
+        self._absent_sections = frozenset(absent)
+        self.update()
+
     def clear_sections(self) -> None:
         """구간 배치를 지우고 열 수로 똑같이 나누는 표시로 돌아간다."""
+        self._absent_sections = frozenset()
         self._sections = None
         self.update()
 
@@ -134,12 +150,12 @@ class OrbitView(QWidget):
         total = int(self._state.total_segments or 0)
         if total <= 0:
             return 0, 0
-        return max(1, int(self._state.current_segment or 1)), total
+        return max(0, int(self._state.current_segment)), total          # 0 = 아직 어느 구간도 아니다
 
     def section_label(self) -> str:
         """차량 구간 위에 적는 유일한 구간 번호 「현재/전체」. 구간이 없으면 ""."""
         current, total = self.section_position()
-        return f"{current}/{total}" if total > 0 else ""
+        return f"{current}/{total}" if total > 0 and current > 0 else ""
 
     def _segments(self) -> list[tuple[float, float, str]]:
         """그릴 조각들 — (12시 기준 반시계 중심각, 폭[도], 색). 그리는 순서대로.
@@ -154,6 +170,8 @@ class OrbitView(QWidget):
             span = self._ring_span_deg() / count
             pending, finished, now = [], [], []
             for index in range(count):
+                if index in self._absent_sections:
+                    continue
                 center = index * span
                 if index == current:
                     now.append((center, span, COLORS["warning"]))
@@ -178,10 +196,10 @@ class OrbitView(QWidget):
     def _robot_angle_deg(self) -> float:
         """로봇을 놓을 자리 — 12시 기준 반시계 각도."""
         if self._sections is not None:
-            current = self._sections[3]
+            current = max(self._sections[3], 0)
             return current * self._ring_span_deg() / self.section_count()
         total = max(1, self._state.total_segments)
-        return (self._state.current_segment - 1) * 360.0 / total
+        return max(self._state.current_segment - 1, 0) * 360.0 / total
 
     def target_dimensions(self) -> tuple[float, float]:
         """현재 검사 대상의 지름과 높이를 미터 단위로 반환한다."""

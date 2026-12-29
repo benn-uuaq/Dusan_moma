@@ -41,7 +41,7 @@ RCS 안의 큰 역할은 이렇게 나뉜다(`operator-ui/src/smr_operator_ui`).
 | 파일 | 역할 |
 | --- | --- |
 | `app.py` | 화면 · 장비 · ERUT 를 잇는다. 인터락과 알람이 여기 있다 |
-| `services/erut_client.py` · `erut_session.py` | ERUT 통신과 명령 처리 (규격 if-0.20) |
+| `services/erut_client.py` · `erut_session.py` | ERUT 통신과 명령 처리 (규격 if-0.21) |
 | `services/job_sequencer.py` | 구역 하나의 순서 — 고정 → 리프트 → 로봇 |
 | `services/wrapup_sequence.py` | 작업 마무리(ERUT initialize) 순서 |
 | `services/vehicle_client.py` · `vehicle_adapters.py` | AGV 노드 호출과 끝 판정 |

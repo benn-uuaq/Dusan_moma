@@ -55,9 +55,10 @@ from smr_operator_ui.services.erut_errors import make_error
 from smr_operator_ui.services.job_sequencer import (
     SCAN_ROW_LIMIT, GridPlan, SequencerState, cell_label, scan_row_heights,
 )
+from smr_operator_ui.services.zone_plan import ZonePlan, read_zones, zone_id_of
 
 # ---- 자기소개 (탭8 evt/info) ------------------------------------------------
-INTERFACE_VERSION = "0.20"
+INTERFACE_VERSION = "0.21"
 VENDOR = "3S"
 MODEL = "SMR-UT-CS612"
 DEVICE_TYPE = "articulated_arm"
@@ -70,6 +71,7 @@ CAPABILITIES = (
     "probe_contact", "mark_positioning", "position_feedback", "home",
     "motion_direction",
     "initialize",          # if-0.17 — 처음 자리로 거두기(작업 끝 정리)
+    "plan_info",           # if-0.21 — 구역 배치를 받아 화면에 그린다(Q-92)
 )
 
 #: 받는 모재 모양(evt/info shapes · geometry.shape, if-0.13). 없는 모양은 501 E6501 이다.
@@ -82,12 +84,17 @@ SHAPES = (SHAPE_CYLINDER, SHAPE_PLATE)
 #: 원통 상단면(if-0.20) — 값 검사(thickness)만 하고 받지는 않는다(shapes 에 없어 501 E6501). 상단면 검사는 아직
 #: 개발하지 않았다(2026-12-21).
 SHAPE_CYLINDER_TOP = "cylinder_top"
+#: 평판(if-0.21 제안) — 세움 · 눕힘 모두 받지 않는다(501 E6501, 2026-12-29 사용자). 세운 평판은 차량 정렬용 QR 을
+#: 어디에 세울지 기준이 정해지지 않았고, 눕힌 평판은 추가 과업이다.
+SHAPE_FLAT = "flat_plate"
 #: 화면 · 작업 알림에 쓰는 모양 이름.
 SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
 
 #: 합의한 검사면. 모르는 surface 는 400 으로 거절한다(탭4 E-1 11번) — 짐작으로
 #: 다른 면을 검사하면 보고서에는 요청한 면으로 적힌다.
 SURFACES = ("outer",)
+#: 원통 상단면은 검사면이 모양과 짝이다(if-0.20) — cylinder_top 은 top, 다른 모양에는 top 을 싣지 않는다.
+TOP_SURFACES = ("top",)
 #: 속도 비율 100 % 일 때 로봇 **툴 플랜지**가 스캔 호를 도는 속도 [mm/s]. 로봇 태스크의 스캔 속도
 #: 변수(v_scan_set)가 100 mm/s 이고 태스크가 그 위로는 자른다(dus6_init). 307(비율 %)은 이 값에 곱한다.
 SCAN_SPEED_MAX = 100
@@ -163,7 +170,7 @@ _SEQ_IDLE = (SequencerState.IDLE, SequencerState.DONE, SequencerState.STOPPED)
 _WORKING_ACTIVITIES = frozenset({"calibrating", "preparing", "running", "marking", "paused", "initializing"})
 #: prepare · start 의 모재 지름이 원점을 잡을 때 받은 지름과 이만큼 넘게 다르면 지금
 #: 시스템 모드(PLC 자동 · 수동)와 상관없이 받는 요청 — 상태 묻기뿐이다(2026-12-03).
-MODE_FREE_ACTIONS = ("query", "pause", "abort")
+MODE_FREE_ACTIONS = ("query", "pause", "abort", "plan_info")
 #: 일을 시작하는 요청 — 시스템 모드는 요청 자체 검사 뒤 상태 검사(_refuse_by_state)에서 본다(R-17).
 MODE_CHECKED_IN_STATE = ("calibrate", "prepare", "start", "mark")
 
@@ -322,6 +329,8 @@ class ErutSession(QObject):
     initialize_requested = pyqtSignal()
     # initialize 를 마쳤다 — 원점 · 끝낸 구역 등 이번 검사의 정보를 비운다(다 거둔 뒤, 2026-12-23 사용자). 앱이 화면을 비운다.
     work_forgotten = pyqtSignal()
+    # ERUT 구역 배치(req/plan_info)가 바뀌었다 — zone_plan 을 다시 그린다(지웠으면 None).
+    zone_plan_changed = pyqtSignal()
     #: 멈춤 장애(stop · estop)가 났다 — 까닭. 앱이 움직이던 차량 · 리프트를 세우고 예약해 둔 로봇 출발을 버린다.
     stop_fault = pyqtSignal(str)
     initialize_pause_requested = pyqtSignal()
@@ -353,6 +362,10 @@ class ErutSession(QObject):
         #: 같은 job_id 로 좌표가 여러 번 와 차량이 거듭 움직였다). 켠 동안만 기억한다.
         self._done_job_ids: dict[str, None] = {}
         self._plan: GridPlan | None = None
+        #: ERUT 가 알린 구역 배치(화면 표시용, if-0.21) — 껐다 켜면 비어 있고 브릿지가 다시 보낸다.
+        self.zone_plan: ZonePlan | None = None
+        #: 지금 구역의 이름(prepare · start 의 zone_id). 안 실렸으면 "".
+        self.zone_id = ""
         # 요청별로 살아 있는 req_id. 완료·준비 통보는 **처음 받은 요청**의
         # 번호로 낸다(resume 의 번호가 아니라 — 탭2 7·8행).
         self._prepare_req_id = ""
@@ -1193,6 +1206,37 @@ class ErutSession(QObject):
         self.refresh_info()
         self.refresh_status()
 
+    # ---- plan_info ----------------------------------------------------------
+    def _do_plan_info(self, req_id: str, content: dict) -> None:
+        """모재 크기와 구역 배치(if-0.21 Q-92) — 화면 표시에만 쓴다. 움직이지 않고 원점 · 검사 대상도 안 바꾼다.
+
+        무엇을 하는 중이든 받는다. 빈 목록이면 지운다. 거절하면 앞의 목록을 그대로 둔다. 구역이 많으면 90 KB 라
+        재전송 확인용으로 내용을 기억하지 않는다 — 같은 것을 다시 받아도 결과가 같다.
+        """
+        zones, reason = read_zones(content.get("zones"))
+        code, geometry = "", None
+        plan_id = str(content.get("plan_id") or "").strip()
+        if not plan_id:
+            reason = "plan_id 가 없습니다"
+        elif not reason and zones:
+            if not str(content.get("surface") or "").strip():
+                reason = "surface 가 없습니다"
+            else:
+                geometry, code, reason = self._read_geometry(content, required=True)
+        if code or reason:
+            self._refuse(req_id, "plan_info", code or E.BAD_REQUEST, reason)
+            return
+        self.client.publish_res(req_id, "plan_info", 200)
+        before, self.zone_plan = self.zone_plan, ZonePlan(plan_id, geometry, zones) if zones else None
+        if self.zone_plan == before:
+            return
+        if self.zone_plan is None:
+            self.activity.emit("ERUT 구역 배치를 지웠습니다.")
+        else:
+            self.activity.emit(f"ERUT 구역 배치를 받았습니다 — 구역 {len(zones)}개 "
+                               f"({self.zone_plan.columns}열 × {self.zone_plan.rows}층)")
+        self.zone_plan_changed.emit()
+
     # ---- prepare ------------------------------------------------------------
     def _do_prepare(self, req_id: str, content: dict) -> None:
         """구간 검사 준비 (탭1 7행) — **작업 값을 확인해 두기만 한다**(2026-10-14).
@@ -1264,6 +1308,7 @@ class ErutSession(QObject):
             return
         if same:
             self._plan = plan
+            self.zone_id = zone_id_of(content.get("zone_id")) or self.zone_id
             self._apply_speed(content)
             self._take_holder(content)
             self._take_target(geometry)
@@ -1315,6 +1360,7 @@ class ErutSession(QObject):
 
     def _begin_job(self, content: dict, plan: GridPlan, geometry: dict | None = None) -> None:
         self._job_id = str(content.get("job_id", "")).strip()
+        self.zone_id = zone_id_of(content.get("zone_id"))
         self._plan = plan
         self._progress = 0
         self._moved_mm = 0
@@ -1354,14 +1400,22 @@ class ErutSession(QObject):
         501 E6501. 원점에 기대는 검사(둘레 범위 · 구역 한계)는 원점 판정(E6104) 뒤에
         `_fits_origin` 이 한다. geometry 가 통째로 없으면 받는다(견주지 않는다 — if-0.13).
         """
+        scan = content.get("scan")
+        if isinstance(scan, dict) and "lines" in scan:
+            # 줄 목록(if-0.21 제안, Q-91)은 아직 못 한다 — 줄 간격이 없다는 400 보다 이 답이 맞다.
+            self._refuse(req_id, action, E.NOT_IMPLEMENTED, "scan.lines(스캔 줄 목록)는 아직 지원하지 않습니다")
+            return None
         plan, reason = self._read_plan(content)
         if plan is None:
             self._refuse(req_id, action, E.BAD_REQUEST, reason)
             return None
         surface = str(content.get("surface", "")).strip()
-        if surface and surface not in SURFACES:
+        raw = content.get("geometry")
+        surfaces = (TOP_SURFACES if isinstance(raw, dict) and raw.get("shape") == SHAPE_CYLINDER_TOP
+                    else SURFACES)
+        if surface and surface not in surfaces:
             self._refuse(req_id, action, E.BAD_REQUEST,
-                         f"합의하지 않은 surface: {surface} (지원: {', '.join(SURFACES)})")
+                         f"합의하지 않은 surface: {surface} (지원: {', '.join(surfaces)})")
             return None
         _percent, reason, fields = self._read_speed(content.get("scan") or {}, self._request_diameter(content))
         if reason:
@@ -1413,6 +1467,10 @@ class ErutSession(QObject):
         if not isinstance(shape, str) or not shape.strip():
             return None, E.BAD_REQUEST, "geometry.shape 가 없습니다"
         shape = shape.strip()
+        if shape == SHAPE_FLAT:
+            # 평판에는 지름이 없다 — 지름이 없다는 400 보다 못 하는 모양이라는 답이 맞다. 다른 칸은 보지 않는다.
+            return None, E.NOT_IMPLEMENTED, (f"평판({shape})은 세움 · 눕힘 모두 아직 받지 않습니다 "
+                                             f"(지원: {', '.join(SHAPES)})")
         diameter, height = _number(raw.get("diameter")), _number(raw.get("height"))
         if diameter is None or diameter <= 0:
             return None, E.BAD_REQUEST, "geometry.diameter 는 0 보다 큰 수여야 합니다"
@@ -1574,7 +1632,10 @@ class ErutSession(QObject):
 
         ERUT 는 구역 하나씩 보내므로 시퀀서 안에서는 늘 1A 다. area 원점을
         구간 길이로 나눠 전체 격자에서의 자리를 센다(GridPlan.section_column).
+        ERUT 가 구역 이름(zone_id, if-0.21)을 실었으면 그 이름이다 — 작은 끝 구역은 자리를 잘못 센다.
         """
+        if self.zone_id:
+            return self.zone_id
         plan = self._plan
         if plan is None:
             return self.sequencer.current_cell() if self.sequencer.plan else ""
@@ -1862,6 +1923,7 @@ class ErutSession(QObject):
         self._progress = 0
         self._plan = None
         self._job_id = ""
+        self.zone_id = ""
         self.activity.emit("검사 정보를 비웠습니다 — 원점 · 끝낸 구역 · 마지막 작업(다음은 캘리브레이션부터).")
         self.work_forgotten.emit()
         self.refresh_info()

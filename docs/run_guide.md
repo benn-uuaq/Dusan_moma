@@ -304,5 +304,5 @@ FINISH, 일시정지 PAUSE, 리프트 `lift_control`, 운전 모드(`ros2 param 
 
 - 시스템 구성 · 검사 흐름 · 인터락: [system_overview.md](system_overview.md)
 - RCS ↔ AGV 노드: [RCS_AGV_인터페이스.xlsx](RCS_AGV_인터페이스.xlsx) · RCS ↔ 로봇: [3S-Elite_Modbus_인터페이스.xlsx](3S-Elite_Modbus_인터페이스.xlsx)
-- ERUT MQTT 규격: `mqtt_test/MQTT_인터페이스/` 의 가장 높은 판(지금 if-0.20)
+- ERUT MQTT 규격: `mqtt_test/MQTT_인터페이스/` 의 가장 높은 판(지금 if-0.21)
 - 시뮬레이터 도구 설명: [`mqtt_test/README.md`](../mqtt_test/README.md)
