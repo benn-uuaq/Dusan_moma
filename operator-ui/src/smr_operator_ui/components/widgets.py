@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QFontMetrics
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
+from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+from ..styles.tokens import COLORS
 
 
 class FitLabel(QLabel):
@@ -161,27 +163,86 @@ class MetricRow(QFrame):
         self.value_label.setText(value)
 
 
+class StepLamp(QWidget):
+    """번호가 든 동그란 램프 — 진행 중이면 천천히 깜빡인다. 크기는 글자 크기(QSS)를 따른다."""
+
+    BLINK_MS = 900
+
+    def __init__(self, number: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("StepLamp")
+        self._number = str(number)
+        self.active = False
+        self.lit = False
+        self._blink = QTimer(self)
+        self._blink.setInterval(self.BLINK_MS)
+        self._blink.timeout.connect(self._toggle)
+        self._fit()
+
+    def set_active(self, active: bool) -> None:
+        if active == self.active:                 # 상태는 자주 온다 — 깜빡임을 처음부터 다시 세지 않게
+            return
+        self.active = self.lit = active
+        if active:
+            self._blink.start()
+        else:
+            self._blink.stop()
+        self.update()
+
+    def _toggle(self) -> None:
+        self.lit = not self.lit
+        self.update()
+
+    def _fit(self) -> None:
+        side = round(self.fontMetrics().height() * 1.25)
+        self.setFixedSize(side, side)
+
+    def changeEvent(self, event) -> None:  # noqa: N802, ANN001
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if self.lit:
+            fill, line, text = COLORS["warning"], COLORS["warning"], COLORS["text"]
+        elif self.active:                         # 꺼진 순간에도 어느 단계인지 보이게 테두리는 남긴다
+            fill, line, text = COLORS["surface"], COLORS["warning"], COLORS["text"]
+        else:
+            fill, line, text = COLORS["pending"], COLORS["pending"], COLORS["muted"]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(line), 2))
+        painter.setBrush(QColor(fill))
+        painter.drawEllipse(self.rect().adjusted(1, 1, -2, -2))
+        painter.setPen(QColor(text))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._number)
+        painter.end()
+
+
 class SequenceStep(QFrame):
-    """구간마다 반복되는 안전 순서의 한 단계를 표시한다."""
+    """구간마다 반복되는 안전 순서의 한 단계 — 램프(번호)와 이름 한 줄."""
 
     def __init__(self, number: int, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("SequenceStep")
         self.setProperty("active", False)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(2)
-        number_label = QLabel(str(number))
-        number_label.setObjectName("Muted")
-        title_label = QLabel(title)
-        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title_label.setWordWrap(True)
-        layout.addWidget(number_label, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(title_label)
-        self.setMinimumHeight(66)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
+        self.lamp = StepLamp(number)
+        self.title_label = FitLabel(title, base_px=15, min_px=10)
+        self.title_label.setObjectName("StepTitle")
+        layout.addWidget(self.lamp)
+        layout.addWidget(self.title_label, 1)
+
+    def set_scale(self, scale: float) -> None:
+        self.title_label.set_scale(scale)
 
     def set_active(self, active: bool) -> None:
         """동적 QSS 속성을 변경하고 스타일을 즉시 다시 계산한다."""
+        if active == self.property("active"):
+            return
+        self.lamp.set_active(active)
         self.setProperty("active", active)
         self.style().unpolish(self)
         self.style().polish(self)

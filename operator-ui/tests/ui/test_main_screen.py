@@ -1699,3 +1699,48 @@ def test_rcs_start_scans_one_zone_in_place_without_driving(qtbot) -> None:
     window.sequencer.lift_arrived()
     assert steps[-1] == "스캔" and not any(step.startswith("주행") for step in steps)
     window.close()
+
+
+def test_only_the_current_step_lamp_blinks_slowly(qtbot) -> None:
+    """진행 중인 단계의 램프만 깜빡이고(2026-12-30), 같은 상태가 또 와도 깜빡임이 처음으로 돌아가지 않는다."""
+    from smr_operator_ui.services import SequencerState
+
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    window.show()
+    steps = window.main_screen.steps
+    _start_rcs_job(window)
+    window.sequencer._set_state(SequencerState.SCANNING)
+    assert [s.lamp.active for s in steps] == [False, False, True, False, False]
+    lamp = steps[2].lamp
+    assert lamp.lit
+    qtbot.waitUntil(lambda: not lamp.lit, timeout=3000)
+    window.main_screen.update_snapshot(window.simulator.snapshot)
+    assert not lamp.lit and lamp._blink.isActive()
+    qtbot.waitUntil(lambda: lamp.lit, timeout=3000)
+    window.sequencer._set_state(SequencerState.RETRACTING)
+    assert [s.lamp.active for s in steps] == [False, False, False, True, False]
+    assert not lamp.lit and not lamp._blink.isActive()
+    assert steps[0].height() < 40
+    window.close()
+
+
+def test_speed_handle_is_not_cut_at_the_sides(qtbot) -> None:
+    """전체 속도 손잡이(동그라미)가 슬라이더 폭 안에 다 들어온다(2026-12-30 — 양옆이 잘렸다)."""
+    from smr_operator_ui.app import create_application
+
+    before = QApplication.instance().styleSheet()
+    create_application()                                 # 실제 RCS 와 같은 스타일 — 손잡이 크기가 거기 있다
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    window.show()
+    for size in ((1024, 768), (1280, 900), (1500, 950), (1920, 1040)):
+        window.resize(*size)
+        qtbot.wait(100)
+        slider = window.main_screen.speed_bar.slider
+        handle = slider.handle_rect()
+        assert handle.left() >= 0 and handle.right() <= slider.width()
+        assert handle.top() >= 0 and handle.width() == handle.height() >= 24
+        assert abs(handle.center().x() - slider.width() / 2) <= 1
+    window.close()
+    QApplication.instance().setStyleSheet(before)

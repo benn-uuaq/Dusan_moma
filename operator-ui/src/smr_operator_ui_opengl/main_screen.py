@@ -168,7 +168,7 @@ class SceneMainScreen(MainScreen):
         size.append(f"높이 {s.height:,.0f} mm")
         note = "" if s.thickness_known else " (가정 — 받은 값 없음)"
         self._set_text(self.target_card, f"검사 대상 · {shape}\n{' · '.join(size)}\n"
-                                         f"두께 {s.thickness:,.0f} mm{note}\n거치 높이 {s.mount:,.0f} mm")
+                                         f"두께 {s.thickness:,.0f} mm{note}\n시작 높이 {s.mount:,.0f} mm")
         x0, y0, width, height = s.area
         where = "대기 중" if not s.area_shown else "미리보기 (차량 앞)" if s.preview else f"x {x0:,.0f} · y {y0:,.0f} mm"
         name = f" · {s.area_name}" if s.area_name else ""

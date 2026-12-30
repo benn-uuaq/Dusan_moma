@@ -7,7 +7,7 @@
 - `widgets.py`
   - `ConnectionBadge`: 장비 이름과 연결 상태를 표시한다.
   - `MetricRow`: 항목명과 실시간 값을 한 행으로 표시한다.
-  - `SequenceStep`: 구간별 검사 순서와 현재 활성 단계를 표시한다.
+  - `SequenceStep`: 구간별 검사 순서 한 단계 — 번호 램프(`StepLamp`)가 진행 중일 때 천천히 깜빡인다.
 - `orbit_view.py`
   - `OrbitView`: 검사 대상, 12개 원주 구간, 진행 상태, 로봇 위치를 `QPainter`로 직접 그린다.
   - 중앙 검사 대상을 터치하면 `target_clicked` 시그널을 발생시킨다.

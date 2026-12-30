@@ -2,13 +2,46 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QFrame, QLabel, QSlider, QVBoxLayout, QWidget
+from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtWidgets import QFrame, QLabel, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget
 
 # 로봇 컨트롤러가 받는 범위. 0 %는 정지가 아니라 거부이므로 2가 하한이다.
 SPEED_MIN, SPEED_MAX = 2, 100
 # 안전 기준상 TCP 직선 속도 상한. 로봇 태스크(dus_init.script)도 같은 값으로 자른다.
 MAX_LINEAR_SPEED_MM_S = 100
+
+
+class RoundSlider(QSlider):
+    """손잡이를 원으로 직접 그리는 세로 슬라이더 — QSS 의 둥글기는 배율 반올림에 따라 네모가 되기도 한다."""
+
+    TRACK, FILL, FACE = "#DCE2E8", "#1F6FEB", "#FFFFFF"
+
+    def handle_rect(self) -> QRectF:
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        spot = QRectF(self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self))
+        side = min(spot.width(), spot.height())
+        circle = QRectF(0, 0, side, side)
+        circle.moveCenter(spot.center())
+        return circle
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        circle = self.handle_rect()
+        thick = circle.width() * 10 / 32
+        track = QRectF(circle.center().x() - thick / 2, 0, thick, self.height())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for color, top in ((self.TRACK, 0.0), (self.FILL, circle.center().y())):
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(track.adjusted(0, top, 0, 0), thick / 2, thick / 2)
+        line = circle.width() * 3 / 32
+        painter.setPen(QPen(QColor(self.FILL), line))
+        painter.setBrush(QColor(self.FACE))
+        painter.drawEllipse(circle.adjusted(line / 2, line / 2, -line / 2, -line / 2))
+        painter.end()
 
 
 class SpeedBar(QFrame):
@@ -39,7 +72,7 @@ class SpeedBar(QFrame):
         caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(caption)
 
-        self.slider = QSlider(Qt.Orientation.Vertical)
+        self.slider = RoundSlider(Qt.Orientation.Vertical)
         self.slider.setObjectName("SpeedSlider")
         self.slider.setRange(SPEED_MIN, SPEED_MAX)
         self.slider.setValue(SPEED_MAX)

@@ -135,17 +135,15 @@ class MainScreen(QWidget):
         hero.addWidget(phase_box, 2)
         content.addLayout(hero)
 
-        sequence_label = QLabel("안전 순서 (구간마다 반복)")
-        sequence_label.setObjectName("SectionTitle")
-        content.addWidget(sequence_label)
+        # 구간마다 반복하는 안전 순서 — 제목 없이 얇은 한 줄(2026-12-30 사용자). 진행 중인 단계의 램프가 천천히 깜빡인다.
         sequence = QHBoxLayout()
-        # sequence.setSpacing(8)
+        sequence.setSpacing(6)
         names = ("정지·고정", "수평 보정", "Cobot 검사", "안전 위치", "다음 구간 이동")
         self.steps: list[SequenceStep] = []
         for index, name in enumerate(names, 1):
             step = SequenceStep(index, name)
             self.steps.append(step)
-            sequence.addWidget(step, 1)
+            sequence.addWidget(step, 4 + len(name))         # 긴 이름에 폭을 더
         content.addLayout(sequence)
 
         workspace = QHBoxLayout()
@@ -610,6 +608,8 @@ class MainScreen(QWidget):
                       self.segment_total, self.row_total):
             if isinstance(label, FitLabel):
                 label.set_scale(scale)
+        for step in self.steps:
+            step.set_scale(scale)
 
     def set_motion_values(self, lift_mm: float, amr_mm: float) -> None:
         """가상 차량 이동 거리와 리프트 높이를 받아 둔다.

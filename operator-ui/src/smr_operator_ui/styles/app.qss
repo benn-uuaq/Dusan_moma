@@ -50,7 +50,8 @@ QPushButton#DangerButton { color: #D32F2F; border-color: #D32F2F; }
 /* 버튼이 여럿 나란히 놓이는 좁은 칸(Cobot 수동 제어) — 좌우 여백만 줄인다. */
 QPushButton#CompactButton { padding: 0 8px; }
 QFrame#SequenceStep { background: #FFFFFF; border: 1px solid #D4DCE5; border-radius: 7px; }
-QFrame#SequenceStep[active="true"] { background: #EAF5FD; border: 2px solid #0070C0; }
+QFrame#SequenceStep[active="true"] { background: #FFF6E3; border: 1px solid #F5A000; }
+QWidget#StepLamp { font-size: 16px; font-weight: 700; }
 QFrame#CycleRow { border-bottom: 1px solid #D4DCE5; }
 QTableWidget { background: white; gridline-color: #D4DCE5; border: 1px solid #D4DCE5; selection-background-color: #EAF5FD; }
 QHeaderView::section { background: #EAF5FD; color: #00599A; padding: 8px; border: 0; border-bottom: 1px solid #D4DCE5; font-weight: 700; }
@@ -80,26 +81,10 @@ QFrame#SpeedBar {
     min-width: 112px;
     max-width: 112px;
 }
-QSlider#SpeedSlider::groove:vertical {
-    width: 10px;
-    background: #DCE2E8;
-    border-radius: 5px;
-}
-QSlider#SpeedSlider::sub-page:vertical {
-    background: #DCE2E8;
-    border-radius: 5px;
-}
-QSlider#SpeedSlider::add-page:vertical {
-    background: #1F6FEB;
-    border-radius: 5px;
-}
-QSlider#SpeedSlider::handle:vertical {
-    background: #FFFFFF;
-    border: 3px solid #1F6FEB;
-    height: 26px;
-    margin: 0 -9px;
-    border-radius: 13px;
-}
+/* 크기만 정한다 — 그리기는 speed_bar.py RoundSlider(바탕색이 없으면 Qt 가 이 크기를 쓰지 않는다). 폭은 손잡이(32px)보다 넓어야 동그라미 양옆이 안 잘린다. */
+QSlider#SpeedSlider { min-width: 44px; }
+QSlider#SpeedSlider::groove:vertical { width: 10px; background: #DCE2E8; }
+QSlider#SpeedSlider::handle:vertical { height: 32px; margin: 0 -11px; background: #FFFFFF; }
 QLabel#SpeedValue { color: #00599A; font-size: 26px; font-weight: 700; }
 QLabel#ScanSpeed { color: #404B57; font-size: 12px; font-weight: 600; }
 QLabel#ScanSpeed[source="erut"] { color: #B85C00; }
