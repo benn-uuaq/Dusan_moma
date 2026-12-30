@@ -488,3 +488,35 @@ def test_every_settings_screen_scrolls_both_ways_instead_of_cutting(qtbot) -> No
     assert jog.page_scroll.horizontalScrollBar().maximum() > 0
     assert jog.page_scroll.verticalScrollBar().maximum() > 0
     window.close()
+
+
+def test_only_the_badges_with_a_problem_blink(qtbot) -> None:
+    """문제가 있는 배지만 동그라미가 빨갛게 깜빡인다(2026-12-30) — 정상은 흰색, 확인 중은 주황으로 가만히."""
+    window = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(window)
+    window.show()
+    badges = window.top_bar.badges
+
+    def fill(name):
+        label = badges[name].state_label
+        return label.grab().toImage().pixelColor(label.dot_rect().center().toPoint()).name()
+
+    seen = {name: set() for name in ("AMR", "PLC", "Cobot")}
+    lit = set()
+    for _ in range(2):
+        before = window.top_bar._blink_lit
+        qtbot.waitUntil(lambda: window.top_bar._blink_lit != before, timeout=3000)
+        badges["AMR"].set_connected(True)            # 차량이 없어 창이 스스로 끊김으로 되돌린다 — 볼 때마다 정한다
+        badges["PLC"].set_state("모름")
+        badges["Cobot"].set_connected(False)
+        badges["TPAC"].set_connected(False)
+        for name, colors in seen.items():
+            colors.add(fill(name))
+        lit.add(badges["Cobot"].state_label.lit)
+        assert badges["Cobot"].state_label.lit == badges["TPAC"].state_label.lit, "같은 박자"
+    assert lit == {True, False}
+    assert seen["AMR"] == {"#ffffff"} and seen["PLC"] == {"#ffb020"}
+    assert len(seen["Cobot"]) == 2 and "#ff2d2d" in seen["Cobot"]
+    badges["Cobot"].set_connected(True)
+    assert fill("Cobot") == "#ffffff"
+    window.close()

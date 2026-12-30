@@ -274,7 +274,7 @@ class TopBar(QFrame):
         # 좁을 때만 작동하는 자체 축소 로직(shrink-to-fit)이 더해진다.
         self._global_scale = 1.0
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(20, 6, 20, 6)
+        layout.setContentsMargins(20, 3, 20, 3)
         layout.setSpacing(14)
         # (라벨, 기본 폭(px)) — resizeEvent에서 이 기본값에 배율을 곱해 되돌린다.
         self._scalable_labels: list[tuple[QLabel, int]] = []
@@ -324,6 +324,11 @@ class TopBar(QFrame):
         for badge in self.badges.values():
             for label in badge.findChildren(QLabel):
                 self._register_scalable(label, 20)
+        # 문제가 있는 배지는 같은 박자로 깜빡인다.
+        self._blink_lit = True
+        self._blink = QTimer(self)
+        self._blink.timeout.connect(self._blink_badges)
+        self._blink.start(self.BLINK_MS)
         layout.addStretch(1)
         # 차량이 battery_pct 를 알려 주면 그 값(2026-11-17). 모르면 「-」.
         battery = QLabel("배터리  -")
@@ -338,6 +343,13 @@ class TopBar(QFrame):
         # 이벤트 루프가 레이아웃/스타일 적용을 마친 다음 한 번 더
         # 재보정해 첫 화면부터 정확히 맞게 한다.
         _call_later(self, 0, self._rescale_to_fit)
+
+    BLINK_MS = 700
+
+    def _blink_badges(self) -> None:
+        self._blink_lit = not self._blink_lit
+        for badge in self.badges.values():
+            badge.blink(self._blink_lit)
 
     def _on_logo_tap(self) -> None:
         now = time.monotonic()
@@ -6889,7 +6901,9 @@ class OperatorWindow(QMainWindow):
         if connected and getattr(self, "_robot_estop", False):
             badge.set_state("비상정지", "StatusDanger")
         elif connected and getattr(self, "_robot_safety_stop", False):
-            badge.set_state(self._safety_label(), "StatusWarn")
+            # 차량이 움직이는 동안의 안전정지는 정상이다 — 비상정지일 때만 문제(깜빡임)로 보인다.
+            estop = getattr(self, "_safeguard_cause_now", "") == "estop"
+            badge.set_state(self._safety_label(), "StatusDanger" if estop else "StatusWarn")
         else:
             badge.set_connected(bool(connected))
 

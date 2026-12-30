@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -72,12 +72,49 @@ class FitLabel(QLabel):
         self.updateGeometry()
 
 
+class DotLabel(QLabel):
+    """「● 글」 — 글은 그대로 두고 앞의 ● 만 상태 색 원으로 그린다(글자 ● 은 아래가 잘리고 색을 따로 못 준다)."""
+
+    COLOR = {"StatusGood": "#FFFFFF", "StatusWarn": "#FFB020", "StatusDanger": "#FF2D2D"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kind = "StatusGood"
+        self.lit = True
+
+    def dot_rect(self) -> QRectF:
+        metrics = self.fontMetrics()
+        side = metrics.height() * 0.62
+        left = (self.width() - metrics.horizontalAdvance(self.text())) / 2
+        room = metrics.horizontalAdvance("● ")
+        return QRectF(left + max(room - side, 0) / 2 - 1, (self.height() - side) / 2, side, side)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self.font())
+        metrics, dot = self.fontMetrics(), self.dot_rect()
+        left = (self.width() - metrics.horizontalAdvance(self.text())) / 2 + metrics.horizontalAdvance("● ")
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(QRectF(left, 0, self.width() - left, self.height()),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text().removeprefix("● "))
+        # 꺼진 순간에도 자리가 보이게 흰 테두리는 남긴다.
+        on = self.lit or self.kind != "StatusDanger"
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
+        painter.setBrush(QColor(self.COLOR[self.kind]) if on else Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(dot.adjusted(1, 1, -1, -1))
+        painter.end()
+
+
 class ConnectionBadge(QFrame):
     """장비 이름과 연결 상태를 간결하게 표시한다.
 
     대부분은 아직 실제 장비 상태에 연결되어 있지 않아 표시만 하는
     자리표시자다(항상 "연결됨"). `set_connected()`로 실제 상태를 반영할
     수 있게 해 뒀다 — 실제 장비가 붙어 있는 항목(예: TPAC)부터 쓴다.
+
+    문제(StatusDanger — 연결 안 됨 · 비상정지 등)면 상태 앞 동그라미가 빨갛게 깜빡이고, 확인 중 · 차량 이동 중
+    안전정지 같은 상태(StatusWarn)는 주황으로 켜져 있다(2026-12-30). 박자는 상단바가 모두에 같이 준다(`blink`).
     """
 
     #: 폭을 맞출 때 기준으로 삼는 상태 문구. 어떤 상태가 들어와도 배지
@@ -88,11 +125,11 @@ class ConnectionBadge(QFrame):
                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 5, 10, 5)
-        layout.setSpacing(1)
+        layout.setContentsMargins(10, 1, 10, 2)          # 위아래가 넓으면 둘째 줄의 ● 아래가 잘린다
+        layout.setSpacing(0)
         self.name_label = QLabel(name)
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.state_label = QLabel()
+        self.state_label = DotLabel()
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.name_label)
         layout.addWidget(self.state_label)
@@ -110,6 +147,7 @@ class ConnectionBadge(QFrame):
 
     def _show(self, text: str, kind: str) -> None:
         self._state_text = text
+        self.state_label.kind = kind
         self.state_label.setText(f"● {text}")
         self.state_label.setObjectName(kind)
         # 색을 바꾸려고 스타일을 다시 입히면(polish) 글자 크기도 스타일시트 값으로
@@ -123,6 +161,11 @@ class ConnectionBadge(QFrame):
             font.setPixelSize(size)
             self.state_label.setFont(font)
         self.sync_width()
+
+    def blink(self, lit: bool) -> None:
+        self.state_label.lit = lit
+        if self.state_label.kind == "StatusDanger":
+            self.state_label.update()
 
     def sync_width(self) -> None:
         """배지 폭을 장비마다 똑같이 맞춘다.
