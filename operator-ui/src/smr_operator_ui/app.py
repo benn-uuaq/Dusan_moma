@@ -2334,6 +2334,7 @@ class OperatorWindow(QMainWindow):
         self._watch_job_link("robot", self._robot_link_up)
         if connected and getattr(self, "_robot_stop_wanted", False):
             # 끊긴 동안 보낸 정지는 닿지 않았다 — 붙자마자 다시 세운다(상태가 「실행 중」 그대로면 알림이 안 온다).
+            self._robot_stop_sent_at = 0.0
             _call_later(self, 500, self._enforce_robot_stop)
         self._retry_pending_work_area()
         if connected:
@@ -2762,9 +2763,41 @@ class OperatorWindow(QMainWindow):
         # 200 초인데 30 초만 기다려, 다 훑은 구역을 E2002 실패로 냈다).
         percent = max(SPEED_MIN, min(SPEED_MAX, int(getattr(self, "_speed_scale_percent", 0) or 100)))
         wait = int(self.ROBOT_TASK_WAIT_MS * 100 / percent)
+        if self._top_face():
+            wait = wait * 3 // 2               # 들어 올리고 뺀 뒤 대기 높이까지 내려온다 — 옆면의 두 배 가까이 걸린다
         if getattr(self, "_unpark_sent", False) or getattr(self, "_rest_sent", False):
             return wait + self._unpark_extra_ms()
         return wait
+
+    #: 태스크가 돌고 팔이 이 안에 움직였으면 아직 가는 중이다 [s].
+    ARM_MOVING_WITHIN_S = 5.0
+    #: 한도를 넘긴 뒤 다시 보는 간격 [ms] · 움직이고 있어도 여기까지만 더 기다린다(한도의 배수).
+    ARM_RECHECK_MS = 3_000
+    ARM_WAIT_LIMIT_TIMES = 3
+
+    def _arm_on_its_way(self) -> bool:
+        """태스크가 실행 중이고 팔이 실제로 움직이고 있는가 — 자세를 못 받으면 아니라고 본다."""
+        moved_at = getattr(self, "_tcp_moved_at", None)
+        return (getattr(self, "_robot_task_state", 0) == self._TASK_STATE_RUNNING
+                and moved_at is not None and time.monotonic() - moved_at < self.ARM_MOVING_WITHIN_S)
+
+    def _wait_longer_for_arm(self) -> bool:
+        """기다리는 한도가 지났지만 팔이 가는 중이다 — 더 기다리면 True(2026-12-30).
+
+        상단면은 스캔 자리에서 홈까지 28 ~ 30 초 넘게 걸리는데 30 초만 세고 다 훑은 구역을 E2002 로 끊었다.
+        """
+        first = self._pending_motions[0]
+        now = time.monotonic()
+        waiting = getattr(self, "_arm_wait_more", None)
+        if waiting is None or waiting[0] is not first:
+            limit = now + (self.ARM_WAIT_LIMIT_TIMES - 1) * self._robot_wait_ms() / 1000.0
+            waiting = self._arm_wait_more = (first, limit)
+            if self._arm_on_its_way():
+                self.main_screen.show_activity("로봇이 아직 홈으로 가는 중이라 더 기다립니다.")
+        if now >= waiting[1] or not self._arm_on_its_way():
+            return False
+        self._motion_wait_timer.start(self.ARM_RECHECK_MS)
+        return True
 
     def _unpark_extra_ms(self) -> int:
         percent = int(getattr(self, "_speed_scale_percent", 0) or 100)
@@ -2858,6 +2891,8 @@ class OperatorWindow(QMainWindow):
             # 아직 로봇이 움직인다 — 더 기다린다. 홈에 막 닿았으면 다음 동작(받침대 거치)을 건다.
             label, _run, kind = self._pending_motions[0]
             self._auto_arm_action(kind, label)
+            return
+        if reason and self._wait_longer_for_arm():
             return
         if timed_out and any(self._arm_block_reason(kind) for _l, _r, kind in self._pending_motions):
             # 팔이 펴진 채로는 차량·리프트를 움직이지 않는다(ERUT if-0.5 — 이동
@@ -3067,6 +3102,9 @@ class OperatorWindow(QMainWindow):
     #: 태스크 상태(500) — 정지됨.
     _TASK_STATE_STOPPED = 3
 
+    #: 정지를 보낸 뒤 이만큼은 「실행 중」이 보여도 정지가 먹는 중으로 본다 [s].
+    ROBOT_STOP_SETTLE_S = 2.0
+
     def _enforce_robot_stop(self) -> None:
         """RCS 가 세운 태스크가 정지되지 않은 채 다시 돌면(리셋 · 세이프가드 재설정으로 이어 돌기) 다시 세운다."""
         if not getattr(self, "_robot_stop_wanted", False):
@@ -3075,7 +3113,15 @@ class OperatorWindow(QMainWindow):
         if state == self._TASK_STATE_STOPPED:
             self._robot_stop_wanted = False      # 정지가 먹었다
             return
+        if state == self._TASK_STATE_PAUSED:
+            self._robot_stop_sent_at = 0.0       # 정지가 안 먹고 일시정지로 남았다 — 다시 돌면 바로 세운다
+            return
         if state == self._TASK_STATE_RUNNING:
+            # 정지는 보낸 뒤 조금 있다 먹는다 — 상태가 10 Hz 로 오는 동안 정지와 알림을 되풀이하지 않는다.
+            now = time.monotonic()
+            if now - getattr(self, "_robot_stop_sent_at", 0.0) < self.ROBOT_STOP_SETTLE_S:
+                return
+            self._robot_stop_sent_at = now
             self.main_screen.show_activity("정지했던 로봇 태스크가 리셋 뒤 이어서 돌아 다시 세웁니다 — 이전 작업은 "
                                            "이어 하지 않습니다.")
             self.ros_status.call_command("remote_control_on")
@@ -4313,7 +4359,10 @@ class OperatorWindow(QMainWindow):
         unpark = getattr(self, "_unpark_sent", False)
         if unpark:
             within_s += self._unpark_extra_ms() / 1000.0     # 받침대에서 되돌리기는 더 오래 걸린다
-        if now - getattr(self, "_home_sent_at", now) > within_s:
+        waited = now - getattr(self, "_home_sent_at", now)
+        if within_s < waited < within_s * self.ARM_WAIT_LIMIT_TIMES and self._arm_on_its_way():
+            return                                 # 아직 접는 중이다 — 멈추면 그때 실패로 낸다
+        if waited > within_s:
             # 무엇에 실패했는지 그대로 적는다(2026-12-01 — 이동 안전 자세는 파킹, 홈은 스캔 전 자세다).
             self._raise_home_failed(
                 f"{within_s:.0f}초 안에 팔을 받침대에서 홈으로 되돌리지 못했습니다(되돌리기는 차량 고정 확인 309 를 "
@@ -4562,6 +4611,7 @@ class OperatorWindow(QMainWindow):
         # 남았다가, 리셋으로 풀리는 순간 이어서 돌았다. 정지됨(3)을 볼 때까지, RCS 가 새로 시키지 않은 실행은 다시 세운다.
         if self._robot_task_running():
             self._robot_stop_wanted = True
+            self._robot_stop_sent_at = time.monotonic()
         # 멈춘 로봇의 290 은 옛 값이다 — 다음 출발 전까지 접촉으로 치지 않는다.
         self._contact_armed = False
         self.erut_session.set_contact(False)
@@ -5612,6 +5662,8 @@ class OperatorWindow(QMainWindow):
     #: 속도 비율 100 % 에서 펴진 자세 → home 이 가장 오래 걸릴 때 [ms].
     #: 시험 기록 최대 약 17초(2026-10-02·06)에 여유를 둔 값.
     HOME_WITHIN_MS_AT_FULL_SPEED = 20_000
+    #: 원통 상단면 — 모재 위에서 들어 올려 빼고 내려온다(2026-12-30 잰 값 28 초 · 30 초 넘음).
+    HOME_WITHIN_MS_TOP_FACE = 45_000
     #: 예상 검사 시간 계산값(if-0.14 evt/info timings, 노트북 어림용 대표값 — 실측 전 대략값, 2026-11-30).
     #: 대표값 — 속도 막대로 바꾸지 않는다(2026-12-16 사용자, if-0.18 Q-71 · Q-76: 하루 93 번 바뀌어 예상 시간이
     #: 흔들렸고 실제보다 짧았다). 예전 값(2000 · 90000)의 2 배.
@@ -5660,7 +5712,8 @@ class OperatorWindow(QMainWindow):
         """
         percent = int(getattr(self, "_speed_scale_percent", 0) or 100)
         percent = max(SPEED_MIN, min(SPEED_MAX, percent))
-        ms = self.HOME_WITHIN_MS_AT_FULL_SPEED * 100 / percent
+        full = self.HOME_WITHIN_MS_TOP_FACE if self._top_face() else self.HOME_WITHIN_MS_AT_FULL_SPEED
+        ms = full * 100 / percent
         return int(-(-ms // 1000) * 1000)        # 초 단위로 올림
 
     def _remember_joint(self, values: list) -> None:

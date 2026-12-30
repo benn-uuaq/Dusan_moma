@@ -377,3 +377,70 @@ def test_the_battery_warning_clears_after_charging(w) -> None:
 def test_a_low_battery_without_work_is_not_an_alarm(w) -> None:
     _battery(w, 5)
     assert w.errors == []
+
+
+# ---- 9 홈 복귀가 오래 걸리는 상단면 (2026-12-30) ---------------------------------------------------
+def test_a_zone_is_not_failed_while_the_arm_is_still_folding(w, qtbot) -> None:
+    """한도를 넘겨도 팔이 홈으로 가는 중이면 E2002 로 끊지 않고, 홈에 닿으면 완료를 낸다."""
+    _job(w)
+    w.ROBOT_TASK_WAIT_MS, w.ARM_RECHECK_MS = 100, 50
+    w._on_robot_at_home(False)
+    w._home_flag_seen = True
+    w._show_tcp_pose([0.0, 0, 0, 0, 0, 0])
+    w._on_zone_complete()
+    for step in range(8):
+        qtbot.wait(60)
+        w._show_tcp_pose([10.0 * (step + 1), 0, 0, 0, 0, 0])
+        w.ARM_WAIT_LIMIT_TIMES = 100
+    assert w._pending_motions and w.errors == [] and _completes(w) == []
+    w._on_robot_at_home(True)
+    w._on_robot_task_state(3)
+    qtbot.waitUntil(lambda: bool(_completes(w)), timeout=2000)
+    assert _completes(w)[0][2] == 200
+
+
+def test_an_arm_that_stopped_on_the_way_still_fails(w, qtbot) -> None:
+    _job(w)
+    w.ROBOT_TASK_WAIT_MS, w.ARM_RECHECK_MS, w.ARM_MOVING_WITHIN_S = 100, 50, 0.2
+    w._on_robot_at_home(False)
+    w._home_flag_seen = True
+    w._show_tcp_pose([0.0, 0, 0, 0, 0, 0])
+    w._on_zone_complete()
+    qtbot.waitUntil(lambda: ("E2002", False) in w.errors or any(e[0] == "E2002" for e in w.errors), timeout=3000)
+
+
+def test_an_arm_that_never_arrives_is_not_waited_for_forever(w, qtbot) -> None:
+    _job(w)
+    w.ROBOT_TASK_WAIT_MS, w.ARM_RECHECK_MS = 100, 50
+    w._on_robot_at_home(False)
+    w._home_flag_seen = True
+    w._on_zone_complete()
+    x = 0.0
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and not w.errors:
+        x += 10.0
+        w._show_tcp_pose([x, 0, 0, 0, 0, 0])
+        qtbot.wait(20)
+    assert w.errors and w.errors[0][0] == "E2002"
+
+
+def test_the_top_face_waits_longer_and_says_so(w) -> None:
+    side = w._robot_wait_ms(), w._home_within_ms()
+    w._top_face = lambda: True
+    assert w._robot_wait_ms() == side[0] * 1.5 and w._home_within_ms() == 45_000 > side[1]
+
+
+def test_a_stop_in_progress_is_not_repeated_on_every_status(w) -> None:
+    """정지를 보낸 직후 아직 「실행 중」이 오는 동안 정지 · 알림을 되풀이하지 않는다(0.1 초마다 여섯 번 나갔다)."""
+    said: list[str] = []
+    w.main_screen.activity_shown.connect(said.append)
+    _job(w)
+    w._stop_robot_scan()
+    w.cmds.clear()
+    for _ in range(6):
+        w._on_robot_task_state(1)
+    assert "stop" not in w.cmds and not any("다시 세웁니다" in text for text in said)
+    w._robot_stop_sent_at -= 3.0                      # 그 뒤에도 돌고 있으면 다시 세운다
+    for _ in range(3):
+        w._on_robot_task_state(1)
+    assert w.cmds.count("stop") == 1
