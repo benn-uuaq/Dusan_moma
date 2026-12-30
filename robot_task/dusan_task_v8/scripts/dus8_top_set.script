@@ -1,0 +1,35 @@
+# =============================================================================
+#  dus8_top_set.script — dusan_v8 (원통 상단면 태스크, ㄱ자 홀더)
+#  dus8_init 바로 뒤. 툴 자세는 옆면 스캔과 같고 **높이만** 다르다.
+#    3점 측정 높이 = 스캔(부착) 높이 + top_probe_rise,  한 줄만 훑는다.
+#  스캔 높이 = RCS 361 - top_probe_rise (362 = 1), 아니면 top_gripper_pose 의 Z.
+#  361 은 옆면과 같이 **3점 측정 높이**로 받는다.  382 (0.1 mm) 가 오면 top_probe_rise 대신 쓴다.
+#  ※ def main() 으로 감싸지 말 것. if / while 은 반드시 end 로 닫을 것.
+# =============================================================================
+
+set_tcp([0, 0, 0, 0, 0, 0])
+# 지난 작업이 윗면에 얹힌 채 멈췄으면 곧장 들어 올리고 뒤로 뺀다(끌지 않는다).
+# 홈(276 = 1)이면 RCS 「로봇 홈」이 이미 들어 올려 빼낸 것이다 — 움직이지 않고 표시만 지운다.
+if (top_over == 1 and read_port_register(276, True) != 1):
+  movel(pose_trans(get_actual_tool_flange_pose(), [0, top_probe_rise * 0.001, 0, 0, 0, 0]), a = a_l, v = v_l / 3.0)
+  movel(pose_trans(get_actual_tool_flange_pose(), [0, 0, -probe_dist * 0.001, 0, 0, 0]), a = a_l, v = v_l / 3.0)
+end
+top_over = 0
+
+# 측정 높이 -> 스캔 높이 거리는 RCS 「스캔 작업 설정」 값(382)이 먼저다.
+if (read_port_register(266, True) == 1 and read_port_register(382, True) > 0):
+  top_probe_rise = read_port_register(382, True) * 0.1
+end
+
+# 펜던트 높이 — dus8_init 이 잡은 start_pose 를 툴 +Y 로 측정 높이까지 옮긴다.
+if (start_z_set == False):
+  start_z = top_gripper_pose[2] + top_probe_rise * 0.001
+  start_pose = pose_trans(start_pose, [0, start_z - gripper_target_pose[2], 0, 0, 0, 0])
+  start_z_set = True
+end
+
+# 윗면은 한 줄이다 — 줄 바꿈(툴 +Y)은 누르는 높이를 바꾸므로 쓰지 않는다.
+rows = 1
+pitch = 0
+pitch_lr = 0
+write_port_register(292, rows)

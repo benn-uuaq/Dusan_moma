@@ -80,6 +80,8 @@ from smr_operator_ui.services.job_sequencer import (
 from smr_operator_ui.services.erut_errors import LOW_BATTERY as E_LOW_BATTERY, operator_text
 from smr_operator_ui.services.erut_session import (
     SHAPE_CYLINDER,
+    SHAPE_CYLINDER_TOP,
+    SHAPE_NAMES,
     SHAPE_PLATE,
     CONTACT_LEAD_MS,
     HOME_BUSY_TEXT,
@@ -117,37 +119,30 @@ ROBOT_RESTART_DELAY_MS = 1200
 #: 그대로 두면 ERUT 는 running · 진행률 0 으로 완료를 끝없이 기다린다(Q-29).
 ROBOT_START_TIMEOUT_MS = 20_000
 
-#: 기본 태스크 버전. Cobot 설정의 '태스크 선택'으로 바꾼다(dusan_v7 / v6 / v5 / v4).
+#: 기본 태스크 버전. Cobot 설정의 '태스크 선택'으로 바꾼다(dusan_v7 / v8 — v4 ~ v6 은 2026-12-30 에 뺐다).
 #: v7(2026-12-08)은 그리퍼 부착 위치의 높이를 RCS 가 스캔 시작 높이로 계산해 준다(361 · 362 —
 #: 로봇은 티칭 높이와의 차이를 툴 +Y 로 옮긴다, 2026-12-10).
 DEFAULT_TASK_VERSION = "dusan_v7"
-#: 논센서판 파일 이름이 `<버전>_nosensor.task` 인 판(v7 부터 — 그 전은 `_nosensor_seq`).
-PLAIN_NOSENSOR_TASKS = frozenset({"dusan_v7"})
 
 
-def robot_task_paths(version: str, nosensor: bool) -> tuple[str, str]:
+def robot_task_paths(version: str, nosensor: bool, top: bool = False) -> tuple[str, str]:
     """(스캔 태스크, 마킹 태스크) 경로. 29999 `task -p` 에 붙는다.
 
     로봇 컨트롤러 안의 폴더는 `Dusan/<버전>` 이고, 파일 이름도 버전으로
-    시작한다(robot_task/dusan_task_v4, dusan_task_v5 와 같은 구성).
-      센서판   : <버전>.task,               <버전>_mark.task
-      논센서판 : <버전>_nosensor_seq.task,  <버전>_nosensor_mark.task
-                 (v7 부터 <버전>_nosensor.task — 팝업판 · 루프판은 없앴다, 2026-12-08)
+    시작한다(robot_task/dusan_task_v7, dusan_task_v8 와 같은 구성).
+      센서판   : <버전>.task,           <버전>_mark.task
+      논센서판 : <버전>_nosensor.task,  <버전>_nosensor_mark.task
+    원통 상단면(`top`, 2026-12-30)은 스캔 태스크만 다르다 — <버전>_top.task · <버전>_top_nosensor.task.
     현장에서 실제 경로를 한 번 확인해야 한다(펜던트의 태스크 목록 기준).
     """
-    folder = f"Dusan/{version}"
-    if nosensor:
-        scan = "nosensor" if version in PLAIN_NOSENSOR_TASKS else "nosensor_seq"
-        return (f"{folder}/{version}_{scan}.task",
-                f"{folder}/{version}_nosensor_mark.task")
-    return f"{folder}/{version}.task", f"{folder}/{version}_mark.task"
+    base = f"Dusan/{version}/{version}"
+    kind = "_nosensor" if nosensor else ""
+    return f"{base}{'_top' if top else ''}{kind}.task", f"{base}{kind}_mark.task"
 
 
 def park_task_paths(version: str) -> tuple[str, str]:
-    """(받침대 거치, 되돌리기) 태스크 경로. v7 은 자기 폴더에 있고(설치 변수 Home_joint 등을 같이 쓴다),
-    그 전 판은 모두 v6 것을 쓴다(2026-12-08)."""
-    folder = version if version in PLAIN_NOSENSOR_TASKS else "dusan_v6"
-    return (f"Dusan/{folder}/{folder}_park.task", f"Dusan/{folder}/{folder}_unpark.task")
+    """(받침대 거치, 되돌리기) 태스크 경로 — 고른 판의 폴더에 있다(설치 변수 Home_joint 등을 같이 쓴다)."""
+    return (f"Dusan/{version}/{version}_park.task", f"Dusan/{version}/{version}_unpark.task")
 
 
 #: 로봇에 보낼 수 있는 가장 큰 벽 바깥 반지름 [mm] — 261 이 16bit(32767 m)라 넉넉하다. 화면 · ERUT 의
@@ -1088,6 +1083,8 @@ class OperatorWindow(QMainWindow):
         self.erut_session.scan_speed_max = self._scan_speed_max
         self.erut_session.side_pitch_blocker = self._side_pitch_blocker
         self.erut_session.scan_lines_blocker = self._scan_lines_blocker
+        self.erut_session.top_face_blocker = self._top_face_blocker
+        self.erut_session.surface_scale = self._surface_scale
         self.erut_session.motion_remain = self._segment_remain_mm
         self.erut_session.zone_reach_blocker = self._zone_reach_blocker
         # Cobot 설정 「논센서 태스크」 = 비접촉(허공 시험) — start 답에 contact_mode none(if-0.16 Q-60).
@@ -1389,6 +1386,8 @@ class OperatorWindow(QMainWindow):
 
         ERUT start 에는 「마지막 높이」 표시가 없어 이렇게 판단한다(2026-11-24 사용자 결정).
         """
+        if self._top_face():
+            return True                      # 상단면 구역은 모두 같은 높이(모재 위 끝)다
         top = self._zone_top_mm()
         height_mm = self.main_screen.orbit_view.target_dimensions()[1] * 1000.0
         return top is not None and height_mm > 0 and top >= height_mm - self.LAST_ZONE_TOLERANCE_MM
@@ -1557,10 +1556,10 @@ class OperatorWindow(QMainWindow):
             # 판의 x 0 이다(2026-11-30, ERUT Q-55 답). 넓은 곡판은 차량을 옮겨 가며 구역 가운데에서 훑는다.
             pass
         else:
-            circumference = math.pi * self.main_screen.orbit_view.target_dimensions()[0] * 1000.0
+            circumference = self._target_length_mm()
             if circumference > 0:
                 x %= circumference
-        return x * self._travel_scale()
+        return x * self._surface_scale() * self._travel_scale()
 
     def _vehicle_lap_mm(self) -> float:
         """원통 한 바퀴의 차량 주행 거리 [mm](주행 배율 포함). 곡판 · 모를 때 0."""
@@ -1798,7 +1797,8 @@ class OperatorWindow(QMainWindow):
         shape, width_m = self.main_screen.orbit_view.target_shape()
         self.settings_service.save(
             "inspection_target", {"diameter_m": diameter_m, "height_m": height_m,
-                                  "shape": shape, "width_m": width_m})
+                                  "shape": shape, "width_m": width_m,
+                                  "thickness_m": self.main_screen.orbit_view.target_thickness()})
         # 차량 주행 배율도 모재 지름에 따라 바뀐다(차량 설정 화면 표시).
         self.screens["vehicle"].set_target_diameter(float(diameter_m) * 1000.0)
         width, height, scan_h, overlap = self.main_screen.rect_view.work_area()
@@ -1820,7 +1820,7 @@ class OperatorWindow(QMainWindow):
         height = float(geometry.get("height") or 0.0)
         shape = str(geometry.get("shape") or SHAPE_CYLINDER)
         width_m = float(geometry.get("width") or 0.0) / 1000.0 if shape == SHAPE_PLATE else 0.0
-        self.main_screen.orbit_view.set_target_shape(shape, width_m)
+        self.main_screen.orbit_view.set_target_shape(shape, width_m, float(geometry.get("thickness") or 0.0) / 1000.0)
         self._set_target_dimensions(float(geometry.get("diameter") or 0.0) / 1000.0,
                                     height / 1000.0 if height > 0 else old_h)
 
@@ -1831,14 +1831,58 @@ class OperatorWindow(QMainWindow):
         geometry = {"shape": shape, "diameter": diameter_m * 1000.0, "height": height_m * 1000.0}
         if shape == SHAPE_PLATE:
             geometry["width"] = width_m * 1000.0
+        if shape == SHAPE_CYLINDER_TOP:
+            geometry["thickness"] = self.main_screen.orbit_view.target_thickness() * 1000.0
         return geometry
 
     def _target_length_mm(self) -> float:
-        """검사면 x 의 길이 [mm] — 원통은 둘레 π × 지름, 곡판은 판 가로(감기지 않는다)."""
+        """검사면 x 의 길이 [mm] — 원통은 둘레 π × 지름, 상단면은 벽 두께 한가운데 원의 둘레, 곡판은 판 가로(감기지 않는다)."""
         geometry = self._target_geometry()
         if geometry["shape"] == SHAPE_PLATE:
             return float(geometry.get("width") or 0.0)
-        return math.pi * geometry["diameter"]
+        return math.pi * geometry["diameter"] / self._surface_scale()
+
+    # ---- 원통 상단면 (cylinder_top, 2026-12-30) ------------------------------------------
+    #: 원통 상단면 태스크(<버전>_top · _top_nosensor)가 있는 로봇 태스크 판.
+    TOP_FACE_TASKS = frozenset({"dusan_v8"})
+
+    def _top_face(self) -> bool:
+        """지금 검사 대상이 원통 상단면인가."""
+        return self.main_screen.orbit_view.target_shape()[0] == SHAPE_CYLINDER_TOP
+
+    def _surface_scale(self) -> float:
+        """검사면 x 1 mm 가 모재 바깥 둘레에서는 몇 mm 인가.
+
+        상단면의 x 는 벽 두께 한가운데 원을 따라 잰다. 로봇 호(256 · 286) · 탐촉자 속도(363)와 차량 주행은 바깥면
+        기준이라, 같은 각도가 되도록 지름 ÷ (지름 − 두께) 를 곱해 보내고 받은 값은 나눈다. 다른 모양은 1 이다.
+        """
+        if not self._top_face():
+            return 1.0
+        view = self.main_screen.orbit_view
+        diameter, thickness = view.target_dimensions()[0], view.target_thickness()
+        return diameter / (diameter - thickness) if 0 < thickness < diameter / 2 else 1.0
+
+    def _face_height_mm(self) -> float:
+        """검사면 y 의 길이 [mm] — 모재 높이, 상단면은 폭(벽 두께)."""
+        geometry = self._target_geometry()
+        return geometry["thickness"] if geometry["shape"] == SHAPE_CYLINDER_TOP else geometry["height"]
+
+    def _top_face_blocker(self) -> str:
+        """원통 상단면을 지금 못 하면 그 까닭(→ 501 E6501 · 「검사 시작」 거절). 하면 ""."""
+        version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
+        if version not in self.TOP_FACE_TASKS:
+            return f"로봇 태스크를 {', '.join(sorted(self.TOP_FACE_TASKS))} 로 바꿔야 합니다"
+        if self.ros_status.lacks_write("top_probe_drop"):
+            return ("로봇 제어 노드가 상단면 높이 칸(레지스터 382)을 모릅니다 — "
+                    "RCS PC 에서 colcon build 를 다시 해야 합니다")
+        if self._top_drop_mm() <= 0:
+            return "스캔 작업 설정의 상단면 스캔 높이가 3점 측정 높이보다 낮아야 합니다"
+        return ""
+
+    def _top_drop_mm(self) -> float:
+        """상단면 — 3점 측정 높이에서 스캔 높이까지 내려가는 거리 [mm]."""
+        setup = self.screens["scan_setup"]
+        return setup.top_probe_mm() - setup.top_scan_mm()
 
     def _outer_radius_mm(self) -> float:
         """벽 바깥 반지름 [mm] = 검사 대상 **바깥 지름** / 2. 모르면 0.
@@ -1875,11 +1919,13 @@ class OperatorWindow(QMainWindow):
         """
         radius = float(diameter_mm) / 2.0 if diameter_mm and float(diameter_mm) > 0 else self._outer_radius_mm()
         reach = self._holder_reach_mm()
+        scale = self._surface_scale()          # 상단면은 홀더 중심이 바깥면보다 안쪽 원을 돈다
         if exact:
             if radius <= 0 or reach <= 0:
-                return float(SCAN_SPEED_MAX)
-            return float(SCAN_SPEED_MAX) * radius / (radius + reach)
-        return holder_scan_speed_max(radius, reach)
+                return float(SCAN_SPEED_MAX) / scale
+            return float(SCAN_SPEED_MAX) * radius / (radius + reach) / scale
+        top = holder_scan_speed_max(radius, reach)
+        return top if scale == 1.0 else math.floor(top / scale * 10.0) / 10.0
 
     def _scan_speed_max_changed(self) -> None:
         """100 % 스캔 속도가 바뀌었을 수 있다 — ERUT 자기소개(바뀌었을 때만)와 속도 바 mm/s 를 맞춘다."""
@@ -1893,9 +1939,9 @@ class OperatorWindow(QMainWindow):
     def _max_area_width(self) -> float:
         """로봇이 한 번에 훑을 수 있는 최대 구간 가로(호 길이) [mm]. 모르면 0.
 
-        현 한계(MAX_PROBE_CHORD_MM, 700 mm)와 벽 바깥 반지름으로 정한다.
+        현 한계(MAX_PROBE_CHORD_MM, 700 mm)와 벽 바깥 반지름으로 정한다. 상단면은 그 각도만큼의 x 다.
         """
-        return max_safe_arc_mm(self._outer_radius_mm())
+        return max_safe_arc_mm(self._outer_radius_mm()) / self._surface_scale()
 
     def _clamp_work_width(self, width_mm: float, radius_mm: float,
                           eoat_w_mm: float) -> float:
@@ -1909,11 +1955,12 @@ class OperatorWindow(QMainWindow):
         # 한계는 로봇 팔이 좌우로 갈 수 있는 현 길이다(700 mm) — EOAT 를
         # 골랐든 안 골랐든 같다. 예전에는 EOAT 가 없으면 자르지 않아, 호
         # 1000 mm 가 그대로 나가 로봇이 왼쪽 끝 자세를 못 풀고 멈췄다.
-        limit = max_safe_arc_mm(radius_mm, eoat_w_mm)
+        scale = self._surface_scale()
+        limit = max_safe_arc_mm(radius_mm, eoat_w_mm) / scale
         if limit <= 0 or width_mm <= limit:
             return width_mm
 
-        chord = probe_chord_mm(width_mm - eoat_w_mm, radius_mm)
+        chord = probe_chord_mm(width_mm * scale - eoat_w_mm, radius_mm)
         message = (f"작업 호 길이 {width_mm:.0f} mm 는 최대 작업 길이를 넘습니다 — "
                    f"로봇 좌우 이동 거리가 {chord:.0f} mm 로 한계"
                    f"({MAX_PROBE_CHORD_MM:.0f} mm)를 초과합니다. "
@@ -2069,7 +2116,9 @@ class OperatorWindow(QMainWindow):
         # 보낸다 — 커버 167.5, 반지름 834.6 처럼 정수 mm 로 반올림하면
         # 호 모양과 줄 간격이 눈에 띄게 틀어진다. 로봇 쪽 dus_init 이 같은
         # 자리에 0.1 을 곱해 되돌린다.
-        values = [width_mm, height_mm, round(scan_h_mm * 10), overlap_mm,
+        # 상단면의 가로는 벽 두께 한가운데 원에서 잰 값이다 — 로봇 호는 바깥면이라 같은 각도로 바꾼다.
+        values = [width_mm if self._surface_scale() == 1.0 else round(width_mm * self._surface_scale()),
+                  height_mm, round(scan_h_mm * 10), overlap_mm,
                   *radius_registers(radius_mm),
                   round(eoat_w_mm * 10), round(eoat_h_mm * 10), eoat_type]
         # ERUT 좌·우 끝 이동높이 [0.1 mm] → 356 · 357 (if-0.12). 없으면 0 · 0 이고 로봇은
@@ -2078,8 +2127,11 @@ class OperatorWindow(QMainWindow):
         # 줄 높이는 그 값으로 정해진다 — 로봇 태스크와 같은 규칙으로 미리 구해 화면 ·
         # ERUT 위치 계산에 쓴다(job_sequencer.scan_row_heights).
         # ERUT 줄 목록(if-0.21)이 있으면 그 높이가 먼저다 → 366 · 367~381. 0.1 mm 로 보낸다.
-        self._pending_scan_lines = [round(h * 10) for h in self._line_heights]
-        if self._line_heights:
+        self._pending_scan_lines = [] if self._top_face() else [round(h * 10) for h in self._line_heights]
+        if self._top_face():
+            self._pending_scan_pitch = [0, 0]
+            self._robot_row_heights = [0.0]             # 상단면은 한 줄이다(태스크 dus8_top_set)
+        elif self._line_heights:
             self._pending_scan_pitch = [0, 0]
             self._robot_row_heights = list(self._line_heights)
         elif pitch_left >= 0 and pitch_right >= 0:
@@ -2092,7 +2144,8 @@ class OperatorWindow(QMainWindow):
             self._pending_scan_pitch = [0, 0]
             self._robot_row_heights = None
         self.main_screen.rect_view.set_row_heights(
-            self._robot_row_heights, "ERUT 줄 목록" if self._line_heights else "ERUT 좌·우 이동높이")
+            self._robot_row_heights, "상단면 한 줄" if self._top_face()
+            else "ERUT 줄 목록" if self._line_heights else "ERUT 좌·우 이동높이")
         self._pending_work_area = values
         # 로봇이 다음 play 에서 읽을 값. 스캔 시작 전에 0 이 없는지 본다.
         self._robot_work_area = values
@@ -2154,7 +2207,7 @@ class OperatorWindow(QMainWindow):
         self.ros_status.send_pose("scan_lines", values)
 
     #: 스캔 줄 목록(366 · 367~381)을 읽는 로봇 태스크 판(2026-12-29).
-    SCAN_LINES_TASKS = frozenset({"dusan_v7"})
+    SCAN_LINES_TASKS = frozenset({"dusan_v7", "dusan_v8"})
 
     def _scan_lines_blocker(self) -> str:
         """ERUT 스캔 줄 목록(scan.lines)을 지금 못 쓰면 그 까닭(→ 501 E6501 detail). 쓰면 ""."""
@@ -2193,14 +2246,14 @@ class OperatorWindow(QMainWindow):
         if self._scan_lines_mismatch != self.SCAN_LINES_MISMATCH_LIMIT:
             return
         text = (f"로봇이 ERUT 스캔 줄 목록을 받지 않아 멈췄습니다 — 보낸 줄 {len(heights)}개, 로봇이 훑으려는 줄 "
-                f"{int(values[2])}개. 로봇의 태스크(dusan_v7)가 최신인지 확인하세요")
+                f"{int(values[2])}개. 로봇의 태스크({getattr(self, '_task_version', '') or DEFAULT_TASK_VERSION})가 최신인지 확인하세요")
         self.main_screen.show_activity(text)
         self._add_alarm("E9211", text)
         self.erut_session.raise_error({"code": "E9211", "name": "SCAN_LINES_NOT_APPLIED", "level": "stop",
                                        "recovery": "reset_required", "detail": text})
 
-    #: 좌·우 끝 이동높이(356 · 357)를 읽는 로봇 태스크 판.
-    SIDE_PITCH_TASKS = frozenset({"dusan_v6", "dusan_v7"})
+    #: 좌·우 끝 이동높이(356 · 357)를 읽는 로봇 태스크 판. v6 은 목록에서 뺐고(2026-12-30) 옛 높이 계산과 함께 남아 있다.
+    SIDE_PITCH_TASKS = frozenset({"dusan_v6", "dusan_v7", "dusan_v8"})
 
     def _side_pitch_blocker(self) -> str:
         """ERUT 좌·우 이동높이를 지금 못 쓰면 그 까닭(→ 400 E6001 detail). 쓰면 ""."""
@@ -2276,9 +2329,10 @@ class OperatorWindow(QMainWindow):
             self._push_task_paths()
 
     def _task_paths(self) -> tuple[str, str]:
-        """지금 고른 버전·판의 (스캔, 마킹) 태스크 경로."""
-        return robot_task_paths(getattr(self, "_task_version", DEFAULT_TASK_VERSION),
-                                bool(getattr(self, "_nosensor", False)))
+        """지금 고른 버전·판의 (스캔, 마킹) 태스크 경로 — 검사 대상이 원통 상단면이면 상단면 태스크다."""
+        version = getattr(self, "_task_version", DEFAULT_TASK_VERSION)
+        return robot_task_paths(version, bool(getattr(self, "_nosensor", False)),
+                                top=self._top_face() and version in self.TOP_FACE_TASKS)
 
     def _save_robot_task(self) -> None:
         """태스크 판·버전을 함께 저장한다.
@@ -2308,7 +2362,7 @@ class OperatorWindow(QMainWindow):
         self._apply_task_choice("논센서판" if self._nosensor else "센서판", "태스크 판")
 
     def _set_task_version(self, version: str) -> None:
-        """Cobot 설정의 '태스크 선택'이 바뀌었다 (dusan_v4 / dusan_v5).
+        """Cobot 설정의 '태스크 선택'이 바뀌었다 (dusan_v7 / dusan_v8).
 
         태스크 판 체크와 같다 — 저장하고, 노드에 경로를 넘기고, 작업 중이
         아니면 바로 그 버전의 스캔 태스크를 불러온다.
@@ -2316,6 +2370,15 @@ class OperatorWindow(QMainWindow):
         self._task_version = str(version)
         self._apply_task_choice(self._task_version, "태스크")
         self._refresh_scan_setup()
+
+    def _take_task_version(self, saved: str) -> None:
+        """저장된 태스크 버전을 화면 목록에 맞춘다. 목록에서 뺀 옛 판(v4 ~ v6)이면 기본값으로 바꾸고 알린다."""
+        cobot = self.screens["cobot"]
+        cobot.set_task_version(saved)
+        self._task_version = cobot.task_version()
+        if self._task_version != saved:
+            self.main_screen.show_activity(f"저장된 로봇 태스크 {saved} 는 이제 쓰지 않습니다 — {self._task_version} 로 씁니다. "
+                                           "로봇에 그 태스크가 올라가 있는지 확인하세요.")
 
     def _apply_task_choice(self, label: str, what: str) -> None:
         self._save_robot_task()
@@ -2455,7 +2518,7 @@ class OperatorWindow(QMainWindow):
     REST_END_GRACE_MS = 1500
 
     def _send_rest(self) -> None:
-        """팔을 홈에서 받침대 위로 — 노드가 받침대 태스크(dusan_v6_park)를 튼다.
+        """팔을 홈에서 받침대 위로 — 노드가 받침대 태스크(<버전>_park)를 튼다.
 
         보낸 뒤 실제로 받침대 태스크가 돌고(태스크 실행 중) 360 = 2 로 끝나는지 지켜본다(2026-12-02). 예전에는
         「보냈다」 표시(_rest_sent)가 360 = 2 가 되거나 노드가 거절할 때만 풀려, 노드 응답이 없거나 태스크가
@@ -2474,7 +2537,11 @@ class OperatorWindow(QMainWindow):
         self._rest_end_check = False
         self._rest_replied = False
         self._rest_sent_at = time.monotonic()
-        self._scan_task_loaded = False             # 노드가 받침대 태스크(dusan_v6_park)로 바꿔 끼운다
+        self._scan_task_loaded = False             # 노드가 받침대 태스크(<버전>_park)로 바꿔 끼운다
+        if self._motion_wait_timer.isActive():
+            # 차량 고정 · 로봇 정상을 기다렸다 늦게 나갔으면, 걸려 있는 대기는 30 초뿐이다 — 파킹이 도는 중에 끝나
+            # E2002 로 이동을 멈췄다(2026-12-30). 나간 때부터 받침대 동작만큼 다시 기다린다.
+            self._motion_wait_timer.start(self._robot_wait_ms())
         self.main_screen.show_activity("로봇 팔을 받침대에 올립니다(파킹).")
         self._rest_watch_id = getattr(self, "_rest_watch_id", 0) + 1
         watch_id = self._rest_watch_id
@@ -3339,7 +3406,7 @@ class OperatorWindow(QMainWindow):
             return None
         arc = getattr(self, "_scan_arc", None) or []
         if arc and arc[0] > 0:
-            return arc[0] / 10.0
+            return arc[0] / 10.0 / self._surface_scale()
         return None
 
     def _on_scan_arc(self, values: list) -> None:
@@ -3370,7 +3437,7 @@ class OperatorWindow(QMainWindow):
                 return None
             arc = getattr(self, "_scan_arc", None) or []
             pos = min(max(arc[0] / 10.0, 0.0), length) if arc else (0.0 if segment == 1 else length)
-            return length - pos if segment == 1 else pos
+            return (length - pos if segment == 1 else pos) / self._surface_scale()
         if segment == 2:
             state = getattr(self, "_last_scan_state", None) or []
             # 좌·우 끝 이동높이(if-0.12)면 이번 상승 = 다음 줄 높이 - 지금 줄 높이.
@@ -3455,12 +3522,12 @@ class OperatorWindow(QMainWindow):
             # 0.4 mm 씩 위로 밀렸다).
             row_mm = row * self._row_pitch_01mm(state) / 10.0
         return {
-            "arc_mm": (arc[0] / 10.0) if arc else 0.0,
+            "arc_mm": (arc[0] / 10.0 / self._surface_scale()) if arc else 0.0,
             "row_mm": row_mm,
             # 290~299 의 9번째(298)가 진행률이다. 예전엔 8번째(297, 스캔한 경로
             # 0.1 단위)를 읽어 1 m 만 가도 100 이 됐다(ERUT Q-02, 2026-10-02).
             "progress": int(state[8]) if len(state) > 8 else None,
-            "scanned_mm": float(arc[1]) if len(arc) > 1 and arc[1] > 0 else None,
+            "scanned_mm": float(arc[1]) / self._surface_scale() if len(arc) > 1 and arc[1] > 0 else None,
         }
 
     #: 이번 play 에서 로봇이 3점 측정·원점 복귀를 시작했다는 표시(290 = 2, 3).
@@ -3644,7 +3711,10 @@ class OperatorWindow(QMainWindow):
 
     # ---- 작업 끝 정리 (ERUT initialize, 2026-12-16) ---------------------------------------------------
     def _forget_erut_work(self) -> None:
-        """ERUT initialize 를 마쳤다 — 끝낸 구역 표시 · 구역 배치를 비운다(원점 · 마지막 작업은 세션이 비웠다)."""
+        """ERUT initialize 를 마쳤다 — 끝낸 구역 표시 · 차량 위치를 비운다(원점 · 마지막 작업은 세션이 비웠다)."""
+        # 화면의 차량을 원점(0)에 둔다(2026-12-30 사용자) — 원점을 비워 마지막 구역의 위치는 뜻이 없다. 실제 차량은
+        # 움직이지 않는다. 다음 작업은 calibrate(QR 정렬)부터라 그때 다시 0 으로 잡는다.
+        self.amr.reset_all(0.0)
         self._erut_done_sections = set()
         self._erut_done_zones = set()
         self._local_origin_known = False
@@ -4186,7 +4256,7 @@ class OperatorWindow(QMainWindow):
         # 표시를 푼다(_finish_unpark). 관절값으로만 알아본 경우는 응답으로 안다.
         self._unpark_sent = self._arm_on_park_path()
         if self._unpark_sent:
-            self._scan_task_loaded = False         # 되돌리기 태스크(dusan_v6_unpark)로 바꿔 끼운다
+            self._scan_task_loaded = False         # 되돌리기 태스크(<버전>_unpark)로 바꿔 끼운다
         self.main_screen.show_activity("로봇 팔을 받침대에서 들어 홈으로 되돌립니다." if self._unpark_sent
                                        else "로봇을 홈으로 보냅니다.")
         self._park_position()
@@ -4558,12 +4628,11 @@ class OperatorWindow(QMainWindow):
         plan = self.sequencer.plan
         if plan is None or plan is not getattr(self, "_erut_layout_plan", None):
             return None
-        _diameter_m, height_m = self.main_screen.orbit_view.target_dimensions()
         circumference = self._target_length_mm()       # 곡판은 판 가로
         if circumference <= 0 or plan.cell_width <= 0:
             return None
         columns = max(1, math.ceil(circumference / plan.column_pitch - 1e-6))
-        rows = max(1, math.ceil(height_m * 1000.0 / plan.lift_pitch - 1e-6))
+        rows = max(1, math.ceil(self._face_height_mm() / plan.lift_pitch - 1e-6))
         column, row = plan.section_column, plan.section_row
         # ERUT 계획이 먼저다 — 모재 높이로 센 층 수보다 위 구역도 한다(2026-11-26). 표시도 그만큼 늘린다.
         rows = max(rows, row + 1)
@@ -4681,9 +4750,7 @@ class OperatorWindow(QMainWindow):
             cobot_screen = self.screens.get("cobot")
             if cobot_screen is not None:
                 cobot_screen.set_nosensor(self._nosensor)
-                cobot_screen.set_task_version(self._task_version)
-                # 목록에 없는 값이었으면 화면이 기본값으로 둔다 — 그 값을 따른다.
-                self._task_version = cobot_screen.task_version()
+                self._take_task_version(self._task_version)
             self.erut_session.refresh_info()
             self._push_task_paths()
             return
@@ -4691,7 +4758,8 @@ class OperatorWindow(QMainWindow):
             if "diameter_m" in values and "height_m" in values:
                 # 모양 · 판 가로(2026-11-18)는 예전 저장값에 없다 — 없으면 원통이다.
                 self.main_screen.orbit_view.set_target_shape(
-                    str(values.get("shape") or SHAPE_CYLINDER), float(values.get("width_m") or 0.0))
+                    str(values.get("shape") or SHAPE_CYLINDER), float(values.get("width_m") or 0.0),
+                    float(values.get("thickness_m") or 0.0))
                 self.main_screen.orbit_view.set_target_dimensions(
                     float(values["diameter_m"]), float(values["height_m"])
                 )
@@ -5160,7 +5228,7 @@ class OperatorWindow(QMainWindow):
         """구역 [아래 끝, 아래 끝 + 세로] 을 리프트 · 로봇이 닿지 못하면 그 까닭. 닿으면 ""."""
         try:
             if self._uses_start_z():
-                return plan_start_height(self._zone_floor_mm(bottom_mm), height_mm, self._height_limits()).reason
+                return plan_start_height(*self._face_heights(bottom_mm, height_mm)).reason
             return self._plan_lift(bottom_mm, height_mm)[2]
         except Exception as exc:              # noqa: BLE001 — 셈이 안 되면 그 층은 고르지 않는다
             return str(exc) or "높이를 셈하지 못했습니다"
@@ -5176,7 +5244,7 @@ class OperatorWindow(QMainWindow):
         lift_pitch = max(height - overlap, 1.0)
         length = self._target_length_mm()
         columns = math.ceil(length / column_pitch - 1e-6) if length > 0 and width > 0 else 0
-        target_h = self.main_screen.orbit_view.target_dimensions()[1] * 1000.0
+        target_h = self._face_height_mm()
         rows = max(1, math.ceil(target_h / lift_pitch - 1e-6)) if target_h > 0 and height > 0 else 1
         while rows > 1 and self._zone_height_blocker((rows - 1) * lift_pitch, height):
             rows -= 1
@@ -5214,6 +5282,10 @@ class OperatorWindow(QMainWindow):
         if blocker:
             self.main_screen.show_activity(f"검사 시작 거절 — {blocker}")
             self._add_alarm("E9307", blocker)
+            return
+        blocker = self._top_face_blocker() if self._top_face() else ""
+        if blocker:
+            self.main_screen.show_activity(f"검사 시작 거절 — {blocker}")
             return
         width, height, _scan_h, overlap = self.main_screen.rect_view.work_area()
         if height > MAX_AREA_HEIGHT_MM:
@@ -5442,7 +5514,7 @@ class OperatorWindow(QMainWindow):
         old = self._target_geometry()
         changed = old["shape"] != geometry.get("shape") or any(
             abs(float(old.get(key) or 0.0) - float(geometry.get(key) or 0.0)) > 0.5
-            for key in ("diameter", "height", "width"))
+            for key in ("diameter", "height", "width", "thickness"))
         if changed:
             self._set_target_geometry(geometry)
         # AGV 노드 형상값(SetParms)은 여기서 넣지 않는다 — RCS 시작 · 차량 설정 저장 때만(2026-12-11 사용자 결정).
@@ -5470,8 +5542,9 @@ class OperatorWindow(QMainWindow):
         """307 에 쓰고 화면의 「스캔 줄」 표시를 맞춘다. 보냈는지 돌려준다."""
         sent = self.ros_status.send_value("scan_speed_ratio", int(percent))
         # 363 — 탐촉자 중심 속도(0.1 mm/s). ERUT speed_mm_s 면 그 값, 아니면 0(로봇은 307 을 쓴다) — 2026-12-15.
+        # 로봇은 바깥면 반지름의 속도로 읽는다 — 상단면은 안쪽 원에서 그 속도가 나오게 배율만큼 키운다.
         probe = self._scan_probe_now(source)
-        self.ros_status.send_value("scan_probe_speed", int(round(probe * 10)))
+        self.ros_status.send_value("scan_probe_speed", int(round(probe * self._surface_scale() * 10)))
         self.main_screen.set_scan_speed(int(percent), probe or self._scan_speed_max() * int(percent) / 100,
                                         source, sent)
         self._show_scan_ratio_setting(int(percent), source)
@@ -5558,7 +5631,7 @@ class OperatorWindow(QMainWindow):
         shape, _width = self.main_screen.orbit_view.target_shape()
         if shape != SHAPE_PLATE and lap > 0:
             x %= lap
-        return x
+        return x / self._surface_scale()
 
     def _home_within_ms(self) -> int:
         """지금 속도 비율에서 home 으로 접는 데 가장 오래 걸리는 시간 [ms].
@@ -6058,7 +6131,7 @@ class OperatorWindow(QMainWindow):
                                  # 한 바퀴는 작업자가 돌아 RCS 가 잰 둘레가 없다 — 원통은 π × 바깥 지름을 싣는다.
                                  "circumference_mm": 0.0 if plate else math.pi * diameter_mm}
         self.main_screen.show_activity(
-            f"캘리브레이션: {'곡판' if plate else '원통'}(지름 {diameter_mm:g} mm) — 차량이 "
+            f"캘리브레이션: {SHAPE_NAMES.get(geometry.get('shape'), '원통')}(지름 {diameter_mm:g} mm) — 차량이 "
             "영점(x 0)의 QR 마커에 맞춰 정렬합니다"
             f"(한 바퀴는 작업자가 미리 돕니다 · 최대 {limit_s} s).")
         self._drive_calibration_lap()
@@ -7452,13 +7525,15 @@ class OperatorWindow(QMainWindow):
         return (f"구역 위 끝 {top:,.0f} mm 가 최대 작업 가능 높이 {vehicle.top_limit_mm():,.0f} mm "
                 f"(리프트 한계 {vehicle.lift_max_mm():,.0f} + 로봇팔 상승 한계 {vehicle.reach_mm():,.0f})를 넘습니다")
 
-    def _zone_reach_blocker(self, bottom_mm: float, height_mm: float, start_mm: float | None = None) -> str:
+    def _zone_reach_blocker(self, bottom_mm: float, height_mm: float, start_mm: float | None = None,
+                            geometry: dict | None = None) -> str:
         """ERUT 구역을 리프트 · 팔로 닿을 수 없으면 그 까닭(→ 400 E6003). 지금 리프트와 무관하다.
 
         `start_mm` 은 ERUT 가 실어 보낸 거치 높이(geometry.mount_height) — 받아들이면 스캔 시작 높이가 될 값으로 본다.
+        `geometry` 는 그 요청의 모재 — 원통 상단면이면 높이를 모재 위 끝으로 잡는다(없으면 지금 검사 대상).
         """
         if self._uses_start_z():
-            return reach_problem(self._zone_floor_mm(bottom_mm, start_mm), height_mm, self._height_limits())
+            return reach_problem(*self._face_heights(bottom_mm, height_mm, start_mm, geometry))
         vehicle = self.screens["vehicle"]
         bottom = max(float(bottom_mm), 0.0)
         top = bottom + max(float(height_mm), 0.0)
@@ -7494,7 +7569,7 @@ class OperatorWindow(QMainWindow):
 
     # ---- v7 스캔 시작 높이(2026-12-08) ------------------------------------------------
     #: 그리퍼 부착 위치의 높이(플랜지 Z)를 RCS 가 정해 361 · 362 로 주는 로봇 태스크 판.
-    START_Z_TASKS = frozenset({"dusan_v7"})
+    START_Z_TASKS = frozenset({"dusan_v7", "dusan_v8"})
     #: 이번 구역 (첫 줄 바닥 높이, 세로) [mm] — 리프트가 선 뒤 로봇을 틀 때 다시 셈한다.
     _start_z_zone: tuple[float, float] | None = None
     #: 마지막으로 보낸 플랜지 Z [mm].
@@ -7524,6 +7599,25 @@ class OperatorWindow(QMainWindow):
         """
         start = self.screens["scan_setup"].start_height_mm() if start_mm is None else float(start_mm)
         return start + max(float(bottom_mm), 0.0)
+
+    def _face_heights(self, bottom_mm: float, height_mm: float, start_mm: float | None = None,
+                      geometry: dict | None = None) -> tuple[float, float, HeightLimits]:
+        """scan_height 에 넘길 (첫 줄 바닥 높이, 로봇이 오르는 높이, 한계).
+
+        원통 상단면은 구역 y 가 높이가 아니다 — 늘 모재 위 끝이고 한 줄이다. 3점 측정 때의 플랜지 높이(윗면 + 스캔
+        작업 설정 값)를 그대로 주고, 스캔 높이로 내려가는 것은 로봇이 한다(382).
+        """
+        limits = self._height_limits()
+        geometry = geometry or self._target_geometry()
+        if geometry["shape"] != SHAPE_CYLINDER_TOP:
+            return self._zone_floor_mm(bottom_mm, start_mm), height_mm, limits
+        top = self._zone_floor_mm(0.0, start_mm) + float(geometry["height"])
+        return top + self.screens["scan_setup"].top_probe_mm(), 0.0, replace(limits, holder_drop_mm=0.0)
+
+    def _send_top_drop(self) -> None:
+        """상단면이면 측정 높이에서 스캔 높이까지 내려갈 거리를 로봇에 쓴다(382, 0.1 mm)."""
+        if self._top_face():
+            self.ros_status.send_value("top_probe_drop", int(round(self._top_drop_mm() * 10.0)))
 
     def _cell_span_mm(self) -> float:
         sequencer = getattr(self, "sequencer", None)
@@ -7562,45 +7656,36 @@ class OperatorWindow(QMainWindow):
             f"스캔 시작 높이(거치 높이)를 {wanted:,} mm 로 바꿨습니다(예전 {before:,.0f} mm).")
 
     def _refresh_scan_setup(self) -> None:
-        """메인 화면 제목 줄과 「스캔 작업 설정」의 계산 칸을 지금 값으로 맞춘다."""
+        """메인 화면 제목 줄을 지금 시작 높이로 맞춘다. 상단면 높이에 따라 ERUT 자기소개(shapes)도 바뀔 수 있다."""
         if not hasattr(self, "screens") or "scan_setup" not in self.screens:
             return
-        setup = self.screens["scan_setup"]
-        start = setup.start_height_mm()
-        self.main_screen.set_scan_start(start)
-        setup.set_summary(self._start_height_preview(start, self._cell_span_mm()))
+        self.main_screen.set_scan_start(self.screens["scan_setup"].start_height_mm())
+        session = getattr(self, "erut_session", None)
+        if session is not None:
+            session.refresh_info()
 
     def _start_height_preview(self, start_mm: float, span_mm: float) -> str:
-        """시작 높이(받침대) · 구역 세로로 정해지는 리프트 · 플랜지 Z 를 한 문단으로(화면 표시용)."""
+        """이 시작 높이 · 구역 세로에 로봇이 닿지 않으면 그 까닭, 닿으면 "" — 계산 과정은 보이지 않는다(2026-12-30 사용자)."""
         if not self._uses_start_z():
             version = getattr(self, "_task_version", "") or DEFAULT_TASK_VERSION
-            return (f"로봇 태스크 {version} 은(는) 시작 높이를 쓰지 않습니다 — "
-                    f"{', '.join(sorted(self.START_Z_TASKS))} 에서만 씁니다.")
-        limits = self._height_limits()
-        plan = plan_start_height(start_mm, span_mm, limits)
-        eoat = int(float(self._work_area_extra.get("eoat_type") or 0))
-        holder = {5: "5축 홀더", 8: "8축 홀더"}.get(eoat, "노그리퍼")
-        text = (f"첫 구역: {holder} EOAT 중심 {start_mm:,.0f} mm (받침대 높이) → 플랜지 {plan.center_mm:,.0f} mm "
-                f"(+ EOAT 중심거리 {limits.holder_drop_mm:,.0f}) · 리프트 {plan.lift_mm:,.0f} mm · 플랜지 Z "
-                f"{plan.start_z_mm:,.0f} mm (= {plan.center_mm:,.0f} − 베이스 {limits.base_mm:,.0f} − 리프트)\n"
-                f"리프트는 구역 위 끝이 팔 상승 한계 {limits.z_max_mm:,.0f} mm 에 들어오는 가장 낮은 높이"
-                f"(0 ~ {limits.lift_max_mm:,.0f}) · 플랜지가 갈 수 있는 가장 높은 곳 {limits.top_mm:,.0f} mm")
-        if plan.reason:
-            text += f"\n⚠ {plan.reason}"
-        return text
+            return f"로봇 태스크 {version} 은(는) 시작 높이를 쓰지 않습니다."
+        return plan_start_height(*self._face_heights(0.0, span_mm, start_mm)).reason
 
     def _move_lift_for_cell_v7(self, bottom_mm: float, height: float) -> None:
         """v7 — 구역 첫 줄 바닥 높이 H 에서 리프트 · 플랜지 Z 를 정한다(services/scan_height)."""
-        floor = self._zone_floor_mm(bottom_mm)
-        plan = plan_start_height(floor, height, self._height_limits())
+        floor, height, limits = self._face_heights(bottom_mm, height)
+        plan = plan_start_height(floor, height, limits)
         reason = plan.reason or self._start_z_blocker()
         if reason:
             self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
             return
         self._start_z_zone = (floor, height)
+        self._send_top_drop()
         self._send_start_z(plan.start_z_mm)
         self._send_scan_y_base(floor)
         self.main_screen.show_activity(
+            f"상단면 측정 높이 {floor:,.0f} mm(바닥 기준) — 리프트 {plan.lift_mm:,.0f} mm 에서 스캔합니다."
+            if self._top_face() else
             f"구역 높이 {floor:,.0f}~{floor + height:,.0f} mm(바닥 기준) — 리프트 {plan.lift_mm:,.0f} mm 에서 스캔합니다.")
         self.lift.move_to(plan.lift_mm, " mm")
 
@@ -7609,12 +7694,14 @@ class OperatorWindow(QMainWindow):
 
         리프트는 목표에서 조금 어긋나 설 수 있다 — 그만큼 Z 로 맞춘다. 못 닿으면 틀지 않는다.
         """
-        zone = self._start_z_zone or (self._zone_floor_mm(0.0), self._cell_span_mm())
-        plan = check_at_lift(zone[0], zone[1], float(self.lift.position), self._height_limits())
+        floor, span, limits = self._face_heights(0.0, self._cell_span_mm())
+        zone = self._start_z_zone or (floor, span)
+        plan = check_at_lift(zone[0], zone[1], float(self.lift.position), limits)
         reason = plan.reason or self._start_z_blocker()
         if reason:
             self._on_vehicle_problem(f"리프트 · 로봇 높이: {reason}")
             return False
+        self._send_top_drop()
         self._send_start_z(plan.start_z_mm)
         self._send_scan_y_base(zone[0])
         return True
@@ -7706,6 +7793,7 @@ class OperatorWindow(QMainWindow):
         self.link_probe = LinkProbe(self)
         self.link_probe.finished.connect(self._on_probe_finished)
         connection.plc_check_requested.connect(self._check_plc_port)
+        connection.plc_sim_requested.connect(self._toggle_plc_sim)
         connection.external_check_requested.connect(self._check_external_pc)
         connection.agv_node_mode_changed.connect(lambda _mode: self._refresh_receiver())
         self.vehicle.online_changed.connect(lambda _online: self._refresh_receiver())
@@ -8073,6 +8161,12 @@ class OperatorWindow(QMainWindow):
         publishers = self.vehicle.status_publishers() if online else []
         many = (f" · 같은 도메인에 차량 노드가 {len(publishers)}개({', '.join(publishers)}) — 명령이 모두에게 갑니다"
                 if len(publishers) > 1 else "")
+        if screen.plc_sim and online and (local or mine is not None):
+            who = local_text or f"RCS 내부 프로그램 (pid {mine})"
+            return f"차량 모의기에 임시 연결 — {who} · 차량 상태 수신 중 (ROS 도메인 {domain}){many}", "StatusWarn"
+        if screen.plc_sim and not online:
+            return (f"차량 모의기에 임시 연결 — 차량 상태가 안 옵니다. 모의기의 ROS 도메인이 {domain} 인지 확인하세요",
+                    "StatusDanger")
         if screen.agv_node_mode() == "external":
             ip = screen.external_pc_address()
             where = f"외부 PC{f' {ip}' if ip else ''}"
@@ -8118,6 +8212,56 @@ class OperatorWindow(QMainWindow):
         if self.link_probe.run("plc", lambda: probe_tcp(host, port)):
             self.screens["connection"].set_plc_check(f"확인 중 — {host}:{port} …")
 
+    # ---- 차량 모의기로 임시 연결 (2026-12-30) -------------------------------------------------
+    def _real_vehicle_online(self) -> bool:
+        """차량 상태를 이 PC 가 아닌 곳(외부 PC 의 AGV 노드)이 내고 있는가."""
+        return (self.vehicle.online and self.agv_node.pid is None
+                and not AgvNodeSupervisor.local_vehicle_nodes())
+
+    def _toggle_plc_sim(self) -> None:
+        """「차량 모의기로 임시 연결」 · 「임시 연결 끝내기」 — PLC 주소를 모의기로 돌리거나 되돌린다(저장 안 함).
+
+        모의기가 답할 때만 돌린다. 실제 차량 노드가 보이는 동안은 거절한다 — 차량 명령은 ROS 로 가므로 주소만
+        바꿔서는 실제 차량이 움직인다.
+        """
+        screen = self.screens["connection"]
+        if self._agv_busy():
+            screen.set_plc_check("작업 중 · 차량이 움직이는 중에는 바꿀 수 없습니다 — 멈춘 뒤 누르세요.", "StatusWarn")
+            return
+        if screen.plc_sim:
+            screen.set_plc_sim(False)
+            self._apply_plc_target("임시 연결을 끝냈습니다 — PLC 는 {} 입니다.")
+            return
+        if self._real_vehicle_online():
+            screen.set_plc_check("외부 PC 의 실제 차량 노드가 연결돼 있어 바꾸지 않았습니다 — 그 노드를 끄거나 ROS 도메인을 "
+                                 "바꾼 뒤 누르세요.", "StatusDanger")
+            return
+        host, port = screen.PLC_SIM_ENDPOINT
+        if self.link_probe.run("plc_sim", lambda: probe_tcp(host, port)):
+            screen.set_plc_check(f"차량 모의기 찾는 중 — {host}:{port} …")
+
+    def _on_plc_sim_found(self, result) -> None:
+        screen = self.screens["connection"]
+        if not result.ok:
+            host, port = screen.PLC_SIM_ENDPOINT
+            screen.set_plc_check(f"● 차량 모의기가 없습니다({host}:{port}) — 이 PC 에서 차량 모의기를 먼저 켜세요.",
+                                 "StatusDanger")
+            return
+        if self._agv_busy() or self._real_vehicle_online():      # 찾는 사이에 바뀌었다
+            screen.set_plc_check("찾는 사이 차량이 움직이거나 실제 차량 노드가 연결돼 바꾸지 않았습니다.", "StatusWarn")
+            return
+        screen.set_plc_sim(True)
+        self._apply_plc_target("차량 모의기에 임시로 연결했습니다 — {} (저장 안 함).")
+
+    def _apply_plc_target(self, text: str) -> None:
+        """바뀐 PLC 주소를 노드 · 표시에 반영한다. text 의 {} 는 주소:포트."""
+        screen = self.screens["connection"]
+        text = text.format("{}:{}".format(*screen.plc_endpoint()))
+        screen.set_plc_check(f"● {text}" if screen.plc_sim else text, "StatusWarn" if screen.plc_sim else "Muted")
+        self.main_screen.show_activity(text)
+        self._apply_agv_node()                       # 내부 프로그램이면 새 주소로 다시 띄운다
+        self._show_plc_status(self.vehicle.last_status if self.vehicle.online else None)
+
     def _check_external_pc(self) -> None:
         """「외부 PC 확인」 — 외부 PC 주소로 ping 하고, ROS 로 그 PC 의 노드가 보이는지 함께 알린다."""
         screen = self.screens["connection"]
@@ -8130,6 +8274,9 @@ class OperatorWindow(QMainWindow):
 
     def _on_probe_finished(self, name: str, result) -> None:
         screen = self.screens["connection"]
+        if name == "plc_sim":
+            self._on_plc_sim_found(result)
+            return
         if name == "plc":
             screen.set_plc_check(f"● {result.text}", "StatusGood" if result.ok else "StatusDanger")
             self.main_screen.show_activity(f"PLC 포트 확인 — {result.text}")
@@ -8186,6 +8333,9 @@ class OperatorWindow(QMainWindow):
         """
         if self._vehicle_mode() == "dummy":
             return ""
+        if self.screens["connection"].plc_sim and self._real_vehicle_online():
+            return ("차량 모의기에 임시 연결 중인데 실제 차량 노드가 받고 있습니다 — 연결 설정에서 「임시 연결 끝내기」를 "
+                    "누르거나 실제 차량 노드를 끄세요")
         mode = self.vehicle.plc_mode
         if mode == 2:
             # 2026-12-11 AGV 판: 자동 모드여도 DM031 0(차량 「스톱」 = 외부 정지)이면 노드가 출발 · 리프트 · 재개를
@@ -8263,6 +8413,8 @@ class OperatorWindow(QMainWindow):
         state = self._plc_state_of(status)
         error = str((status or {}).get("error_msg", "") or "") if state == "FAILED" else ""
         text, kind = self.PLC_BADGE.get(state, ("모름", "StatusWarn"))
+        if state == "CONNECTED" and self.screens["connection"].plc_sim:
+            text, kind = "모의기", "StatusWarn"       # 실제 PLC 로 착각하지 않게(임시 연결 중)
         self.top_bar.badges["PLC"].set_state(text, kind)
         connection = self.screens["connection"]
         connection.set_plc_state(state, error)
@@ -8848,7 +9000,8 @@ class OperatorWindow(QMainWindow):
         diameter_m, height_m = self.main_screen.orbit_view.target_dimensions()
         shape, width_m = self.main_screen.orbit_view.target_shape()
         target.update({"diameter_m": diameter_m, "height_m": height_m,
-                       "shape": shape, "width_m": width_m})
+                       "shape": shape, "width_m": width_m,
+                       "thickness_m": self.main_screen.orbit_view.target_thickness()})
         snap = {"work_area": area, "inspection_target": target,
                 "robot_task": {"nosensor": self._nosensor, "task_version": self._task_version}}
         for scope in self.MODE_FORM_SCOPES:
@@ -8918,8 +9071,7 @@ class OperatorWindow(QMainWindow):
         if task:
             self._nosensor = bool(task.get("nosensor", False))
             cobot.set_nosensor(self._nosensor)
-            cobot.set_task_version(str(task.get("task_version", DEFAULT_TASK_VERSION)))
-            self._task_version = cobot.task_version()
+            self._take_task_version(str(task.get("task_version", DEFAULT_TASK_VERSION)))
         # 3) 태스크 — 저장하고 경로를 넘기고, 한가하면 그 스캔 태스크를 불러온다
         if task:
             self._apply_task_choice(self._task_version, "운전 모드 태스크")

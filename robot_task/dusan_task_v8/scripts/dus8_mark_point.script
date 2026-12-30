@@ -1,0 +1,230 @@
+# =============================================================================
+#  dus8_mark_point.script — dusan_v8 (마킹 태스크)
+#  프로브 3점으로 잡은 호 위에서, 원점 기준 (u, v) 자리로 가서 벽에 붙는다
+#
+#  마킹 태스크(dusan_v8_mark.task)의 끝에서 두 번째 노드다. 앞에서
+#  probe_c/l/r 가 이 구간의 호(p_c_pose, zero_pose, arc_half, scan_radius)를
+#  새로 잡아 뒀으므로 그 기하를 그대로 쓴다.
+#
+#  입력 레지스터 (RCS 가 태스크를 틀기 전에 써 둔다):
+#    268 = u  원점에서 호를 따라 간 거리 [mm]
+#    269 = v  원점 높이에서 위로 [mm]
+#  상태 290:
+#    10 = 마킹 자리로 이동 중
+#    11 = 마킹 자리에 붙음 — 마킹이 끝날 때까지 선다
+#  대기 해제 278 = 1 (RCS 가 쓴다. 마커는 ERUT 것이라 ERUT 의 mark_next 를 받아서)
+#  실패하면 299 = 5, 290 = 9 로 멈춘다.
+#
+#  바로 그 자리로 가지 않는다 — 프로브 때처럼 **TCP -Z 로 probe_dist 만큼
+#  물러난 자세**로 먼저 가서, 거기서 TCP +Z 로 전진하다 센서가 적정 눌림이
+#  되면 선다. 계산값만 믿고 들어가면 벽 두께·오차만큼 파고들거나 뜬다.
+#
+#  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
+#  ※ 함수 이름은 mk_ 로 시작한다 — 태스크 전체가 한 스크립트로 이어
+#    붙기 때문에 다른 파일의 함수와 이름이 겹치면 안 된다.
+# =============================================================================
+
+def mk_arc(mid, th):
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 돌아간 점(자세 포함). 회전은 곡률 중심을 지나는 **툴 Y**(원통 축)
+  # 둘레로 한다(툴 좌표계, 2026-12-22). 곡률 중심은 dus8_probe_l 이 잡은 값(arc_ox, arc_oy — 프로브 중심에서
+  # 툴 X · Z)을 쓴다 — 스캔 호와 같은 중심이어야 점이 벽 위에 선다. 중심이 없으면(arc_ok 거짓) 툴 +Z 로 R.
+  if (scan_radius <= 0):
+    return mid
+  end
+  o_x = 0
+  o_z = scan_radius * 0.001
+  if (arc_ok):
+    o_x = arc_ox
+    o_z = arc_oy
+  end
+  o_t = pose_trans(pose_trans(mid, eoat_ofs), [o_x, 0, o_z, 0, 0, 0])
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, th, 0], pose_trans(pose_inv(o_t), mid)))
+end
+
+
+def mk_step(dmm):
+  # TCP 기준 Z 로 dmm [mm] 이동. 음수가 전진(벽 쪽) — probe 스크립트와 같은 규칙.
+  movel(pose_trans(get_actual_tcp_pose(), [0, 0, -dmm * 0.001, 0, 0, 0]),
+     a = a_l, v = v_l / 3.0)
+end
+
+
+def mk_rush(t):
+  movel(t, a = a_l, v = v_l / 3.0)
+end
+
+
+def mk_press():
+  # dus8_probe_c.script 의 pc_press 와 같다: 적정 눌림이 될 때까지 TCP +Z 전진.
+  global n_hit
+  x_home = get_actual_tcp_pose()
+  far = pose_trans(x_home, [0, 0, seek_limit * 0.001, 0, 0, 0])
+  mv_h = start_thread(mk_rush, (far,), detach_mode = False)
+  while (True):
+    if (get_tool_digital(di_touch) or get_tool_digital(di_limit)):
+      stop_thread(mv_h)
+      stopl(1.2)
+      break
+    end
+    if (pose_dist(get_actual_tcp_pose(), far) < 0.0005):
+      stop_thread(mv_h)
+      stopl(1.2)
+      break
+    end
+    sync()
+  end
+  tries = 0
+  while (get_tool_digital(di_limit) and tries < seek_tries):
+    tries = tries + 1
+    mk_step(seek_step)
+    sync()
+  end
+  tries = 0
+  while (get_tool_digital(di_touch) == False and tries < seek_tries):
+    tries = tries + 1
+    mk_step(-seek_step)
+    sync()
+  end
+  if (get_tool_digital(di_touch)):
+    n_hit = n_hit + 1
+    return True
+  end
+  # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
+  write_port_register(299, 5)
+  write_port_register(290, 9)
+  popup(s = "MARK: WALL CONTACT NOT FOUND", title = "dusan_v8", blocking = True)
+  halt()
+  return False
+end
+
+
+def mk_face(pose):
+  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 **툴 Y**(원통 축)로 돌려 툴 정면(툴 +Z)이 곡률 중심
+  # (arc_ox, arc_oy — p_c_pose 의 툴 좌표계)을 보게 한다(2026-12-16, 툴 기준 12-22). 탐촉자 중심 위치는 그대로,
+  # 방향만 바뀐다. 어긋남이 0.2 rad(약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면 그대로.
+  if (arc_ok == False):
+    return pose
+  end
+  fc_o = pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0])
+  fc_p = pose_trans(pose_inv(fc_o), pose)
+  fc_tip = pose_trans(fc_p, eoat_ofs)
+  fc_f = pose_trans(fc_p, [0, 0, 1.0, 0, 0, 0])
+  fc_dx = fc_f[0] - fc_p[0]
+  fc_dz = fc_f[2] - fc_p[2]
+  if (fc_dx * fc_dx + fc_dz * fc_dz < 0.00000001 or fc_tip[0] * fc_tip[0] + fc_tip[2] * fc_tip[2] < 0.00000001):
+    return pose
+  end
+  fc_a = atan2(-fc_tip[0], -fc_tip[2]) - atan2(fc_dx, fc_dz)
+  if (fc_a > 3.14159265):
+    fc_a = fc_a - 6.28318531
+  end
+  if (fc_a < -3.14159265):
+    fc_a = fc_a + 6.28318531
+  end
+  if (fc_a > 0.2 or fc_a < -0.2):
+    return pose
+  end
+  fc_t = [fc_tip[0], 0, fc_tip[2], 0, 0, 0]
+  fc_p = pose_trans(fc_t, pose_trans([0, 0, 0, 0, fc_a, 0], pose_trans(pose_inv(fc_t), fc_p)))
+  return pose_trans(fc_o, fc_p)
+end
+
+def mk_tip_movel(target, blend):
+  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
+  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
+  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
+  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
+  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
+  # 앞 노드(dus8_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
+  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
+  if (pose_dist(get_tcp_offset(), eoat_ofs) > 0.000001):
+    set_tcp(eoat_ofs)
+  end
+  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
+end
+
+
+def mk_retreat(limit):
+  # 벽에서 물러나되 **스캔 대기 위치(Standby_joint)보다 뒤로는 가지 않는다.**
+  #   - 기준점은 Standby_joint 의 플랜지 자세(get_forward_kin)다. Standby_pose 변수는
+  #     안 쓴다 — 펜던트에 옛 값이 남아 있을 수 있다.
+  #   - 지금 자리도 플랜지로 본다. EOAT 끝점 TCP(eoat_ofs)가 남아 있으면 끝점이
+  #     245 mm 앞이라 남은 거리가 그만큼 크게 잡혔다. 그래서 먼저 TCP 를 플랜지로.
+  #   - 방향은 툴 -Z(벽 법선 반대)다. 호 끝처럼 툴이 돌아가 있어도 벽에서 곧게 뗀다.
+  #   - 깊이는 **티칭한 그리퍼 부착 자세(gripper_target_pose)의 툴 Z**(벽 쪽)로 잰다(2026-12-22 —
+  #     예전에는 베이스 X). 거리는 limit [m] 과 「대기 위치 깊이까지 남은 거리」 중 작은 쪽이다. 툴 -Z 로
+  #     d 만큼 가면 깊이는 d * cz 만큼 준다(cz = 지금 툴 Z 와 부착 자세 툴 Z 의 코사인). 이미 대기
+  #     위치보다 뒤면 물러나지 않는다.
+  #   - 툴이 벽 쪽을 보고 있지 않으면(cz <= 0.2, 약 78 도 넘게 돌아감) 벽에
+  #     붙은 자세가 아니다 — 엉뚱한 쪽으로 가지 않게 물러나지 않는다.
+  set_tcp([0, 0, 0, 0, 0, 0])
+  mh_w = pose_inv(gripper_target_pose)
+  mh_ref = pose_trans(mh_w, get_forward_kin(Standby_joint))
+  mh_cur = get_actual_tool_flange_pose()
+  mh_at = pose_trans(mh_w, mh_cur)
+  mh_cz = pose_trans(mh_at, [0, 0, 1, 0, 0, 0])[2] - mh_at[2]
+  mh_back = 0
+  if (mh_cz > 0.2):
+    mh_back = (mh_at[2] - mh_ref[2]) / mh_cz
+    if (mh_back > limit):
+      mh_back = limit
+    end
+  end
+  if (mh_back > 0.001):
+    movel(pose_trans(mh_cur, [0, 0, -mh_back, 0, 0, 0]), a = a_move, v = v_move)
+  end
+end
+
+
+# ------------------------------------------------------------------ 본문
+write_port_register(290, 10)
+mk_u = read_port_register(268, True)
+mk_v = read_port_register(269, True)
+
+# 원점(zero_pose)이 호의 어느 끝인지 부호로 가린다 — 두 끝 중 zero_pose 에 가까운 쪽을 본다.
+mk_a = mk_arc(p_c_pose, arc_half)
+mk_b = mk_arc(p_c_pose, -arc_half)
+mk_s = 1
+if (pose_dist(mk_b, zero_pose) < pose_dist(mk_a, zero_pose)):
+  mk_s = -1
+end
+# u = 0 이면 원점(th = s*arc_half), u = arc_run 이면 반대쪽 끝(-s*arc_half).
+mk_th = mk_s * (arc_half - mk_u * 1.0 / scan_radius)
+mk_tgt = mk_arc(p_c_pose, mk_th)
+# 높이(269, 원점 줄에서 위로 [mm])는 **툴 +Y**(원통 축 = p_c_pose 의 툴 Y)로 옮긴다(2026-12-10) — 베이스 Z 로
+# 올리면 툴이 기운 만큼 벽과의 거리가 앞뒤로 바뀐다(dus8_up 과 같다).
+mk_ax = pose_trans(p_c_pose, [0, 1.0, 0, 0, 0, 0])
+mk_tgt = [mk_tgt[0] + (mk_ax[0] - p_c_pose[0]) * mk_v * 0.001,
+          mk_tgt[1] + (mk_ax[1] - p_c_pose[1]) * mk_v * 0.001,
+          mk_tgt[2] + (mk_ax[2] - p_c_pose[2]) * mk_v * 0.001,
+          mk_tgt[3], mk_tgt[4], mk_tgt[5]]
+
+# 툴 정면이 곡률 중심을 보게 접점 둘레로 기울기만 바로잡는다(2026-12-16 — 스캔 원점과 같다).
+mk_tgt = mk_face(mk_tgt)
+
+# 물러난 자세로 먼저 간다(곡면을 가로지르지 않게 probe 들과 같은 방식).
+mk_stand = pose_trans(mk_tgt, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+mk_tip_movel(mk_stand, 0)
+# 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
+set_tcp([0, 0, 0, 0, 0, 0])
+mk_press()
+
+# ---- 마킹 자리에 붙음 : 마킹이 끝날 때까지 선다 --------------------------------
+# 마커는 ERUT 쪽(미니 PC)이다. 로봇은 자리에 붙어 290 = 11 로 알리고, 마킹이
+# 끝났다고 RCS 가 278 에 1 을 써 줄 때까지 움직이지 않는다 — 마커가 쏘는
+# 동안 팔이 떠나면 엉뚱한 자리에 찍힌다. RCS 는 290 = 11 을 보고 ERUT 에
+# evt/mark_ready 를 내고, ERUT 가 req/mark_next 를 보내면 278 을 세운다.
+# 267(스캔 허가)처럼 기다리기 **전에** 지운다 — 지난 점의 허가가 남아 있으면
+# 마킹도 안 하고 지나간다.
+write_port_register(278, 0)
+write_port_register(290, 11)
+while (read_port_register(278, True) != 1):
+  sync()
+end
+write_port_register(278, 0)
+
+# 벽에서 물러난다 — 다음 노드(dus8_home)가 올라가며 곡면을 긁지 않게.
+# 최대 probe_dist, 스캔 대기 위치보다 뒤로는 안 간다. 예전에는 probe_dist 만큼
+# 무조건 물러나고 dus8_home 이 한 번 더 물러나 기준 자세보다 뒤로 갈 수
+# 있었다(2026-10-15).
+mk_retreat(probe_dist * 0.001)

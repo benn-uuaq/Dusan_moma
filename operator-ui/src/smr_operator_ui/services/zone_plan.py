@@ -66,7 +66,7 @@ class ZonePlan:
         """지금 RCS 검사 대상과 같은 모재인가 — 다르면 아직 그리지 않는다(calibrate 가 오면 맞춰진다)."""
         return self.geometry.get("shape") == target.get("shape") and all(
             abs(float(self.geometry.get(key) or 0.0) - float(target.get(key) or 0.0)) <= 0.5
-            for key in ("diameter", "height", "width"))
+            for key in ("diameter", "height", "width", "thickness"))
 
 
 def zone_id_of(value) -> str:

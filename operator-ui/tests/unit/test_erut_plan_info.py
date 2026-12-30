@@ -89,7 +89,8 @@ TOP = {"shape": "cylinder_top", "diameter": 1690, "height": 2000, "thickness": 2
     ({"geometry": STANDING}, 501),
     ({"geometry": {**STANDING, "mount_type": "lying"}}, 501),
     ({"geometry": {**STANDING, "diameter": 0}}, 501),      # 평판의 지름은 보지 않는다
-    ({"geometry": TOP, "surface": "top"}, 501),
+    ({"geometry": TOP, "surface": "top", "area": {"start": {"x": 0, "y": 0}, "end": {"x": 600, "y": 200}}}, 501),
+    ({"geometry": TOP, "surface": "top"}, 400),            # y 가 벽 두께를 넘는다 — 400 이 먼저다
     ({"geometry": TOP, "surface": "outer"}, 400),          # 상단면은 top 과 짝이다
     ({"geometry": GEOMETRY, "surface": "top"}, 400),
 ])

@@ -105,6 +105,8 @@ class RosTopics:
     # RCS 가 스캔 시작 높이 − 로봇 베이스 높이 − 리프트로 계산한다(services/scan_height). 로봇은 티칭한
     # 높이와의 차이만큼 툴 +Y 로 옮긴다(2026-12-10 — 베이스 Z 로 옮기면 기운 만큼 벽과의 거리가 바뀐다).
     START_Z = "robot/command/start_z"
+    #: 원통 상단면 — 3점 측정 높이에서 스캔 높이까지 내려가는 거리 [0.1 mm] (레지스터 382, 2026-12-30).
+    TOP_PROBE_DROP = "robot/command/top_probe_drop"
     JOG_JOINT = "robot/command/jog_joint"
     # 스캔 시작 허가(레지스터 267). 로봇이 원점에서 기다리는 것을 푼다.
     SCAN_GO = "robot/command/scan_go"
@@ -447,6 +449,7 @@ class RosStatusClient(QObject):
                 "scan_y_base": self._node.create_publisher(
                     Int32, RosTopics.SCAN_Y_BASE, 10),
                 "start_z": self._node.create_publisher(Int32, RosTopics.START_Z, 10),
+                "top_probe_drop": self._node.create_publisher(Int32, RosTopics.TOP_PROBE_DROP, 10),
                 "mark_go": self._node.create_publisher(Int32, RosTopics.MARK_GO, 10),
                 "vehicle_ready": self._node.create_publisher(
                     Int32, RosTopics.VEHICLE_READY, 10),

@@ -60,7 +60,11 @@ AGV 담당이 만든 실제 제어 노드(src/agv_controller/steer_agv — QUAD_
               PAUSE → lap_state PAUSED · RUNNING 으로 잇고, STOP → FAILED.
 
 진단     /diagnostics 에 AGV 노드와 같은 이름(steer_agv: PLC feedback)으로 mode(DM001)를 10 Hz 로 낸다 — RCS 가
-         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. auto_ready(DM031) · busy(DM003, 초기화 동안 1)도 싣는다. PLC 가 끊기면(plc_fail) 뺀다.
+         자동 모드 규칙(HOLD 확인)을 쓰는지 여기서 본다. state(DM002) · auto_ready(DM031) · busy(DM003, 초기화 동안 1) ·
+         estop · outrig · 배터리 등 나머지 칸도 같은 이름으로 싣는다. PLC 가 끊기면(plc_fail) 뺀다.
+PLC 포트 127.0.0.1:8501 에서 PLC 처럼 읽기에 답한다(plc_port.py, 0 이면 안 엶) — RCS 「PLC 포트 확인」 시험용.
+         plc_fail 이면 닫는다.
+ROS 환경  실행 파일은 RCS 와 같은 Fast DDS 설정으로 뜬다(rcs_env.py) — 안 걸면 WSL 에서 RCS 가 모의기를 못 본다.
 
 화면판: ros2 run vehicle_sim vehicle_sim_ui (모드 바꾸기 · 오류 · 비상정지 버튼)
 시험용 파라미터: ros2 param set /vehicle_sim fault_code 21 · plc_fail true · estop true · obstacle_stop true · mode 1
@@ -81,6 +85,8 @@ try:  # AGV 노드와 같은 진단(PLC 모드) — diagnostic_msgs 가 없으�
     from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 except ImportError:  # pragma: no cover
     DiagnosticArray = None
+from vehicle_sim.plc_port import PORT as PLC_PORT, WORDS as PLC_WORDS, PlcPort
+from vehicle_sim.rcs_env import apply_rcs_environment
 from vehicle_interfaces.srv import ManualCommand, MeasureLap, ResetOdometry, RobotControl, SetJob, SetMvLift
 
 try:  # 2026-12-11 AGV 판 — 형상값 서비스. 옛 vehicle_interfaces 빌드에는 없다.
@@ -91,21 +97,25 @@ except ImportError:  # pragma: no cover
 AUTO, DRIVE_MANUAL, COBOT_MANUAL = 2, 1, 0
 #: AGV 노드 PLC 진단 이름 — RCS(vehicle_client.PLC_FEEDBACK_NAME)가 이 이름의 mode 를 읽는다.
 PLC_FEEDBACK_NAME = "steer_agv: PLC feedback"
+#: 차량 상태 → PLC 상태 워드(DM002).
+STATE_CODES = {"STOP": 0, "RUNNING": 1, "HOLD": 2, "PAUSE": 4, "ERROR": 8, "INITIALIZE": 16, "FINISH": 32}
 MODE_NAMES = {COBOT_MANUAL: "코봇 수동", DRIVE_MANUAL: "주행 수동", AUTO: "자동"}
 
 
 class VehicleSim(Node):
-    def __init__(self, **node_kwargs) -> None:
-        # node_kwargs: 시험에서 parameter_overrides 등을 넘긴다.
+    def __init__(self, plc_port: int = 0, **node_kwargs) -> None:
+        # node_kwargs: 시험에서 parameter_overrides 등을 넘긴다. plc_port 는 파라미터 plc_port 의 처음 값 —
+        # 실행 파일은 8501, 시험(한 PC 에 여럿)은 0(안 엶).
         super().__init__("vehicle_sim", **node_kwargs)
         p = self.declare_parameter
         ns = p("namespace", "vehicle").value.strip("/")
         self.rate_hz = float(p("rate_hz", 10.0).value)
         self.default_speed = float(p("drive_speed", 0.2).value)     # m/s
+        self.obstacle_slow_speed = float(p("obstacle_slow_speed", 0.05).value)  # m/s — 감속 장애물이 있을 때
         self.jog_speed = float(p("jog_speed", 0.1).value)           # m/s
         self.turn_rate = float(p("turn_rate", 0.2).value)           # rad/s
         self.lift_speed = float(p("lift_speed", 0.05).value)        # m/s — 수동(PLC) 리프트 속도
-        self.lift_max = float(p("lift_max", 3.0).value)             # m (AGV 노드 기본 max_lift_height 1.5)
+        self.lift_max = float(p("lift_max", 4.4).value)             # m — 실제 리프트 상승 한계(4400 mm)
         self.max_lift_speed = float(p("max_lift_speed", 0.2).value)  # m/s — 자동 리프트 속도 상한
         # PLC 가 리프트를 목표에서 이만큼 [m] 모자라게 세우고 FINISH 를 내는 것을 흉내(시험용, 2026-11-24). 0 = 정확히.
         p("lift_stop_error", 0.0)
@@ -121,6 +131,7 @@ class VehicleSim(Node):
         p("estop", False)
         p("auto_ready", True)                                       # PLC 자동 운전 준비(DM031) — false = 외부 정지
         p("obstacle_stop", False)
+        p("obstacle_slow", False)
         p("plc_fail", False)                                        # true = PLC 응답 없음 → 701
         self.plc_connect_s = float(p("plc_connect_s", 1.0).value)  # 다시 붙는 데 걸리는 시간
         self.plc_retry_s = float(p("plc_retry_s", 1.0).value)      # 끊긴 뒤 다시 붙어 보는 간격(AGV retry 1 s)
@@ -189,6 +200,14 @@ class VehicleSim(Node):
         self.create_service(Trigger, f"{ns}/sim/press_stop", self.on_press_stop)
         self.dt = 1.0 / self.rate_hz
         self.create_timer(self.dt, self.tick)
+        self.life = 0               # PLC LIFE(DM000)
+        self.plc_port = PlcPort(int(p("plc_port", int(plc_port)).value), self.dm_words)
+        self.plc_port_wanted = self.plc_port.port > 0
+        if self.plc_port_wanted and not self.param("plc_fail"):
+            if self.plc_port.start():
+                self.get_logger().info(f"PLC 포트 127.0.0.1:{self.plc_port.port} 를 열었습니다(읽기만)")
+            else:
+                self.get_logger().warning(f"PLC 포트 {self.plc_port.port} 를 못 열었습니다 — {self.plc_port.error}")
         self.diag_pub = None
         if DiagnosticArray is not None:
             self.diag_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
@@ -203,13 +222,53 @@ class VehicleSim(Node):
         status = DiagnosticStatus(name=PLC_FEEDBACK_NAME, hardware_id="vehicle_sim")
         status.values = [KeyValue(key="connection_generation", value="1")]
         if not bool(self.param("plc_fail")):
-            status.values.append(KeyValue(key="mode", value=str(self.mode)))
-            status.values.append(KeyValue(key="auto_ready", value=str(self.auto_ready)))
-            status.values.append(KeyValue(key="busy", value=str(self.state == "INITIALIZE")))   # AGV_BUSY(DM003)
+            feedback = {
+                "life": self.life, "mode": self.mode, "state": STATE_CODES.get(self.state, 0),
+                "busy": self.state == "INITIALIZE",                       # AGV_BUSY(DM003)
+                "error_code": self.error_code, "estop": self.estop_now, "outrig": self.hold == "SET",
+                "auto_ready": self.auto_ready, "feedback_speed_mmps": round(self.speed * 1000),
+                "obstacle_stop": bool(self.param("obstacle_stop")), "obstacle_slow": bool(self.param("obstacle_slow")),
+                "battery_soc_percent": float(self.param("battery_pct")), "charging": bool(self.param("charging")),
+            }
+            status.values.extend(KeyValue(key=key, value=str(value)) for key, value in feedback.items())
         msg = DiagnosticArray()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.status = [status]
         self.diag_pub.publish(msg)
+
+    def dm_words(self) -> list[int]:
+        """지금 상태를 PLC DM000~130 워드로 — PLC 포트가 읽기에 답하는 값(AGV 노드 decode_* 와 같은 단위)."""
+        words = [0] * PLC_WORDS
+
+        def dint(address: int, value: float) -> None:
+            raw = round(value) & 0xFFFFFFFF
+            words[address:address + 2] = [raw & 0xFFFF, raw >> 16]
+
+        words[0:5] = [self.life, self.mode, STATE_CODES.get(self.state, 0), int(self.state in ("RUNNING", "INITIALIZE")),
+                      self.error_code]
+        for i in range(4):
+            dint(5 + 2 * i, self.odometer * 1000)
+            dint(13 + 2 * i, self.speed * 1000)
+        words[25] = int(self.hold == "SET")
+        dint(26, self.lift_h * 1000)
+        words[30], words[31] = int(self.estop_now), int(self.auto_ready)
+        words[32], words[33] = round(self.speed * 1000) & 0xFFFF, int(self.lift_moving)
+        words[50] = int(bool(self.param("obstacle_stop"))) | 2 * int(bool(self.param("obstacle_slow")))
+        words[60], words[62] = round(float(self.param("battery_pct")) * 10), int(bool(self.param("charging")))
+        return words
+
+    def _follow_plc_port(self) -> None:
+        """PLC 끊김(plc_fail)이면 포트도 닫고, 풀리면 다시 연다 — RCS 「PLC 포트 확인」도 함께 실패 · 성공한다."""
+        if not self.plc_port_wanted:
+            return
+        if bool(self.param("plc_fail")):
+            self.plc_port.stop()
+        elif not self.plc_port.listening and not self.plc_port.error:
+            self.plc_port.start()
+
+    def destroy_node(self) -> bool:
+        self.plc_port.stop()
+        return super().destroy_node()
 
     # ------------------------------------------------------------ 공통 판정
     def param(self, name: str):
@@ -672,11 +731,16 @@ class VehicleSim(Node):
             "lift_moving": self.lift_moving,
             "legs": list(self.legs), "outrigger_moving": self.outrigger_goal is not None,
             "jog": self.jog, "estop": self.estop_now, "auto_ready": self.auto_ready, "parms": dict(self.parms),
+            "battery": float(self.param("battery_pct")), "obstacle_stop": bool(self.param("obstacle_stop")),
+            "obstacle_slow": bool(self.param("obstacle_slow")), "plc_fail": bool(self.param("plc_fail")),
+            "plc_port": self.plc_port.port if self.plc_port.listening else 0, "plc_port_error": self.plc_port.error,
             "plc_state": self.plc_state, "plc_error": self.plc_error, "plc_retries": self.plc_retries,
         }
 
     def tick(self) -> None:
         dt = self.dt
+        self.life = (self.life + round(dt * 1000)) & 0xFFFF
+        self._follow_plc_port()
         self._plc_tick(dt)
         fault = int(self.param("fault_code"))
         if fault and self.error_code != fault and self.error_code != 701:
@@ -721,6 +785,8 @@ class VehicleSim(Node):
                 self._aligned()
         elif self.state == "RUNNING" and self.job is not None:
             target_speed = float(self.job.set_speed) or self.default_speed
+            if bool(self.param("obstacle_slow")):
+                target_speed = min(target_speed, self.obstacle_slow_speed)
             remain = self.set_dist - self.mv_dist
             step = math.copysign(min(abs(remain), abs(target_speed) * dt), remain)
             self.mv_dist += step
@@ -791,8 +857,11 @@ class VehicleSim(Node):
 
 
 def main() -> None:
+    notes = apply_rcs_environment()
     rclpy.init()
-    node = VehicleSim()
+    node = VehicleSim(plc_port=PLC_PORT)
+    for note in notes:
+        node.get_logger().warning(note)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

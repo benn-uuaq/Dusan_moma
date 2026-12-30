@@ -203,6 +203,11 @@
       "address": 363,
       "count": 1
     },
+    "_top_probe_drop_comment": "382 = 원통 상단면 태스크(dusan_v8_top)가 3점 측정 높이에서 스캔 높이까지 내려가는 거리 [0.1 mm] (2026-12-30). RCS 「스캔 작업 설정」의 두 높이 차이다. 266 = 1 이고 0 보다 크면 dus8_top_set 이 펜던트 변수 top_probe_rise 대신 쓴다.",
+    "top_probe_drop": {
+      "address": 382,
+      "count": 1
+    },
     "pose_src": {
       "address": 308,
       "count": 1

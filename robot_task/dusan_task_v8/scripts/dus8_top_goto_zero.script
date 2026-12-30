@@ -1,0 +1,78 @@
+# =============================================================================
+#  dus8_top_goto_zero.script — dusan_v8 (원통 상단면 태스크, ㄱ자 홀더)
+#  dus8_probe_l 뒤. 측정 높이의 원점에 붙은 다음 **곧장 아래로** top_probe_rise 만큼 내려
+#  ㄱ자 홀더 윗부분을 윗면에 누른다(옆에서 밀어 넣으면 모서리에 걸린다).
+#  ※ def main() 으로 감싸지 말 것. if / while 은 반드시 end 로 닫을 것.
+# =============================================================================
+
+def tz_veh_wait():
+  if (read_port_register(266, True) != 1):
+    return True
+  end
+  tz_vt = 0
+  while (read_port_register(309, True) != 1):
+    write_port_register(290, 14)
+    sync()
+    tz_vt = tz_vt + 1
+    if (tz_vt > veh_wait_cyc):
+      write_port_register(299, 8)
+      write_port_register(290, 9)
+      halt()
+    end
+  end
+  return True
+end
+
+
+def tz_w1(a, v):
+  if (v > 32000):
+    v = 32000
+  end
+  if (v < -32000):
+    v = -32000
+  end
+  write_port_register(a, floor(v + 0.5))
+end
+
+
+set_tcp([0, 0, 0, 0, 0, 0])
+write_port_register(290, 3)
+# 원점 뒤에서 물을 1 초 쏜 뒤 붙는다(옆면과 같다).
+movel(pose_trans(zero_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0]), a = a_move, v = v_move)
+sleep(1.0)
+movel(zero_pose, a = a_l, v = v_l / 3.0)
+top_over = 1
+zero_pose = pose_trans(zero_pose, [0, -top_probe_rise * 0.001, 0, 0, 0, 0])
+movel(zero_pose, a = a_l, v = v_l / 10.0)
+zero_inv = pose_inv(zero_pose)
+
+tz_w1(270, zero_pose[0] * 10000)
+tz_w1(271, zero_pose[1] * 10000)
+tz_w1(272, zero_pose[2] * 10000)
+tz_w1(273, zero_pose[3] * 1000)
+tz_w1(274, zero_pose[4] * 1000)
+tz_w1(275, zero_pose[5] * 1000)
+write_port_register(294, 1)
+path_len = 0
+
+write_port_register(267, 0)
+write_port_register(290, 7)
+while (read_port_register(267, True) != 1):
+  sync()
+end
+write_port_register(267, 0)
+tz_veh_wait()
+write_port_register(290, 8)
+# 물 적시기 — 옆면 goto_zero 와 같다(원점에서 첫 진행 방향으로 살짝 왕복).
+wet_ref = pose_trans(pose_inv(zero_pose), p_c_pose)
+wet_step = wet_amp
+if (wet_ref[0] < 0):
+  wet_step = -wet_amp
+end
+wet_i = 0
+while (wet_i < wet_cycles):
+  movel(pose_trans(zero_pose, [wet_step * 0.001, 0, 0, 0, 0, 0]), a = a_scan, v = v_scan)
+  movel(zero_pose, a = a_scan, v = v_scan)
+  wet_i = wet_i + 1
+end
+write_port_register(290, 6)

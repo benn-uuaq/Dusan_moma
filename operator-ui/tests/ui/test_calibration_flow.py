@@ -654,3 +654,30 @@ def test_align_waits_for_a_fresh_marker(qtbot):
     window._on_measure_lap_result("measure_lap", False, "ALIGN requires a fresh filtered marker observation")
     qtbot.waitUntil(lambda: len(sent) == 2, timeout=2000)
     window.close()
+
+
+@pytest.mark.parametrize("already_stowed", [False, True])
+def test_initialize_puts_the_shown_vehicle_back_at_the_origin(qtbot, already_stowed):
+    """ERUT initialize 로 원점을 비우면 화면의 차량 위치도 0 — 마지막 구역에 남아 있었다(2026-12-30 사용자)."""
+    window = _window(qtbot)
+    events = _tap(window)
+    window._robot_at_home = True
+    window.erut_session._calibrated = True
+    window.erut_session.at_initial_position = lambda: already_stowed
+    window.erut_session.initialize_requested.disconnect()
+    moved: list = []
+    window.amr.move_to = lambda *a, **k: moved.append(a)
+    window.amr.reset(2400.0)
+
+    window.erut_session.handle_request("initialize", {"req_id": "i-1"})
+    if not already_stowed:
+        assert window.amr.position == 2400.0, "거두는 동안은 그대로 둔다 — 실패하면 원점이 아직 맞다"
+        window.erut_session.finish_initialize(False, "리프트 실패")
+        assert window.amr.position == 2400.0 and window.erut_session._calibrated
+        window.erut_session._errors.clear()
+        window.erut_session.handle_request("initialize", {"req_id": "i-2"})
+        window.erut_session.finish_initialize(True)
+    assert window.amr.position == 0.0 and not window.erut_session._calibrated, events
+    assert all(b.position == 0.0 for b in window.amr._backends.values())
+    assert not moved, "실제 차량은 움직이지 않는다"
+    window.close()

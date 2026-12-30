@@ -1,0 +1,120 @@
+# =============================================================================
+#  dus8_probe_r.script — dusan_v8 (논센서)
+#  호의 양 끝을 계산해 두고 Y+(오른쪽) 끝으로 이동해 측정한다
+#
+#  펜던트에서 probe_c 다음 move_start 뒤 자리에 스크립트 노드를 파일(File) 모드로 넣고 지정한다.
+#
+#  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
+#  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
+#  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  측정 순서(2026-12-16): 중앙 → **오른쪽(이 노드)** → 왼쪽 · 원점(dus8_probe_l) → goto_zero. 원점에서
+#  측정을 끝내고 그 자리에서 바로 스캔에 들어가 이동이 짧다(예전: 중앙 → 왼쪽 → 오른쪽 → 다시 왼쪽).
+#  왼쪽 끝 계산값은 설치 변수 zero_pose 에 남긴다(zero_ok 는 False 그대로) — 노드끼리는 설치 변수로만
+#  값이 이어진다.
+# =============================================================================
+
+def pr_w1(a, v):
+  if (v > 32000):
+    v = 32000
+  end
+  if (v < -32000):
+    v = -32000
+  end
+  write_port_register(a, floor(v + 0.5))
+end
+
+
+# 로봇 자체 레지스터 384~389 와 같은 단위.  길이 0.1mm, 회전 mRad
+def pr_w6(a, p):
+  pr_w1(a, p[0] * 10000)
+  pr_w1(a + 1, p[1] * 10000)
+  pr_w1(a + 2, p[2] * 10000)
+  pr_w1(a + 3, p[3] * 1000)
+  pr_w1(a + 4, p[4] * 1000)
+  pr_w1(a + 5, p[5] * 1000)
+end
+
+
+def pr_tip_movel(target, blend):
+  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
+  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
+  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
+  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
+  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
+  # 앞 노드(dus8_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
+  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
+  if (pose_dist(get_tcp_offset(), eoat_ofs) > 0.000001):
+    set_tcp(eoat_ofs)
+  end
+  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
+end
+
+
+
+def pr_arc(mid, th):
+  # 중앙 접점 mid 에서 호를 따라 th [rad] 만큼 돌아간 점(자세 포함) — + 가 오른쪽, - 가 왼쪽(원점)이다.
+  #
+  # **툴(TCP) 좌표계**로 계산한다(2026-12-22). 티칭한 그리퍼 부착 자세의 툴 Z 가 벽 법선, 툴 Y 가 원통 축이다:
+  #   (1) 곡률 중심은 **프로브 중심**(툴 플랜지 + EOAT 오프셋 eoat_ofs)에서 툴 +Z 로 R.
+  #   (2) 회전은 그 중심을 지나는 **툴 Y** 둘레로 한다.
+  # 예전에는 베이스 수평면 · 베이스 Z(수직)로 계산해, 차량 · 로봇 베이스가 모재에 대해 기울면 양 끝의 높이와
+  # 손 방향이 어긋났다. 자세도 같이 돌아가므로 각 점에서 손이 그 자리의 법선을 본다.
+  if (scan_radius <= 0):
+    return mid
+  end
+  o_t = pose_trans(pose_trans(mid, eoat_ofs), [0, 0, scan_radius * 0.001, 0, 0, 0])
+  return pose_trans(o_t, pose_trans([0, 0, 0, 0, th, 0], pose_trans(pose_inv(o_t), mid)))
+end
+
+
+
+write_port_register(290, 3)
+
+# 양 끝을 계산한다 — 왼쪽이 원점(zero_pose), 오른쪽이 끝(p_r_pose)이다.
+# 호가 0 이면(반지름 0 또는 arc_run 0) pr_arc 가 중앙점을 그대로 돌려줘
+# 양 끝이 중앙과 겹친다. 그 상태로 진행하면 나중에 dus8_pass_r 의 servoj 호가
+# "Target pose ... coincident with auxiliary pose" 로 죽는데, 그 문구만
+# 보고는 원인을 알 수 없다. 여기서 값을 짚어 멈춘다.
+if (scan_radius <= 0 or arc_half == 0):
+  # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
+  write_port_register(299, 4)
+  write_port_register(290, 9)
+  popup(s = "ARC IS ZERO: check arc length(256)",
+        title = "dusan_v8", blocking = True)
+  halt()
+end
+
+# 원점은 로봇이 벽을 마주 볼 때 **왼쪽** 끝이다 — 차량이 원통을 반시계 방향으로 돌아
+# 다음 구역이 오른쪽이라, 왼쪽 끝에서 시작해 오른쪽으로 훑는다(ERUT +x 가 오른쪽).
+# 좌우도 툴 좌표계로 가른다(2026-12-22): 툴 Z 가 벽, 툴 Y 가 위라 **툴 -X 가 오른쪽**이고, 툴 Y 둘레로
+# + 로 돌면 오른쪽 끝이다. 예전에는 베이스 Y 가 작은 쪽을 왼쪽으로 골랐다.
+# 왼쪽 끝(원점) 계산값은 zero_pose 에 남긴다 — dus8_probe_l 이 이어서 쓴다.
+zero_pose = pr_arc(p_c_pose, -arc_half)
+p_r_pose = pr_arc(p_c_pose, arc_half)
+
+p_rx = p_r_pose[0]
+write_port_register(302, floor(p_rx * 10000 + 0.5))
+pr_w6(340, p_r_pose)
+
+# 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러 충돌한다 — 뒤로 물러난 지점을
+# 거쳐 목표 자세 그대로 전진한다. 앞 노드(move_start)의 가운데 대기 자세에서 r_stand 까지는 호의 절반
+# 가까이 자세가 돌아간다. 좌우 이동은 movel(직선)로 간다.
+r_stand = pose_trans(p_r_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+pr_tip_movel(r_stand, 0)
+# 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
+set_tcp([0, 0, 0, 0, 0, 0])
+# r_stand -> p_r_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
+# 막 큰 자세 변화(movej)를 거친 직후라 그 근처는 여전히 movel 의 직선
+# 경로 역기구학이 빡빡할 수 있다 — 실제로 여기서 "요청된 포즈에 도달할
+# 수 없음" 이 발생했다. 센서판과 달리 접촉을 눌림으로 찾는 게 아니라
+# 계산값으로 바로 들어가는 것뿐이라 직선일 필요가 없다 — movej 로 바꾼다.
+movej(get_inverse_kin(p_r_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
+
+n_probe = n_probe + 1
+write_port_register(304, n_probe)
+write_port_register(305, n_hit)
+
+# 다음 동작으로 넘어가기 전에 다시 물러난다 — 다음 move_start_waypoint 가 가운데 대기 자세를 지나
+# 왼쪽(dus8_probe_l)으로 보낸다. 두 끝을 직선으로 이으면 볼록면 쪽으로 파고든다.
+movel(r_stand, a = a_move, v = v_move)

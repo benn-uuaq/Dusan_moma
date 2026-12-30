@@ -9,6 +9,7 @@ import math
 import pathlib
 import re
 import sys
+import types
 
 import pytest
 
@@ -145,7 +146,6 @@ def test_current_values_are_saved_privately_and_loaded_back(tmp_path):
 def test_sim_follows_the_rcs_device_id() -> None:
     """장치 ID 가 다르면 RCS 답(erut/<장치>/res)을 못 받아 자동 진행이 「query 응답 시간 초과」로 멈췄다
     (2026-12-01 — 시뮬레이터 robot1 · RCS 3S). 모든 장치를 받아 보다가 실시간 메시지의 장치로 맞춘다."""
-    import types
 
     assert sim.SUBSCRIBE_TOPIC == "erut/+/#" and sim.DEVICE_DEFAULT == "3S"
     assert sim.topic_device("erut/3S/res") == "3S" and sim.topic_device("erut/status") == ""
@@ -181,7 +181,6 @@ def test_sim_follows_the_rcs_device_id() -> None:
 def test_sim_checks_home_before_moving_commands_like_the_bridge() -> None:
     """if-0.14 — 이동을 시키는 명령(calibrate · prepare) 직전에 query 로 home 을 보고, deployed 면 evt/home 이
     home 이 되기를 기다린다. home 기능이 없는 장비는 확인하지 않는다."""
-    import types
 
     class Var:
         def __init__(self, value=""):
@@ -308,7 +307,6 @@ def test_area_is_whole_mm_and_compared_with_the_device_limit():
 
 def test_sim_reports_a_stop_that_never_happens(monkeypatch):
     """if-0.19 — pause · abort 의 2xx 는 「받았다」뿐이다. 정지 시간이 지나면 query 로 한 번 묻고 E7203 감을 알린다."""
-    import types
 
     now, sent, logs = [100.0], [], []
     monkeypatch.setattr(sim.time, "time", lambda: now[0])
@@ -431,7 +429,6 @@ def test_flat_plate_has_no_diameter_and_rcs_answers_501(session, mount_type):
 
 
 def test_auto_run_sends_the_layout_only_when_announced():
-    import types
 
     sent, advanced = [], []
     app = types.SimpleNamespace(capabilities=[], send=sent.append, _auto_next=lambda: advanced.append(True))
@@ -440,3 +437,253 @@ def test_auto_run_sends_the_layout_only_when_announced():
     app.capabilities = ["plan_info"]
     sim.ErutSimApp._auto_plan_info(app, "plan_info")
     assert sent == ["plan_info"] and len(advanced) == 2, "답을 기다리지 않는다"
+
+
+# ---------------------------------------------------------------- 벽 두께 · 구역 직접 입력 (2026-12-30)
+@pytest.mark.parametrize("shape", ["cylinder", "curved_plate"])
+def test_wall_thickness_goes_with_any_shape_and_rcs_takes_it(session, shape):
+    plan = sim.Plan(shape=shape, thickness=80)
+    calibrate = sim.Requests().content("calibrate", plan, None)
+    assert calibrate["geometry"]["thickness"] == 80
+    assert _send(session, "calibrate", calibrate)["status_code"] == 202
+    assert "thickness" not in sim.Plan(shape=shape).geometry(), "비우면 싣지 않는다"
+    assert "벽 두께" in " ".join(sim.Plan(shape=shape, thickness=0).problems())
+    assert "벽 두께" in " ".join(sim.Plan(shape="cylinder_top").problems()), "상단면은 필수"
+
+
+def _zones(*rows, **values):
+    return sim.Plan(zone_rows=[sim.ZoneRow(*row) for row in rows], **values)
+
+
+def test_typed_zones_replace_the_grid_and_keep_their_order(session):
+    """크기가 제각각인 구역 · 뺀 구역 — 표의 차례가 검사 차례이고 이름이 그대로 zone_id 로 간다."""
+    s, _client = session
+    plan = _zones(("B-01", 580, 0, 1180, 800), ("A-01", 0, 0, 600, 500, "0\n17\n33\n200"))
+    requests = sim.Requests()
+    requests.with_zone_id = True
+    assert plan.problems() == []
+    layout = requests.content("plan_info", plan, None)
+    assert [z["zone_id"] for z in layout["zones"]] == ["B-01", "A-01"]
+    assert layout["zones"][1]["outline"]["end"] == {"x": 600, "y": 500}
+    assert layout["zones"][1]["area"]["end"] == {"x": 600, "y": 200}, "area 는 그 구역의 줄을 감싼다"
+    assert _send(session, "plan_info", layout)["status_code"] == 200
+
+    s.scan_lines_blocker = lambda: ""
+    s._calibrated, s._calibrated_geometry = True, dict(plan.geometry())
+    common, own = (requests.content("start", plan, section) for section in plan.sections())
+    assert common["zone_id"] == "B-01" and common["scan"]["pitch_left"] == 30 and "lines" not in common["scan"]
+    assert own["zone_id"] == "A-01" and "pitch_left" not in own["scan"]
+    assert [(li["start"]["x"], li["end"]["x"], li["start"]["y"]) for li in own["scan"]["lines"]] == [
+        (0, 600, 0), (600, 0, 17), (0, 600, 33), (600, 0, 200)]
+    answer = _send(session, "start", own)
+    assert answer["status_code"] == 202, answer
+
+
+def test_holder_margin_makes_the_area_smaller_than_the_outline(session):
+    """규격 예시(req/plan_info) — outline 0~600, 여백 65 · 147 이면 area 65~535 · 147~453."""
+    plan = _zones(("A-1", 0, 0, 600, 600), margin_x=65, margin_y=147, diameter=1200, height=2400)
+    zone = plan.zones()[0]
+    assert zone["outline"] == {"start": {"x": 0, "y": 0}, "end": {"x": 600, "y": 600}}
+    assert zone["area"] == {"start": {"x": 65, "y": 147}, "end": {"x": 535, "y": 453}}
+    assert sim.Requests().content("start", plan, plan.sections()[0])["area"] == zone["area"]
+    assert "0 보다 커야" in " ".join(_zones(("A-1", 0, 0, 600, 200), margin_y=147).problems())
+
+
+@pytest.mark.parametrize("path, words, code", [
+    ("0, 600, 0\n600, 0, 30", "", 202),
+    ("600, 0, 0\n0, 600, 30", "오른쪽 끝", 501),
+    ("0, 600, 0\n600, 300, 30", "짧은 줄", 501),
+    ("0, 600, 0\n0, 600, 30", "앞 줄이 끝난", 400),
+    ("0, 600, 30\n600, 0, 10", "낮습니다", 400),
+    ("0, 600, 0", "2줄 이상", 400),
+    ("0, 600, 0\n600, 0, 0", "서로 다른 높이", 400),
+])
+def test_path_warnings_agree_with_the_rcs_answer(session, path, words, code):
+    """편집 창의 경고가 RCS 의 답과 맞는다 — 어긋난 경로도 적은 그대로 보낸다."""
+    s, _client = session
+    s.scan_lines_blocker = lambda: ""
+    plan = _zones(("A-01", 0, 0, 600, 800, path))
+    section = plan.sections()[0]
+    assert words in plan.path_problem(section) and bool(words) == bool(plan.path_problem(section))
+    s._calibrated, s._calibrated_geometry = True, dict(plan.geometry())
+    assert _send(session, "start", sim.Requests().content("start", plan, section))["status_code"] == code
+
+
+def test_a_path_that_cannot_be_read_falls_back_to_the_common_values():
+    plan = _zones(("A-01", 0, 0, 600, 800, "0, 600"))
+    assert "공통 값" in " ".join(plan.problems())
+    assert "pitch_left" in sim.Requests().content("start", plan, plan.sections()[0])["scan"]
+
+
+def test_typed_zone_names_are_checked():
+    text = " ".join(_zones(("A-01", 0, 0, 600, 800), ("A-01", 580, 0, 1180, 800), ("가 1", 0, 780, 600, 1580)).problems())
+    assert "겹칩니다" in text and "영문" in text
+    assert "구역이 없습니다" in " ".join(sim.Plan(zone_rows=[]).problems())
+
+
+@pytest.mark.parametrize("left, right", [(30, 30), (0, 40), (40, 0), (0, 30), (16.7, 33.3)])
+def test_the_previewed_path_is_the_path_the_robot_takes(left, right):
+    from smr_operator_ui.services.job_sequencer import scan_row_heights
+
+    assert sim.pitch_heights(200, left, right) == pytest.approx(scan_row_heights(200, left, right))
+    plan = sim.Plan(pitch_left=left, pitch_right=right, cell_h=200)
+    path = plan.path(plan.sections()[1])
+    assert path[0] == (0, 600, 180) and path[-1][2] == 380
+    assert all(a[1] == b[0] for a, b in zip(path, path[1:])), "앞 줄이 끝난 쪽에서 이어진다"
+
+
+def test_many_columns_do_not_repeat_a_zone_name():
+    labels = [s.label for s in sim.Plan(columns=60, rows=1).sections()]
+    assert labels[25:28] == ["Z-01", "AA-01", "AB-01"] and len(set(labels)) == 60
+
+
+def test_moving_a_zone_keeps_its_job():
+    first, second = ("A-01", 0, 0, 600, 800), ("A-02", 0, 780, 600, 1580)
+    requests = sim.Requests()
+    plan = _zones(first, second)
+    job = requests.content("start", plan, plan.sections()[0])["job_id"]
+    moved = _zones(second, first)
+    assert requests.content("pause", moved, moved.sections()[1])["job_id"] == job
+    assert "job_id" not in requests.content("pause", moved, moved.sections()[0])
+
+
+def test_saved_zones_are_read_back_and_broken_ones_are_dropped():
+    from dataclasses import asdict
+
+    row = sim.ZoneRow("A-01", 0.0, 0.0, 600.5, 800.0, "0\n30")
+    assert sim.read_zone_rows([asdict(row), {"zone_id": "B"}, "x", None]) == [row]
+    assert sim.read_zone_rows(None) == []
+
+
+def test_auto_run_stops_when_the_zones_changed_under_it():
+
+    plan = _zones(("A-01", 0, 0, 600, 800), ("A-02", 0, 780, 600, 1580))
+    stopped = []
+    app = types.SimpleNamespace(section=0, _auto_stop=stopped.append, current=lambda: plan.sections()[app.section])
+    second = plan.sections()[1]
+    assert sim.ErutSimApp._auto_select(app, second) is True and stopped == []
+    plan = _zones(("A-01", 0, 0, 600, 800), ("C-01", 0, 780, 600, 1580))
+    assert sim.ErutSimApp._auto_select(app, second) is False and "A-02" in stopped[0]
+
+
+# ---- 모양마다 따로 두는 값 · 마킹 점(2026-12-30 사용자) ------------------------------------------------------
+@pytest.fixture
+def sim_app(monkeypatch):
+    """화면까지 띄운 시뮬레이터 — 실제 저장 파일은 읽지도 쓰지도 않는다. 화면이 없는 곳에서는 건너뛴다."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("화면이 없습니다")
+    root.withdraw()
+    kept: dict = {}
+    monkeypatch.setattr(sim, "load_settings", lambda *a: dict(kept))
+    monkeypatch.setattr(sim, "save_settings", lambda values, *a: kept.update(values) or pathlib.Path("시험"))
+    app = sim.ErutSimApp(root)
+    app.kept = kept
+    app.sent = []
+    app.link = types.SimpleNamespace(connected=True, device="3S", disconnect=lambda: None,
+                                     publish=lambda topic, payload, **_k: app.sent.append((topic, payload["content"])))
+    app._heartbeat = lambda: None
+    yield app
+    root.destroy()
+
+
+def test_each_shape_keeps_its_own_zones_scan_and_marks(sim_app):
+    v = sim_app.v
+    for key, value in {"diameter": "1687", "thickness": "50", "cell_w": "459", "cell_h": "496", "rows": "5",
+                       "line_rises": "250, 246", "mark_text": "d1, 350, 1200"}.items():
+        v[key].set(value)
+    sim_app.section = 3
+
+    v["shape"].set("cylinder_top")
+    top = sim_app.plan()
+    assert top.line_rises == "" and top.mark_text == "" and sim_app.section == 0
+    assert (top.cell_h, top.rows, top.start_y) == (50, 1, 0), "처음에는 폭(벽 두께) 전체 한 줄"
+    around = math.pi * (1687 - 50)
+    assert around <= max(s.x1 for s in top.sections()) < around + 2 * top.overlap, "한 바퀴를 덮는다"
+    assert not [p for p in top.problems() if "이음매" not in p]
+    v["pitch_left"].set("25")
+    v["mark_text"].set("t1, 100, 20")
+
+    v["shape"].set("cylinder")
+    side = sim_app.plan()
+    assert (side.cell_w, side.cell_h, side.rows, side.line_rises) == (459, 496, 5, "250, 246")
+    assert side.mark_text == "d1, 350, 1200" and sim_app.section == 3
+    v["shape"].set("cylinder_top")
+    assert (sim_app.plan().pitch_left, sim_app.plan().mark_text) == (25, "t1, 100, 20")
+    assert v["diameter"].get() == "1687", "모재 치수는 같은 몸체라 함께 쓴다"
+
+    # 저장 파일 하나에 모든 모양이 남고, 불러오면 그대로 돌아온다.
+    sim_app._save_values()
+    v["pitch_left"].set("1")
+    v["shape"].set("cylinder")
+    v["cell_w"].set("1")
+    sim_app._load_values()
+    assert sim_app.plan().top and sim_app.plan().pitch_left == 25
+    v["shape"].set("cylinder")
+    assert sim_app.plan().cell_w == 459 and sim_app.plan().mark_text == "d1, 350, 1200"
+
+
+def test_an_old_settings_file_belongs_to_its_shape(sim_app):
+    sim_app.kept.update({"shape": "cylinder", "cell_w": "333", "rows": "4"})
+    sim_app._load_values()
+    assert sim_app.plan().cell_w == 333
+    sim_app.v["shape"].set("cylinder_top")
+    assert sim_app.plan().cell_w != 333
+
+
+def test_same_zone_name_on_the_side_and_the_top_are_different_jobs():
+    requests = sim.Requests()
+    side, top = sim.Plan(), sim.Plan(shape="cylinder_top", cell_h=50, rows=1)
+    job = requests.content("start", side, side.sections()[0])["job_id"]
+    assert requests.job_of(side, side.sections()[0]) == job
+    assert requests.job_of(top, top.sections()[0]) == ""
+
+
+def test_mark_points_are_sent_as_typed():
+    """규격 탭2 req/mark — method · marker · points[{id, x, y}] 뿐이다."""
+    plan = sim.Plan(mark_text="d1, 350, 1200\n780 1350\n", mark_method="spray", mark_marker="device")
+    content = sim.Requests().content("mark", plan, None)
+    content.pop("req_id")
+    assert content == {"method": "spray", "marker": "device",
+                       "points": [{"id": "d1", "x": 350, "y": 1200}, {"id": "p2", "x": 780, "y": 1350}]}
+    assert sim.read_marks("d1, 가, 3") is None and sim.read_marks("d1, 1, 2, 3") is None and sim.read_marks("5") is None
+
+
+def test_mark_point_mistakes_are_told():
+    def notes(text, **values):
+        return " / ".join(sim.Plan(mark_text=text, **values).mark_problems())
+
+    assert notes("") == "" and notes("a, 10, 20") == ""
+    assert "겹칩니다" in notes("a, 1, 1\na, 2, 2")
+    assert "정수" in notes("a, 1.5, 1")
+    assert "밖" in notes("a, 1, 6001") and "밖" in notes("a, -1, 1")
+    assert "밖" in notes("a, 100, 60", shape="cylinder_top", thickness=50) and not notes(
+        "a, 100, 50", shape="cylinder_top", thickness=50)
+    assert "501" in notes("a, 1, 1", mark_marker="device")
+
+
+def test_mark_is_held_back_when_unreadable_or_on_the_top(sim_app):
+    """못 읽는 점은 보내지 않는다. mark 에는 검사면 칸이 없어 상단면이면 먼저 묻는다."""
+    sim_app.v["mark_text"].set("d1, 여기, 3")
+    assert sim_app.send("mark") == "" and sim_app.sent == []
+    sim_app.v["mark_text"].set("d1, 350, 1200")
+    assert sim_app.send("mark") and sim_app.sent[-1][1]["points"] == [{"id": "d1", "x": 350, "y": 1200}]
+    asked = []
+    sim_app._confirm = lambda text: asked.append(text) or False
+    sim_app.v["shape"].set("cylinder_top")
+    assert sim_app.send("mark") == "" and asked and len(sim_app.sent) == 1
+
+
+def test_mark_editor_follows_the_shape(sim_app):
+    sim_app.v["mark_text"].set("d1, 350, 1200")
+    sim_app._edit_marks()
+    editor = sim_app.mark_editor
+    assert editor.text.get("1.0", "end-1c") == "d1, 350, 1200"
+    editor.add_from_zone()
+    assert sim_app.v["mark_text"].get().splitlines() == ["d1, 350, 1200", "p1, 180, 400", "p2, 420, 400"]
+    sim_app.v["shape"].set("cylinder_top")
+    assert editor.text.get("1.0", "end-1c") == "" and "안쪽" in editor.guide.get()
+    sim_app.v["shape"].set("cylinder")
+    assert editor.text.get("1.0", "end-1c").startswith("d1")

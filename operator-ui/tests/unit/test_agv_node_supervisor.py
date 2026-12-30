@@ -47,6 +47,9 @@ def test_command_passes_the_plc_endpoint_after_the_params_file(supervisor, tmp_p
     assert "camera_required:=false" in pairs
     node.max_lift_m = 5
     assert node.command()[-2:] == ["-p", "max_lift_height:=5.000"], "실수로 — 노드가 float 로 선언했다"
+    assert not any("_timeout:=" in p for p in pairs), "실제 PLC 는 노드 기본 대기 한도를 쓴다"
+    node.plc_host = "127.0.0.1"
+    assert "plc_response_timeout:=2.0" in node.command() and "plc_feedback_timeout:=3.0" in node.command()
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path / "없음"))
     assert node.command() is None
 

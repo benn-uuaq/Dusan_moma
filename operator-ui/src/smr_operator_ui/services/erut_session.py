@@ -9,7 +9,7 @@
 
     query     → res 200 (activity·resumable·calibrated·errors[]·last_job …)
     calibrate → res 202 → evt/complete (origin, calibration_error_mm, total_length_mm)
-                **차량(AGV) 캘리브레이션**: 원통 · 곡판 모두 영점(x 0)에 붙인 QR 마커에 정렬만 한다.
+                **차량(AGV) 캘리브레이션**: 원통 · 곡판 모두 영점(x 0) 아래 바닥에 세운 QR 스탠드에 정렬만 한다.
                 모재 한 바퀴는 작업자가 수동으로 미리 돈다(2026-11-26 Q-56 · 11-30 Q-55)
     prepare   → res 202 → evt/ready  (작업 값만 확인해 둔다 — 아무것도 움직이지 않는다)
     start     → res 202 → 차량 이동 → 아웃트리거 고정 → 리프트 → 로봇 3점 측정 →
@@ -78,19 +78,19 @@ CAPABILITIES = (
 
 #: 받는 모재 모양(evt/info shapes · geometry.shape, if-0.13). 없는 모양은 501 E6501 이다.
 #: 곡판은 원기둥에서 세로로 잘라낸 한 조각 — 로봇은 원통과 같은 곡률로 훑는다. x 는 0(판 왼쪽 끝) ~ width
-#: 이고 감기지 않는다. QR 은 원통처럼 영점(x 0)에 붙이고, 스캔 때 차량이 구역 가로 가운데로 옮겨 간다
+#: 이고 감기지 않는다. QR 은 원통처럼 영점(x 0)에 세우고, 스캔 때 차량이 구역 가로 가운데로 옮겨 간다
 #: — 넓은 곡판도 여러 구역으로 나눠 찍는다(2026-11-30 Q-55 답. 예전에는 QR 이 판 가운데라 차량이 안 움직였다).
 SHAPE_CYLINDER = "cylinder"
 SHAPE_PLATE = "curved_plate"
 SHAPES = (SHAPE_CYLINDER, SHAPE_PLATE)
-#: 원통 상단면(if-0.20) — 값 검사(thickness)만 하고 받지는 않는다(shapes 에 없어 501 E6501). 상단면 검사는 아직
-#: 개발하지 않았다(2026-12-21).
+#: 원통 상단면(if-0.20) — 로봇 태스크가 상단면을 할 수 있을 때만 받는다(`top_face_blocker`, 2026-12-30). x 는 벽 두께
+#: 한가운데 원의 둘레 π × (diameter − thickness), y 는 바깥 가장자리 0 → 안쪽 thickness 다.
 SHAPE_CYLINDER_TOP = "cylinder_top"
 #: 평판(if-0.21 제안) — 세움 · 눕힘 모두 받지 않는다(501 E6501, 2026-12-29 사용자). 세운 평판은 차량 정렬용 QR 을
 #: 어디에 세울지 기준이 정해지지 않았고, 눕힌 평판은 추가 과업이다.
 SHAPE_FLAT = "flat_plate"
 #: 화면 · 작업 알림에 쓰는 모양 이름.
-SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판"}
+SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판", SHAPE_CYLINDER_TOP: "원통 상단면"}
 
 #: 합의한 검사면. 모르는 surface 는 400 으로 거절한다(탭4 E-1 11번) — 짐작으로
 #: 다른 면을 검사하면 보고서에는 요청한 면으로 적힌다.
@@ -240,6 +240,8 @@ def describe_geometry(geometry: dict) -> str:
             f"높이 {float(geometry.get('height', 0)):g} mm")
     if shape == SHAPE_PLATE:
         text += f" · 판 가로 {float(geometry.get('width', 0)):g} mm"
+    if shape == SHAPE_CYLINDER_TOP:
+        text += f" · 두께 {float(geometry.get('thickness', 0)):g} mm"
     return text
 
 
@@ -251,6 +253,8 @@ def outside_material(plan: GridPlan, geometry: dict) -> str:
     예전(if-0.13 「모재 밖 구역」)에는 400 E6001 로 거절했다. 원통 · 곡판 모두 y 는 0 ~ height,
     곡판은 x 도 0 ~ width. 모재 아래 끝보다 아래(y < 0)는 `below_material` 이 따로 거절한다.
     """
+    if geometry.get("shape") == SHAPE_CYLINDER_TOP:
+        return ""                    # y 는 높이가 아니라 폭이다 — 두께를 넘는 구역은 `_parsed_plan` 이 400 으로 거절한다
     y0, y1 = plan.origin_y, plan.origin_y + plan.cell_height
     height = float(geometry.get("height") or 0.0)
     if height > 0 and y1 > height + 1e-6:
@@ -436,6 +440,10 @@ class ErutSession(QObject):
         # 스캔 줄 목록(if-0.21 scan.lines)을 지금 로봇 태스크가 못 쓰면 그 까닭, 쓰면 "". 까닭이 있으면
         # evt/info 의 scan_lines 기능 · scan_lines_max 를 빼고 501 로 거절한다.
         self.scan_lines_blocker: Callable[[], str] = lambda: ""
+        # 원통 상단면(cylinder_top)을 지금 로봇 태스크로 못 하면 그 까닭, 하면 "" — evt/info shapes 도 이것을 따른다.
+        self.top_face_blocker: Callable[[], str] = lambda: "지금 로봇 태스크로 검사하지 못합니다"
+        # 검사면 x 1 mm 가 모재 바깥 둘레에서는 몇 mm 인가 — 상단면은 D ÷ (D − 두께), 나머지는 1.
+        self.surface_scale: Callable[[], float] = lambda: 1.0
         # 그 구간(277)에서 움직일 남은 거리 [mm] — 재개할 때 evt/motion 에 다시 싣는다.
         self.motion_remain: Callable[[int], float | None] = lambda _segment: None
         # 구역(아래 끝 y, 세로)을 리프트 · 로봇 팔로 닿을 수 없으면 그 까닭, 닿으면 "".
@@ -553,7 +561,7 @@ class ErutSession(QObject):
             "capabilities": list(CAPABILITIES) + (["scan_lines"] if scan_lines else []) + (
                 ["battery", "charging"] if self.battery_state() else []),
             # 받는 모재 모양(if-0.13 필수) — 없으면 브릿지가 [시작]을 막는다.
-            "shapes": list(SHAPES),
+            "shapes": self._shapes(),
             "timings": {
                 "progress_interval_ms": PROGRESS_PERIOD_MS,
                 "stop_latency_ms": STOP_LATENCY_MS,
@@ -579,6 +587,10 @@ class ErutSession(QObject):
             content["area_limit"] = limit
         return content
 
+    def _shapes(self) -> list[str]:
+        """지금 받는 모재 모양."""
+        return list(SHAPES) + ([] if self.top_face_blocker() else [SHAPE_CYLINDER_TOP])
+
     def _speed_max(self, diameter_mm: float | None = None, exact: bool = False) -> float:
         """100 % 스캔 속도 [mm/s] — 홀더 중심 기준(if-0.15). 정수면 정수로 싣는다.
 
@@ -603,7 +615,9 @@ class ErutSession(QObject):
         240 × R ÷ (R + 홀더 거리) — 플랜지 100 % 의 탐촉자 속도(`_speed_max(exact)`)의 2.4 배다. 0.1 mm/s 아래는 버린다.
         """
         flange100 = float(self._speed_max(diameter_mm, exact=True))
-        top = min(PROBE_SPEED_LIMIT, math.floor(flange100 * FLANGE_SPEED_LIMIT / SCAN_SPEED_MAX * 10.0) / 10.0)
+        # 상단면은 탐촉자가 바깥면보다 안쪽 원을 돈다 — 로봇의 한도는 바깥면 속도라 그만큼 낮다.
+        limit = math.floor(PROBE_SPEED_LIMIT / self.surface_scale() * 10.0) / 10.0
+        top = min(limit, math.floor(flange100 * FLANGE_SPEED_LIMIT / SCAN_SPEED_MAX * 10.0) / 10.0)
         return int(top) if top == int(top) else top
 
     def _area_limit(self) -> dict:
@@ -1030,6 +1044,12 @@ class ErutSession(QObject):
         if diameter <= 0 or origin <= 0:
             return ""
         if abs(diameter - origin) <= ORIGIN_DIAMETER_TOLERANCE_MM:
+            # 상단면은 두께가 달라지면 x 의 둘레 π × (diameter − thickness) 가 달라진다.
+            thickness = float(geometry.get("thickness") or 0.0)
+            before = float(self._calibrated_geometry.get("thickness") or 0.0)
+            if (geometry["shape"] == SHAPE_CYLINDER_TOP and before > 0
+                    and abs(thickness - before) > ORIGIN_DIAMETER_TOLERANCE_MM):
+                return f"벽 두께 {thickness:g} mm 가 원점을 잡을 때의 {before:g} mm 와 다릅니다"
             return ""
         return (f"모재 지름 {diameter:g} mm 가 원점을 잡을 때의 {origin:g} mm 와 다릅니다"
                 f"(허용 ±{ORIGIN_DIAMETER_TOLERANCE_MM:g} mm)")
@@ -1431,8 +1451,10 @@ class ErutSession(QObject):
             plan = replace(plan, line_heights=lines.heights)
         surface = str(content.get("surface", "")).strip()
         raw = content.get("geometry")
-        surfaces = (TOP_SURFACES if isinstance(raw, dict) and raw.get("shape") == SHAPE_CYLINDER_TOP
-                    else SURFACES)
+        # geometry 가 없으면 원점을 잡을 때의 모재다.
+        shape = raw.get("shape") if isinstance(raw, dict) else self._calibrated_geometry.get("shape")
+        top_face = shape == SHAPE_CYLINDER_TOP
+        surfaces = TOP_SURFACES if top_face else SURFACES
         if surface and surface not in surfaces:
             self._refuse(req_id, action, E.BAD_REQUEST,
                          f"합의하지 않은 surface: {surface} (지원: {', '.join(surfaces)})")
@@ -1453,6 +1475,16 @@ class ErutSession(QObject):
         if reason:
             self._refuse(req_id, action, E.BAD_REQUEST, reason)
             return None
+        if top_face:
+            thickness = float((geometry or self._calibrated_geometry).get("thickness")
+                              or (raw or {}).get("thickness") or 0.0)
+            y1 = plan.origin_y + plan.cell_height
+            if y1 > thickness + 1e-6:
+                self._refuse(req_id, action, E.BAD_REQUEST,
+                             f"구역 y {plan.origin_y:g}~{y1:g} mm 가 상단면 폭(벽 두께) 0~{thickness:g} mm 를 넘습니다")
+                return None
+            if with_lines and not cannot:
+                cannot = "원통 상단면은 한 줄로만 검사합니다 — scan.lines 는 받지 않습니다"
         if geometry is not None:
             self._note_outside_material(action, plan, geometry)
         if code or cannot:
@@ -1513,6 +1545,8 @@ class ErutSession(QObject):
             if shape == SHAPE_CYLINDER_TOP and not thickness < diameter / 2:
                 return None, E.BAD_REQUEST, (f"원통 상단면 geometry.thickness 는 diameter / 2({diameter / 2:.0f} mm) "
                                              f"미만이어야 합니다 (받은 값 {raw.get('thickness')!r})")
+            if shape == SHAPE_CYLINDER_TOP:
+                geometry["thickness"] = thickness
         elif shape == SHAPE_CYLINDER_TOP:
             return None, E.BAD_REQUEST, "원통 상단면은 geometry.thickness(벽 두께)가 있어야 합니다"
         if shape == SHAPE_PLATE:
@@ -1522,7 +1556,11 @@ class ErutSession(QObject):
                     f"곡판 geometry.width 는 0 초과 π × diameter({math.pi * diameter:.0f} mm) "
                     f"미만이어야 합니다 (받은 값 {raw.get('width')!r})")
             geometry["width"] = width
-        if shape not in SHAPES:
+        if shape == SHAPE_CYLINDER_TOP:
+            blocker = self.top_face_blocker()
+            if blocker:
+                return None, E.NOT_IMPLEMENTED, f"원통 상단면({shape})을 받지 않습니다 — {blocker}"
+        elif shape not in SHAPES:
             return None, E.NOT_IMPLEMENTED, (f"받지 않는 모재 모양: {shape} "
                                              f"(지원: {', '.join(SHAPES)})")
         return geometry, "", ""
@@ -1571,8 +1609,9 @@ class ErutSession(QObject):
             reason = self.zone_reach_blocker(plan.origin_y, plan.cell_height)
         else:
             # 받아들이면 스캔 시작 높이가 거치 높이(칸이 없으면 0)가 된다 — 그 높이로 닿는지 본다(아직 바꾸지 않는다).
+            extra = {"geometry": geometry} if geometry["shape"] == SHAPE_CYLINDER_TOP else {}
             reason = self.zone_reach_blocker(plan.origin_y, plan.cell_height,
-                                             start_mm=float(geometry.get("mount_height", 0.0)))
+                                             start_mm=float(geometry.get("mount_height", 0.0)), **extra)
         if reason:
             self.activity.emit(f"ERUT {action}: {reason} — 거절합니다.")
             self._refuse(req_id, action, E.AREA_HEIGHT, reason)
@@ -2047,6 +2086,10 @@ class ErutSession(QObject):
             self._refuse(req_id, "mark", E.NOT_IMPLEMENTED,
                          "장비 마커로 찍는 마킹(marking)은 없습니다 — marker=erut 만")
             return
+        if self._calibrated_geometry.get("shape") == SHAPE_CYLINDER_TOP:
+            # mark 에는 검사면 칸이 없다 — 상단면 좌표를 옆면 좌표로 읽어 엉뚱한 곳에 갈 수 있다.
+            self._refuse(req_id, "mark", E.NOT_IMPLEMENTED, "원통 상단면 마킹은 지원하지 않습니다")
+            return
         if self._refuse_by_state(req_id, "mark"):
             return
         if self._refuse_low_battery(req_id, "mark"):
@@ -2286,6 +2329,9 @@ class ErutSession(QObject):
             return 0.0
         if self._calibrated_geometry.get("shape") == SHAPE_PLATE:
             return 0.0
+        if self._calibrated_geometry.get("shape") == SHAPE_CYLINDER_TOP:
+            # 상단면 x 는 벽 두께 한가운데 원을 따라 잰다(if-0.20).
+            diameter -= float(self._calibrated_geometry.get("thickness") or 0.0)
         return math.pi * diameter
 
     # ------------------------------------------------------------ 도우미

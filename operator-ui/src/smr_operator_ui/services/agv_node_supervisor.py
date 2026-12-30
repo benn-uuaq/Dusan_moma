@@ -53,6 +53,11 @@ EXECUTABLE = "agv_controller"
 PACKAGE = "steer_agv_controller_py"
 BRINGUP = "steer_agv_bringup"
 LOG_PATH = Path.home() / ".ros" / "log" / "smr_agv_controller.log"
+#: 이 PC 의 가상 PLC 에 붙을 때만 늘리는 대기 한도 [s] — PC 가 바쁘면 응답이 0.2 초를 넘겨 701 이 났다(2026-12-30).
+#: 실제 PLC 는 노드 기본값(응답 0.2 · 피드백 0.5 · LIFE 3 · 명령 0.25)을 그대로 쓴다.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+SIM_TIMEOUTS = {"plc_response_timeout": 2.0, "plc_feedback_timeout": 3.0, "plc_life_timeout": 5.0,
+                "command_timeout": 1.0}
 #: AGV 노드의 일별 PLC · 주행 기록 폴더(debug_log_dir). 노드 기본값은 AGV 개발자 PC 경로
 #: (/home/rnd08/…)라 이 PC 에서는 「로그 저장 실패 … Permission denied」가 쏟아진다 — 띄울 때 바꿔 준다.
 DEBUG_LOG_DIR = Path.home() / ".ros" / "log" / "steer_agv_debug"
@@ -169,6 +174,9 @@ class AgvNodeSupervisor(QObject):
                             ("plc_writes_enabled", flag(self.writes)), ("debug_ui", flag(self.panel)),
                             ("debug_log_dir", str(DEBUG_LOG_DIR))):
             args += ["-p", f"{name}:={value}"]
+        if self.plc_host in LOOPBACK_HOSTS:
+            for name, value in SIM_TIMEOUTS.items():
+                args += ["-p", f"{name}:={value}"]
         # 마커 노드를 함께 띄우면 카메라 감시도 켠다 — 런치 marker_camera:=true 와 같다(2026-12-02).
         # 마커 노드를 못 띄우는 구성(보정 파일 없음 · 미설치 · 끔)이면 켜지 않는다 — 켜면 703 으로 차량이 선다.
         camera = self.marker_enabled and self.marker_command() is not None

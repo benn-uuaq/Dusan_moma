@@ -269,6 +269,9 @@ class RobotControlNode(Node):
         # 접근 시작 높이 = 툴 플랜지 Z [0.1 mm, 베이스 기준, 음수 가능] -> 361, 362 = 1 (v7, 2026-12-08).
         self.create_subscription(
             Int32, 'robot/command/start_z', self.cb_start_z, 10)
+        # 원통 상단면 — 측정 높이에서 스캔 높이까지 내려가는 거리 [0.1 mm] -> 382 (v8, 2026-12-30).
+        self.create_subscription(
+            Int32, 'robot/command/top_probe_drop', self.cb_top_probe_drop, 10)
         # 스캔 시작 허가(267). 로봇이 원점에서 멈춰 기다리는 것을 풀어 준다.
         self.create_subscription(Int32, 'robot/command/scan_go', self.cb_scan_go, 10)
         # 차량 고정 확인(309). 차량이 서고 아웃트리거가 고정되고 리프트가
@@ -701,7 +704,8 @@ class RobotControlNode(Node):
         'linear_speed', 'speed_ratio', 'scan_speed_ratio', 'scan_probe_speed',
         'home_joint', 'home_src', 'standby_joint', 'start_pose', 'pose_src',
         'work_area', 'param_src', 'scan_pitch', 'scan_z_offset', 'scan_y_base',
-        'scan_line_count', 'scan_lines', 'start_z', 'mark_target'})
+        'scan_line_count', 'scan_lines', 'start_z', 'mark_target',
+        'top_probe_drop'})
     #: 태스크가 실행 중으로 이만큼 이어진 뒤에 본다 [s].
     CONFIRM_AFTER_S = 2.0
 
@@ -973,6 +977,10 @@ class RobotControlNode(Node):
         success, message = self.write_pose('start_z', [value, 1])
         if not success:
             self._write_failed(message)
+
+    def cb_top_probe_drop(self, msg):
+        """원통 상단면 — 3점 측정 높이에서 스캔 높이까지 내려가는 거리(0.1 mm)를 382 에 쓴다."""
+        self._write_topic('top_probe_drop', Int32(data=max(0, min(32000, int(msg.data)))))
 
     def cb_mark_target(self, msg):
         """마킹 자리 [u, v] (mm)를 268~269 에 쓴다."""
@@ -1536,6 +1544,8 @@ class RobotControlNode(Node):
         return res
 
     def cb_start_scan_task(self, req, res):
+        self._last_scan_path = self._param_str('scan_task_path', '')
+        self._top_cleared = False
         return self._start_task('start_scan_task', 'scan_task_path', res)
 
     def cb_start_mark_task(self, req, res):
@@ -1599,6 +1609,8 @@ class RobotControlNode(Node):
         있는 줄 알고 차량을 움직인다.
         """
         if self.connected:
+            if '_top' in (getattr(self, '_last_scan_path', None) or '') and self._at_home_now():
+                self._top_cleared = True        # 태스크 밖에서 홈을 떠난다 — 윗면에 얹혀 있지 않다
             self.write_register('home_flag', 0)
 
     def cb_jog_joint(self, msg):
@@ -1752,14 +1764,43 @@ class RobotControlNode(Node):
             probe_dist = self._HOME_RETREAT_FALLBACK_MM
         return round(float(probe_dist) / 1000.0, 4)
 
+    #: 상단면에서 들어 올릴 거리를 모를 때 [mm].
+    _TOP_LIFT_FALLBACK_MM = 100.0
+
+    def _top_lift_m(self):
+        """ㄱ자 홀더가 모재 윗면에 얹혀 있으면 먼저 들어 올릴 거리 [m], 아니면 0 (2026-12-30).
+
+        상단면 태스크(<버전>_top)가 윗면을 누른 채 멈추면, 그대로 벽에서 물러날 때 홀더가 윗면을 긁으며 끌려 나온다.
+        마지막으로 튼 스캔 태스크가 상단면이고, 태스크 변수 top_over 가 1 이거나 294(원점 도착) = 1 인데
+        295(스캔 끝)가 아직이면 얹혀 있다.
+        """
+        path = getattr(self, '_last_scan_path', None) or self._param_str('scan_task_path', '')
+        if '_top' not in self._task_name(path) or getattr(self, '_top_cleared', False):
+            return 0.0
+        if self.robot_dash.get_variable('top_over') != 1:
+            regs = self.robot_modbus.get_all_registers(294, 2)
+            if not regs or len(regs) != 2 or regs[0] != 1 or regs[1] == 1:
+                return 0.0
+        entry = self.registers.write_entry('top_probe_drop')
+        drop = self.robot_modbus.get_register(entry.address) if entry.available else None
+        mm = drop / 10.0 if drop else self.robot_dash.get_variable('top_probe_rise')
+        if not isinstance(mm, (int, float)) or mm <= 0:
+            mm = self._TOP_LIFT_FALLBACK_MM
+        self.get_logger().info(f"[top] 홀더가 윗면에 얹혀 있어 먼저 {mm:g} mm 들어 올립니다.")
+        return round(float(mm) / 1000.0, 4)
+
     def _via_standby_script(self, retreat_m):
         """지금 자리에서 스캔 대기 위치(mh_sb)까지 가는 스크립트 줄.
 
         벽에서 물러나 대기 위치 선상 · 높이에 맞춘 뒤 movej 대기 위치. 홈 이동 · 대기 위치
         이동 · 그리퍼 위치 이동이 같이 쓴다. 벽 방향은 **대기 위치의 툴 Z(수평 성분)** 로 정한다(cb_move_home 참고).
+        원통 상단면에 얹힌 채 멈췄으면 툴 +Y 로 먼저 들어 올린다.
         """
         a, v = self._MOVEJ_A, self._MOVEJ_V
-        return (
+        lift = self._top_lift_m()
+        up = (f"movel(pose_trans(get_actual_tool_flange_pose(), [0, {lift}, 0, 0, 0, 0]),"
+              " a=0.2, v=0.03)\n") if lift > 0 else ""
+        return up + (
             "mh_ref = get_forward_kin(mh_sb)\n"
             # 벽 방향 n = 대기 위치 툴 Z 의 수평 성분(단위 벡터).
             "mh_rz = pose_trans(mh_ref, [0, 0, 1, 0, 0, 0])\n"

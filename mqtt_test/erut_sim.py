@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.21, 2026-11-24 다시 만듦 · 12-29 0.21).
+"""ERUT 시뮬레이터 — ERUT Robot Service(MQTT 브릿지) 대역 (if-0.21, 2026-11-24 다시 만듦 · 12-30 구역 직접 입력).
 
 실제 ERUT 대신 MQTT 브로커로 RCS 에 명령을 보내고 답을 본다. 화면에서 모재 · 격자 · 스캔 값을 넣고
 버튼으로 보낸다.
@@ -35,14 +35,23 @@
               중이면 initialize_stop_latency_ms, 없으면 30 초)까지 본다. 안 바뀌면 브릿지처럼 query 로 한 번 묻고,
               그래도면 E7203 감이라고 로그에 알린다.
   if-0.20     원통 상단면(cylinder_top) — 벽 두께(thickness) · surface top 을 싣는다. x 는 벽 두께 한가운데 원의 둘레,
-              y 는 폭(0 ~ thickness). RCS 는 아직 shapes 에 없어 501 E6501 로 답하는 것이 맞다.
+              y 는 폭(0 ~ thickness). RCS 는 로봇 태스크가 dusan_v8 일 때만 받는다(v7 이면 501).
   if-0.21     스캔 줄 목록(scan.lines, Q-91) — 「줄마다 오르는 높이」에 17, 16, 167 처럼 넣으면 그 차례를 구역 세로
               안에서 되풀이해 줄 목록을 만들고 pitch_left · pitch_right 는 뺀다(비우면 지금처럼 두 값). area 의 위 끝은
               끝 줄 높이다. 장비가 알린 scan_lines_max 를 넘으면 화면에 알린다.
+              줄 높이 · 양 끝까지 바로 적으려면 아래 「구역 계획」 창의 스캔 줄 칸을 쓴다.
               구역 배치(req/plan_info, Q-92) — 모재 크기와 모든 구역의 outline · area 를 미리 알린다. plan_info 를 알린
               장비에는 자동 진행이 맨 먼저 보내고 다 끝나면 빈 목록으로 지운다. prepare · start 에 zone_id 를 싣는다.
               평판(flat_plate, Q-90) — 거치 방식 mount_type(standing 세움 · lying 눕힘), 지름은 싣지 않는다. RCS 는 아직
               둘 다 501 E6501 로 답하는 것이 맞다.
+
+  구역 계획   격자 대신 구역을 하나씩 적는다(2026-12-30) — 「직접 입력」을 고르고 「구역 · 작업 경로 편집…」.
+              구역마다 이름 · 사각형(outline) · 스캔 줄. 표의 차례가 검사 차례다. 크기가 제각각인 구역 · 뺀 구역 ·
+              구역마다 다른 경로를 시험한다. 스캔 줄은 한 줄에 「시작 x, 끝 x, 높이 y」 또는 높이만 적는다. 비우면
+              화면의 공통 값(이동높이 · 오르는 높이)을 쓴다. 경로는 규격대로 구역마다 prepare · start 에 실린다 —
+              plan_info 에는 경로를 싣는 칸이 없다.
+  홀더 여백   구역 사각형(outline)에서 홀더 중심이 지나는 범위(area)까지의 거리. 0 이면 둘이 같다.
+  벽 두께     어느 모양이든 geometry.thickness 로 싣는다(상단면은 필수). 비우면 싣지 않는다.
 
   버튼        query · calibrate · prepare · start · pause · resume(리스타트) · abort(스탑) · reset(장애 해제) ·
               initialize(초기화) · home · mark · 구역 배치 보내기 · 지우기, 구역 앞 · 뒤, 자동 진행(query → plan_info →
@@ -51,6 +60,7 @@
               자세)을 본다. deployed 면 evt/home 이 home 이 되기를 timings.home_within_ms(없으면 30 초)까지
               기다리고, 그래도 아니면 보내지 않고 멈춘다. 준비가 끝난(ready) 구역의 start 는 확인하지 않는다.
               home 기능을 선언하지 않았고 evt/home 도 본 적 없는 장비는 확인하지 않는다. evt/info timings 를 로그에 보인다.
+  모양마다    구역 계획 · 스캔 · 작업 · 마킹 점은 모재 모양마다 따로 남는다. 마킹 점은 「마킹 점 편집」 창에서 적는다.
   보임        미리보기(펼친 모재 위 구역 — 눌러서 고른다), RCS 상태(evt/status · progress · contact ·
               home), 명령별 마지막 결과, 송수신 로그
 
@@ -74,7 +84,7 @@ import queue
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -96,6 +106,21 @@ SHAPE_NAMES = {SHAPE_CYLINDER: "원통", SHAPE_PLATE: "곡판", SHAPE_TOP: "원�
 MOUNT_TYPES = ("standing", "lying")
 #: 줄 목록을 만들 때의 안전 한도 — 장비 한도(scan_lines_max)와는 따로다.
 LINES_LIMIT = 400
+#: 구역을 나누는 방법 — 격자로 / 구역 계획 표에 직접.
+MODE_GRID, MODE_TABLE = "grid", "table"
+#: 구역 이름(zone_id)에 쓸 수 있는 글자 · 길이 — 규격의 job_id 와 같다.
+ZONE_NAME = re.compile(r"[A-Za-z0-9_#-]{1,64}")
+#: 모재 모양마다 따로 두는 칸(2026-12-30) — 구역 계획 · 스캔 · 작업 · 마킹. 모재 치수는 같은 몸체라 함께 쓴다.
+#: 구역 표(zone_rows)와 고른 구역(section)도 모양마다 따로다.
+PROFILE_DEFAULTS = {
+    "start_x": "0", "start_y": "0", "cell_w": "600", "cell_h": "800", "columns": "2", "rows": "2", "overlap": "20",
+    "margin_x": "0", "margin_y": "0", "zone_mode": MODE_GRID,
+    "pitch_left": "30", "pitch_right": "30", "speed_mm_s": "100", "speed_pct": "100", "channels": "5",
+    "job_base": "jb00000001", "line_rises": "",
+    "mark_text": "", "mark_method": "paint", "mark_marker": "erut",
+}
+#: req/mark marker — erut = 장비는 점에 서고 ERUT 가 찍는다, device = 장비가 찍는다(3S 는 501).
+MARKERS = ("erut", "device")
 #: 0.20 전 저장값(속도 % 하나)을 두 칸으로 옮길 때의 100 % — 그때 RCS 가 알리던 scan_speed_max_mm_s.
 OLD_SPEED_TOP_MM_S = 150.0
 #: evt/info 에 정지 시간이 없을 때 섰다는 신호를 기다리는 시간 [s] (값 사전 timings.stop_latency_ms).
@@ -142,10 +167,19 @@ class Section:
     y0: float
     x1: float
     y1: float
+    name: str = ""                   # 직접 입력한 구역 이름 — 비었으면 격자 자리로 짓는다
+    path: str = ""                   # 직접 입력한 스캔 줄 — 비었으면 화면의 공통 값
 
     @property
     def label(self) -> str:
-        return f"{chr(65 + self.column % 26)}-{self.row + 1:02d}"
+        """구역 이름 = zone_id. 26열을 넘으면 AA, AB … — 목록 안에서 겹치면 RCS 가 400 으로 거절한다."""
+        if self.name:
+            return self.name
+        letters, column = "", self.column + 1
+        while column:
+            column, rest = divmod(column - 1, 26)
+            letters = chr(65 + rest) + letters
+        return f"{letters}-{self.row + 1:02d}"
 
     @property
     def width(self) -> float:
@@ -157,13 +191,114 @@ class Section:
 
 
 @dataclass
+class ZoneRow:
+    """「구역 계획」 표의 한 줄 — 구역 사각형(outline)과 그 구역의 스캔 줄."""
+
+    zone_id: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    path: str = ""
+
+
+def read_zone_rows(raw: Any) -> list[ZoneRow]:
+    """저장 파일의 zone_rows → 표. 읽지 못하는 줄은 버린다."""
+    rows = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            rows.append(ZoneRow(str(item["zone_id"]), *(float(item[key]) for key in ("x0", "y0", "x1", "y1")),
+                                path=str(item.get("path") or "")))
+        except (TypeError, KeyError, ValueError, AttributeError):
+            continue
+    return rows
+
+
+def read_path(text: str, left: float, right: float) -> list[tuple[float, float, float]] | None:
+    """「스캔 줄」 칸 → [(시작 x, 끝 x, 높이 y)]. 비었으면 [], 잘못 적었으면 None.
+
+    한 줄에 「시작 x, 끝 x, 높이 y」 또는 높이 y 만 적는다. 높이만 적은 줄은 앞 줄이 끝난 쪽에서 반대쪽 끝으로
+    간다(첫 줄은 왼쪽 끝에서). 규격에 어긋난 줄도 그대로 돌려준다 — 장비가 거절하는지 시험할 수 있게.
+    """
+    out: list[tuple[float, float, float]] = []
+    for row in text.splitlines():
+        words = [w for w in re.split(r"[,;\s]+", row.strip()) if w]
+        if not words:
+            continue
+        try:
+            values = [float(w) for w in words]
+        except ValueError:
+            return None
+        if len(values) not in (1, 3) or not all(math.isfinite(v) for v in values):
+            return None
+        if len(values) == 1:
+            at_right = bool(out) and abs(out[-1][1] - right) < abs(out[-1][1] - left)
+            values = [right, left, values[0]] if at_right else [left, right, values[0]]
+        out.append((values[0], values[1], values[2]))
+    return out
+
+
+def read_marks(text: str) -> list[dict] | None:
+    """「마킹 점」 칸 → req/mark points [{id, x, y}]. 비었으면 [], 잘못 적었으면 None.
+
+    한 줄에 「이름, x, y」 또는 「x, y」(이름은 p1 · p2 … 줄 차례).
+    """
+    points = []
+    for row in text.splitlines():
+        words = [w for w in re.split(r"[,;\s]+", row.strip()) if w]
+        if not words:
+            continue
+        if len(words) == 2:
+            words = [f"p{len(points) + 1}", *words]
+        try:
+            name, x, y = words[0], float(words[1]), float(words[2])
+        except (ValueError, IndexError):
+            return None
+        if len(words) != 3 or not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        points.append({"id": name, "x": _int_or_float(x), "y": _int_or_float(y)})
+    return points
+
+
+def ring_profile(diameter: float, thickness: float | None) -> dict[str, str]:
+    """원통 상단면을 처음 고를 때의 값 — 한 바퀴를 600 mm 안쪽으로 고르게 나누고 폭(벽 두께) 전체를 훑는다.
+
+    둘레는 벽 두께 한가운데 원 π × (지름 − 두께). 줄 간격 10 mm · 8채널은 규격 예시 값이다.
+    """
+    width = thickness if thickness and thickness > 0 else 50.0
+    around, overlap = math.pi * max(diameter - width, 1.0), 20
+    columns = max(1, math.ceil(around / (600 - overlap)))
+    return {**PROFILE_DEFAULTS, "cell_w": str(math.ceil(around / columns) + overlap), "cell_h": f"{width:g}",
+            "columns": str(columns), "rows": "1", "overlap": str(overlap), "pitch_left": "10", "pitch_right": "10",
+            "speed_mm_s": "40", "speed_pct": "50", "channels": "8", "job_base": "jb-T01"}
+
+
+def pitch_heights(height: float, pitch_left: float, pitch_right: float) -> list[float]:
+    """좌 · 우 끝 이동높이로 훑는 줄 높이(구역 아래 끝 = 0) — 값 사전 「스캔 경로」의 규칙.
+
+    첫 줄은 왼쪽 끝에서 시작한다. 오른쪽 끝에서 pitch_right, 왼쪽 끝에서 pitch_left 만큼 오르고(0 이면 같은 높이를
+    되돌아 훑는다) 위 끝을 넘는 상승은 위 끝까지로 줄인다.
+    """
+    left, right = round(pitch_left, 1), round(pitch_right, 1)
+    out = [0.0]
+    if height <= 0 or left < 0 or right < 0 or left + right <= 0:
+        return out
+    while len(out) < LINES_LIMIT:
+        rise = right if len(out) % 2 else left
+        if rise > 0 and out[-1] >= height - 0.001:
+            break
+        out.append(min(out[-1] + rise, float(height)))
+    return out
+
+
+@dataclass
 class Plan:
     """화면에 넣은 값 한 벌."""
 
     shape: str = SHAPE_CYLINDER
     diameter: float = 2500.0
     height: float = 6000.0
-    thickness: float = 50.0          # 벽 두께(= 상단면 폭) — 원통 상단면만 싣는다
+    thickness: float | None = None   # 벽 두께(상단면이면 폭) — None 이면 싣지 않는다. 상단면은 필수다
     width: float = 1500.0            # 곡판 가로(펼친 길이) — 원통은 쓰지 않는다
     mount_height: float | None = 0.0   # 거치 높이(바닥 → 지그 윗면 = RCS 스캔 시작 높이) — None 이면 싣지 않는다
     start_x: float = 0.0
@@ -181,6 +316,12 @@ class Plan:
     job_base: str = "jb00000001"
     line_rises: str = ""             # 줄마다 오르는 높이 「17, 16, 167」 — 비우면 pitch 두 값으로 보낸다(if-0.21)
     mount_type: str = MOUNT_TYPES[0]   # 평판의 거치 방식(if-0.21)
+    margin_x: float = 0.0            # 구역 사각형(outline) → 홀더 중심 범위(area) 여백, 좌우
+    margin_y: float = 0.0            # 〃 상하
+    zone_rows: list[ZoneRow] | None = None   # 직접 입력한 구역 — None 이면 격자로 나눈다
+    mark_text: str = ""              # 마킹 점 — 비우면 고른 구역 안 두 점
+    mark_method: str = "paint"
+    mark_marker: str = MARKERS[0]
 
     @property
     def plate(self) -> bool:
@@ -206,35 +347,56 @@ class Plan:
             return None
         return values
 
+    def reach(self, section: Section) -> tuple[int, int, int, int]:
+        """홀더 중심이 지나는 범위 (x0, y0, x1, y1) — 구역 사각형에서 홀더 여백을 뺀 정수 mm."""
+        return (round(section.x0 + self.margin_x), round(section.y0 + self.margin_y),
+                round(section.x1 - self.margin_x), round(section.y1 - self.margin_y))
+
     def line_ys(self, section: Section) -> list[float]:
-        """구역의 스캔 줄 높이(모재 y) — 오르는 높이를 차례로 되풀이해 구역 세로 안에 드는 줄까지. 목록을 안 쓰면 []."""
+        """오르는 높이를 차례로 되풀이해 구역 세로 안에 드는 줄 높이(모재 y). 그 칸을 안 쓰면 []."""
         rises = self.rises()
         if not rises:
             return []
-        y = float(round(section.y0))
-        top = round(section.y1)
-        out = [y]
+        _x0, y0, _x1, top = self.reach(section)
+        out = [float(y0)]
         while len(out) < LINES_LIMIT:
-            y = round(y + rises[(len(out) - 1) % len(rises)], 1)
+            y = round(out[-1] + rises[(len(out) - 1) % len(rises)], 1)
             if y > top + 1e-6:
                 break
             out.append(y)
         return out
 
+    def _zigzag(self, section: Section, ys: list[float]) -> list[tuple[float, float, float]]:
+        """줄 높이 → (시작 x, 끝 x, y). 왼쪽 끝에서 시작해 번갈아 훑는다."""
+        left, _y0, right, _y1 = self.reach(section)
+        return [(right, left, y) if k % 2 else (left, right, y) for k, y in enumerate(ys)]
+
+    def listed(self, section: Section) -> list[tuple[float, float, float]]:
+        """줄 목록(scan.lines)으로 보낼 줄 — 그 구역에 적은 줄이 먼저, 없으면 공통 오르는 높이. 안 쓰면 []."""
+        left, _y0, right, _y1 = self.reach(section)
+        return read_path(section.path, left, right) or self._zigzag(section, self.line_ys(section))
+
+    def path(self, section: Section) -> list[tuple[float, float, float]]:
+        """그 구역에서 홀더 중심이 훑는 줄 전부 — 줄 목록이 없으면 좌 · 우 끝 이동높이로 센다(미리보기)."""
+        _x0, y0, _x1, y1 = self.reach(section)
+        return self.listed(section) or self._zigzag(
+            section, [y0 + y for y in pitch_heights(y1 - y0, self.pitch_left, self.pitch_right)])
+
     def area(self, section: Section) -> dict:
-        """area(정수 mm). 줄 목록이면 줄을 모두 감싸는 가장 작은 사각형 — 위 끝은 끝 줄 높이다."""
-        ys = self.line_ys(section)
-        return {"start": {"x": round(section.x0), "y": round(section.y0)},
-                "end": {"x": round(section.x1), "y": math.ceil(ys[-1] - 1e-6) if len(ys) > 1 else round(section.y1)}}
+        """area(정수 mm) — 홀더 중심이 지나는 범위. 줄 목록이면 줄을 모두 감싸는 가장 작은 사각형이다."""
+        x0, y0, x1, y1 = self.reach(section)
+        lines = self.listed(section)
+        if len(lines) > 1:
+            xs = [x for line in lines for x in line[:2]]
+            ys = [line[2] for line in lines]
+            x0, x1 = round(min(xs)), round(max(xs))
+            y0, y1 = math.floor(min(ys) + 1e-6), math.ceil(max(ys) - 1e-6)
+        return {"start": {"x": x0, "y": y0}, "end": {"x": x1, "y": y1}}
 
     def lines(self, section: Section) -> list[dict]:
-        """scan.lines — 왼쪽 끝에서 시작해 번갈아 훑는다. 다음 줄은 앞 줄이 끝난 x 에서 시작한다."""
-        left, right = round(section.x0), round(section.x1)
-        out = []
-        for k, y in enumerate(self.line_ys(section)):
-            a, b = (left, right) if k % 2 == 0 else (right, left)
-            out.append({"start": {"x": a, "y": _int_or_float(y)}, "end": {"x": b, "y": _int_or_float(y)}})
-        return out
+        """scan.lines — 훑는 차례대로. 줄 목록을 쓰지 않는 구역이면 []."""
+        return [{"start": {"x": _int_or_float(a), "y": _int_or_float(y)},
+                 "end": {"x": _int_or_float(b), "y": _int_or_float(y)}} for a, b, y in self.listed(section)]
 
     def zones(self) -> list[dict]:
         """req/plan_info zones — outline 은 구역 사각형, area 는 그 구역의 start 에 실을 값이다."""
@@ -252,18 +414,59 @@ class Plan:
         """검사면 — 상단면은 모양과 짝(top)이고 나머지는 바깥면이다(if-0.20)."""
         return "top" if self.top else "outer"
 
+    def marks(self, section: Section | None) -> list[dict] | None:
+        """req/mark points — 적은 점, 비웠으면 고른 구역 안 두 점(가로 30 % · 70 %, 세로 가운데). 잘못 적었으면 None."""
+        points = read_marks(self.mark_text)
+        if points or points is None or section is None:
+            return points
+        y = round(section.y0 + section.height / 2.0)
+        return [{"id": f"p{k}", "x": round(section.x0 + section.width * share), "y": y}
+                for k, share in ((1, 0.3), (2, 0.7))]
+
+    def mark_problems(self) -> list[str]:
+        """적은 마킹 점이 규격에 맞는지(탭2 req/mark — id · 정수 x · y, area 와 같은 기준)."""
+        points = read_marks(self.mark_text)
+        if points is None:
+            return ["한 줄에 「이름, x, y」 또는 「x, y」 로 적습니다 — 고치기 전에는 보내지 않습니다"]
+        notes = []
+        names = [pt["id"] for pt in points]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            notes.append(f"점 이름이 겹칩니다 — {_some(twice)}")
+        loose = [pt["id"] for pt in points if not (isinstance(pt["x"], int) and isinstance(pt["y"], int))]
+        if loose:
+            notes.append(f"x · y 는 정수 mm 여야 합니다 — {_some(loose)}")
+        width, height = self.surface_width(), self.surface_height()
+        out = [pt["id"] for pt in points
+               if not (0 <= pt["x"] <= width if self.panel else 0 <= pt["x"] < width) or not 0 <= pt["y"] <= height]
+        if out:
+            notes.append(f"검사면 밖입니다(x 0~{width:,.0f}, y 0~{height:,.0f}) — {_some(out)}")
+        if self.mark_marker != "erut" and points:
+            notes.append("marker=device 는 장비가 직접 찍는 방식입니다 — 3S 장비는 501 로 거절합니다")
+        return notes
+
+    def axes_text(self) -> str:
+        """이 모양에서 x · y 가 무엇인지 한 줄로(값 사전 「좌표」)."""
+        width, height = self.surface_width(), self.surface_height()
+        if self.top:
+            return (f"x = 벽 두께 한가운데 둘레 0~{width:,.0f} · y = 바깥 가장자리 0 → 안쪽 {height:g}"
+                    " (구역 세로 · 이동높이도 안쪽 방향)")
+        if self.panel:
+            return f"x = 판 왼쪽 끝 0~{width:,.0f} · y = 아래 끝 0 → 위 {height:,.0f}"
+        return f"x = 바깥 둘레 0~{width:,.0f} · y = 모재 아래 끝 0 → 위 {height:,.0f}"
+
     def surface_width(self) -> float:
         """펼친 검사면 가로 — 원통은 둘레 π × 지름, 상단면은 벽 두께 한가운데 원의 둘레, 곡판 · 평판은 판 가로."""
         if self.panel:
             return self.width
-        return math.pi * (self.diameter - (self.thickness if self.top else 0.0))
+        return math.pi * (self.diameter - ((self.thickness or 0.0) if self.top else 0.0))
 
     def surface_height(self) -> float:
         """검사면 세로 — 모재 높이, 상단면은 폭(벽 두께)."""
-        return self.thickness if self.top else self.height
+        return (self.thickness or 0.0) if self.top else self.height
 
     def geometry(self) -> dict:
-        """geometry 묶음(if-0.13). 곡판 · 평판만 width 를 싣는다. 거치 높이는 넣었을 때만(if-0.16)."""
+        """geometry 묶음(if-0.13). 곡판 · 평판만 width 를 싣는다. 거치 높이 · 벽 두께는 넣었을 때만."""
         geometry: dict[str, Any] = {"shape": self.shape, "diameter": _int_or_float(self.diameter),
                                     "height": _int_or_float(self.height)}
         if self.flat:
@@ -271,7 +474,7 @@ class Plan:
             geometry["mount_type"] = self.mount_type
         if self.panel:
             geometry["width"] = _int_or_float(self.width)
-        if self.top:
+        if self.thickness is not None:                    # 상단면은 필수, 나머지는 선택(if-0.20)
             geometry["thickness"] = _int_or_float(self.thickness)
         if self.mount_height is not None:
             geometry["mount_height"] = _int_or_float(self.mount_height)
@@ -282,11 +485,16 @@ class Plan:
         return float(self.mount_height or 0.0) + float(self.height if self.top else y)
 
     def sections(self) -> list[Section]:
-        """열 우선, 아래에서 위로. 이웃 구역과 겹침만큼 당겨 잡는다(ERUT 화면의 타일 배치).
+        """검사할 차례의 구역들 — 직접 입력했으면 표의 차례 그대로, 아니면 격자.
+
+        격자는 열 우선, 아래에서 위로. 이웃 구역과 겹침만큼 당겨 잡는다(ERUT 화면의 타일 배치).
 
         곡판도 원통처럼 시작 x 부터 열을 나눈다 — QR 이 영점(x 0)이고 차량이 구역 가운데로 옮겨 간다
         (2026-11-30 ERUT Q-55 답). 예전에는 판 가운데 QR 앞에서 차량이 안 움직여 열이 1 개였다.
         """
+        if self.zone_rows is not None:
+            return [Section(i, 0, i, z.x0, z.y0, z.x1, z.y1, name=z.zone_id, path=z.path)
+                    for i, z in enumerate(self.zone_rows)]
         columns = max(1, int(self.columns))
         rows = max(1, int(self.rows))
         step_x, step_y = self.cell_w - self.overlap, self.cell_h - self.overlap
@@ -325,22 +533,36 @@ class Plan:
             notes.append(f"곡판 가로는 0 초과 π × 지름({math.pi * self.diameter:,.0f}) 미만이어야 합니다")
         if self.flat and self.width <= 0:
             notes.append("평판 가로는 0 보다 커야 합니다")
-        if self.top and not 0 < self.thickness < self.diameter / 2:
-            notes.append(f"벽 두께는 0 초과 지름 / 2({self.diameter / 2:,.0f}) 미만이어야 합니다")
-        if self.cell_w <= 0 or self.cell_h <= 0:
-            notes.append("구역 가로 · 세로는 0 보다 커야 합니다")
+        if self.top and self.thickness is None:
+            notes.append("원통 상단면은 벽 두께가 있어야 합니다(400 E6001)")
+        elif self.thickness is not None and self.thickness <= 0:
+            notes.append("벽 두께는 0 보다 커야 합니다(400 E6001) — 안 실으려면 비우세요")
+        elif self.thickness is not None and not self.flat and self.thickness >= self.diameter / 2:
+            notes.append(f"벽 두께는 지름 / 2({self.diameter / 2:,.0f}) 미만이어야 합니다")
+        if self.margin_x < 0 or self.margin_y < 0:
+            notes.append("홀더 여백은 0 이상이어야 합니다")
+        sections = self.sections()
+        if not sections:
+            notes.append("구역이 없습니다 — 「구역 · 작업 경로 편집」에서 구역을 넣으세요")
+        areas = [self.area(s) for s in sections]
+        sizes = [(a["end"]["x"] - a["start"]["x"], a["end"]["y"] - a["start"]["y"]) for a in areas]
+        small = [s.label for s, (w, h) in zip(sections, sizes) if w <= 0 or h <= 0]
+        if small:
+            notes.append(f"구역 가로 · 세로는 (홀더 여백을 빼고) 0 보다 커야 합니다 — {_some(small)}")
         if self.overlap < 0:
             notes.append("겹침은 0 이상이어야 합니다")
         rises = self.rises()
         if rises is None:
             notes.append("줄마다 오르는 높이는 0 이상의 수를 쉼표로 적고 합이 0 보다 커야 합니다(예: 17, 16, 167) — "
                          "지금은 좌 · 우 끝 이동높이로 보냅니다")
-        elif rises:
-            counts = [len(self.line_ys(s)) for s in self.sections()]
-            if min(counts) < 2:
-                notes.append("줄 목록이 1줄뿐입니다 — 구역 세로보다 작은 상승이 있어야 합니다(2줄 이상)")
-            elif lines_max and max(counts) > lines_max:
-                notes.append(f"스캔 줄 {max(counts)}개가 장비 한도 {lines_max}줄을 넘습니다(400 E6001, scan_lines_max)")
+        counts = {s.label: len(self.listed(s)) for s in sections}
+        if rises and any(counts[s.label] < 2 and not s.path.strip() for s in sections):
+            notes.append("줄 목록이 1줄뿐입니다 — 구역 세로보다 작은 상승이 있어야 합니다(2줄 이상)")
+        if lines_max and counts and max(counts.values()) > lines_max:
+            notes.append(f"스캔 줄 {max(counts.values())}개가 장비 한도 {lines_max}줄을 넘습니다(400 E6001, scan_lines_max)"
+                         f" — {_some([name for name, n in counts.items() if n > lines_max])}")
+        if self.zone_rows is not None:
+            notes += self._zone_problems(sections)
         if not rises and (self.pitch_left < 0 or self.pitch_right < 0 or self.pitch_left + self.pitch_right <= 0):
             notes.append("좌 · 우 끝 이동높이는 0 이상이고 합이 0 보다 커야 합니다")
         if self.speed_mm_s is None and self.speed_pct is None:
@@ -356,7 +578,6 @@ class Plan:
         channels = self.channels.strip()
         if channels and (not channels.isdigit() or int(channels) < 1):
             notes.append("홀더 채널 수는 1 이상의 정수(또는 비움)여야 합니다")
-        sections = self.sections()
         if sections and max(s.y1 for s in sections) > self.surface_height() + 1e-6:
             notes.append(f"위 끝 {max(s.y1 for s in sections):,.0f} mm 가 {'벽 두께' if self.top else '모재 높이'} "
                          f"{self.surface_height():,.0f} 를 넘습니다")
@@ -364,15 +585,70 @@ class Plan:
             notes.append(f"시작 x 가 둘레 {self.surface_width():,.0f} 이상인 구역이 있습니다(시작 x 는 둘레 미만)")
         limit = area_limit or {}
         if limit.get("diameter") in (None, round(self.diameter)):      # 한계는 그 지름에서만 맞는다
-            for name, size, key in (("가로", self.cell_w, "max_width"), ("세로", self.cell_h, "max_height")):
+            for name, size, key in (("가로", max([w for w, _h in sizes], default=0), "max_width"),
+                                    ("세로", max([h for _w, h in sizes], default=0), "max_height")):
                 if limit.get(key) and size > float(limit[key]):
                     notes.append(f"구역 {name} {size:,.0f} mm 가 장비 한도 {float(limit[key]):,.0f} 를 넘습니다(area_limit)")
-        if self.panel and self.cell_w > self.width:
+        if self.panel and max([s.width for s in sections], default=0) > self.width:
             notes.append(f"{SHAPE_NAMES[self.shape]} 구역 가로가 판 가로보다 큽니다")
         if not self.panel and sections and max(s.x1 for s in sections) > self.surface_width() + 1e-6:
             notes.append(f"오른쪽 끝 {max(s.x1 for s in sections):,.0f} mm 가 둘레 "
                          f"{self.surface_width():,.0f} 를 넘습니다(이음매를 지나 감깁니다)")
         return notes
+
+    def _zone_problems(self, sections: list[Section]) -> list[str]:
+        """직접 입력한 구역의 이름 · 스캔 줄이 규격에 맞는지(규칙은 값 사전 「줄 목록」)."""
+        notes = []
+        names = [s.label for s in sections]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            notes.append(f"구역 이름이 겹칩니다(400 E6001) — {_some(twice)}")
+        wrong = [name for name in names if not ZONE_NAME.fullmatch(name)]
+        if wrong:
+            notes.append(f"구역 이름은 영문 · 숫자 · _ # - 로 64자까지입니다 — {_some(wrong)}")
+        for section in sections:
+            why = self.path_problem(section)
+            if why:
+                notes.append(f"{section.label} 스캔 줄 — {why}")
+        return notes[:6]
+
+    def path_problem(self, section: Section) -> str:
+        """그 구역에 적은 스캔 줄이 거절당할 까닭. 비웠거나 괜찮으면 ""."""
+        left, _y0, right, _y1 = self.reach(section)
+        lines = read_path(section.path, left, right)
+        if lines is None:
+            return "한 줄에 「시작 x, 끝 x, 높이 y」 또는 높이만 적습니다. 지금은 공통 값으로 보냅니다"
+        if not lines:
+            return ""
+        for k, (a, b, y) in enumerate(lines):
+            if abs(a - b) <= 0.05:
+                return f"{k + 1}번째 줄의 길이가 0 입니다(400)"
+            if k and abs(a - lines[k - 1][1]) > 0.05:
+                return f"{k + 1}번째 줄이 앞 줄이 끝난 x {lines[k - 1][1]:g} 에서 시작하지 않습니다(400)"
+            if k and y < lines[k - 1][2] - 0.05:
+                return f"{k + 1}번째 줄이 앞 줄보다 낮습니다(400)"
+        if len(lines) < 2 or lines[-1][2] - lines[0][2] <= 0.05:
+            return "2줄 이상, 서로 다른 높이가 둘 이상이어야 합니다(400)"
+        area = self.area(section)
+        x0, x1 = area["start"]["x"], area["end"]["x"]
+        xs = [x for line in lines for x in line[:2]]
+        if max(abs(min(xs) - x0), abs(max(xs) - x1), abs(lines[0][2] - area["start"]["y"])) > 0.05:
+            return "양 끝 x 와 첫 줄 높이는 정수여야 합니다(400 — area 가 정수라 어긋납니다)"
+        if lines[0][0] > lines[0][1]:
+            return "오른쪽 끝에서 시작합니다 — RCS 는 아직 지원하지 않습니다(501)"
+        if any(abs(abs(b - a) - (x1 - x0)) > 0.05 for a, b, _y in lines):
+            return "구역 폭보다 짧은 줄이 있습니다 — RCS 는 아직 지원하지 않습니다(501)"
+        return ""
+
+
+def _some(names: list[str], limit: int = 4) -> str:
+    """이름 몇 개만 — 「A-01, A-02 외 3개」."""
+    return ", ".join(names[:limit]) + (f" 외 {len(names) - limit}개" if len(names) > limit else "")
+
+
+def _text(value: float) -> str:
+    """화면에 적는 수 — 0.1 mm 까지, 정수면 소수점 없이."""
+    return str(_int_or_float(round(value, 1)))
 
 
 def _int_or_float(value: float) -> int | float:
@@ -383,7 +659,7 @@ def _int_or_float(value: float) -> int | float:
 SETTINGS_PATH = Path(os.environ.get("ERUT_SIM_SETTINGS")
                      or Path.home() / ".config" / "smr-erut-sim" / "settings.json")
 #: 저장하는 체크박스(값 칸 self.v 는 전부 저장한다).
-SAVED_FLAGS = ("heartbeat_on", "auto_marker", "skip_calibrated", "zoom", "auto_initialize")
+SAVED_FLAGS = ("heartbeat_on", "auto_marker", "skip_calibrated", "zoom", "auto_initialize", "show_path")
 
 
 def save_settings(values: dict, path: Path = SETTINGS_PATH) -> Path:
@@ -427,9 +703,9 @@ class Requests:
     def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self.seq = 0
         self.clock = clock
-        #: 구역 순번 → 지금 검사의 job_id(시각이 붙은 값)
-        self.jobs: dict[int, str] = {}
-        self._started: set[int] = set()
+        #: 모양/구역 이름 → 지금 검사의 job_id(시각이 붙은 값). 순번이면 표에서 구역을 옮길 때 다른 구역 것이 된다.
+        self.jobs: dict[str, str] = {}
+        self._started: set[str] = set()
         self._last_stamp_s = -1
         #: 장비가 evt/info 에 plan_info 를 알렸으면 True — prepare · start 에 zone_id 를 싣는다(if-0.21).
         self.with_zone_id = False
@@ -440,35 +716,47 @@ class Requests:
         self.seq += 1
         return f"req-{time.strftime('%Y%m%d')}-{self.seq:06d}"
 
-    def _new_job(self, plan: Plan, index: int) -> str:
+    @staticmethod
+    def job_key(plan: Plan, section: Section) -> str:
+        """옆면 A-01 과 상단면 A-01 은 다른 구역이다."""
+        return f"{plan.shape}/{section.label}"
+
+    def job_of(self, plan: Plan, section: Section) -> str:
+        """그 구역의 지금 job_id. 아직 없으면 빈 글자."""
+        return self.jobs.get(self.job_key(plan, section), "")
+
+    def _new_job(self, plan: Plan, section: Section) -> str:
         """새 검사의 job_id. 같은 초에 두 번 만들면 다음 초를 쓴다 — 검사마다 다른 값이어야 한다."""
         seconds = max(int(self.clock()), self._last_stamp_s + 1)
         self._last_stamp_s = seconds
-        self.jobs[index] = f"{plan.job_id(index)}-{job_stamp(seconds)}"
-        self._started.discard(index)
-        return self.jobs[index]
+        name = self.job_key(plan, section)
+        self.jobs[name] = f"{plan.job_id(section.index)}-{job_stamp(seconds)}"
+        self._started.discard(name)
+        return self.jobs[name]
 
-    def job_for(self, action: str, plan: Plan, index: int) -> str:
+    def job_for(self, action: str, plan: Plan, section: Section) -> str:
         """이 명령에 실을 job_id."""
+        name = self.job_key(plan, section)
         if action == "prepare":
-            return self._new_job(plan, index)
+            return self._new_job(plan, section)
         if action == "start":
-            job = self.jobs[index] if index in self.jobs and index not in self._started else self._new_job(plan, index)
-            self._started.add(index)
+            job = self.jobs[name] if name in self.jobs and name not in self._started else self._new_job(plan, section)
+            self._started.add(name)
             return job
-        return self.jobs.get(index, "")
+        return self.jobs.get(name, "")
 
     def content(self, action: str, plan: Plan, section: Section | None) -> dict:
         c: dict[str, Any] = {"req_id": self.next_req_id()}
         if action in ("plan_info", "plan_clear"):
             return {**c, **self._plan_info_content(plan, clear=action == "plan_clear")}
-        job_id = self.job_for(action, plan, section.index) if section is not None else ""
+        job_id = self.job_for(action, plan, section) if section is not None else ""
         if action == "calibrate":
             c["geometry"] = plan.geometry()
         elif action in ("prepare", "start") and section is not None:
             scan: dict[str, Any] = {"overlap": int(plan.overlap)}
-            if plan.rises():
-                scan["lines"] = plan.lines(section)       # if-0.21 — 실으면 pitch 두 칸은 뺀다
+            lines = plan.lines(section)
+            if lines:
+                scan["lines"] = lines                     # if-0.21 — 실으면 pitch 두 칸은 뺀다
             else:
                 scan.update(pitch_left=_int_or_float(plan.pitch_left), pitch_right=_int_or_float(plan.pitch_right))
             # if-0.20 — 서로 별개의 값이다. 한쪽으로 다른 쪽을 계산하지 않고, 비운 칸은 싣지 않는다.
@@ -482,12 +770,10 @@ class Requests:
                 c["zone_id"] = section.label
             if plan.channels.strip():
                 c["holder"] = {"channel_count": int(plan.channels.strip())}
-        elif action == "mark" and section is not None:
-            # 마커는 ERUT 것이다 — 이 구역 안 두 점(가로 30 % · 70 %, 세로 가운데)을 보낸다.
-            y = round(section.y0 + section.height / 2.0)
-            c.update(method="paint", marker="erut", points=[
-                {"id": "p1", "x": round(section.x0 + section.width * 0.3), "y": y},
-                {"id": "p2", "x": round(section.x0 + section.width * 0.7), "y": y}])
+        elif action == "mark":
+            # 규격의 칸은 이 셋뿐이다 — 검사면(surface) · 모재(geometry)는 싣지 않는다.
+            c.update(method=plan.mark_method.strip() or "paint", marker=plan.mark_marker,
+                     points=plan.marks(section) or [])
         elif action in ("pause", "resume", "abort") and job_id:
             c["job_id"] = job_id
             if action == "pause":
@@ -600,7 +886,7 @@ def main() -> None:
 
 
 class ErutSimApp:
-    CANVAS_W, CANVAS_H = 600, 270
+    CANVAS_W, CANVAS_H = 600, 310
 
     def __init__(self, root) -> None:  # noqa: ANN001
         import tkinter as tk
@@ -640,13 +926,18 @@ class ErutSimApp:
             "password": s(value=""), "device": s(value=DEVICE_DEFAULT),
             "shape": s(value=SHAPE_CYLINDER), "diameter": s(value="2500"), "height": s(value="6000"),
             "width": s(value="1500"), "thickness": s(value="50"), "mount_height": s(value="0"),
-            "start_x": s(value="0"), "start_y": s(value="0"), "cell_w": s(value="600"),
-            "cell_h": s(value="800"), "columns": s(value="2"), "rows": s(value="2"), "overlap": s(value="20"),
-            "pitch_left": s(value="30"), "pitch_right": s(value="30"), "speed_mm_s": s(value="100"),
-            "speed_pct": s(value="100"),
-            "channels": s(value="5"), "job_base": s(value="jb00000001"),
-            "line_rises": s(value=""), "mount_type": s(value=MOUNT_TYPES[0]),
+            "mount_type": s(value=MOUNT_TYPES[0]),
+            **{key: s(value=value) for key, value in PROFILE_DEFAULTS.items()},
         }
+        #: 지금 고르지 않은 모양들의 구역 계획 · 스캔 · 마킹 값 — 모양을 바꾸면 화면의 값과 바꿔 넣는다.
+        self.profiles: dict[str, dict] = {}
+        self._shape = SHAPE_CYLINDER              # 화면의 값이 어느 모양 것인가
+        self._loading = False                     # 저장값을 넣는 중 — 모양이 바뀌어도 값을 바꿔 넣지 않는다
+        #: 「구역 계획」 표(2026-12-30) — 「직접 입력」일 때만 쓴다. 격자로 돌아가도 지우지 않는다.
+        self.zone_rows: list[ZoneRow] = []
+        self.zone_editor: ZoneEditor | None = None
+        self.mark_editor: MarkEditor | None = None
+        self.show_path = tk.BooleanVar(value=True)
         self.heartbeat_on = tk.BooleanVar(value=True)
         self.auto_marker = tk.BooleanVar(value=True)
         self.skip_calibrated = tk.BooleanVar(value=True)
@@ -657,6 +948,8 @@ class ErutSimApp:
         self.conn_text = s(value="연결 안 됨")
         self.section_text = s(value="")
         self.problem_text = s(value="")
+        self.axes_text = s(value="")
+        self.mark_summary = s(value="")
         self.status_vars = {key: s(value="-") for key in (
             "link", "activity", "calibrated", "job", "progress", "contact", "home", "battery", "auto")}
         self.saved_text = s(value="")
@@ -669,6 +962,7 @@ class ErutSimApp:
             self._log("info", f"저장값을 불러왔습니다 — {SETTINGS_PATH}")
         for var in self.v.values():
             var.trace_add("write", lambda *_a: self._schedule_redraw())
+        self.v["shape"].trace_add("write", lambda *_a: self._shape_changed())
         self._redraw()
         root.after(100, self._pump)
         root.protocol("WM_DELETE_WINDOW", self._close)
@@ -700,7 +994,13 @@ class ErutSimApp:
         ttk.Checkbutton(conn, text="생존 신호(erut/status 5초)", variable=self.heartbeat_on).grid(
             row=0, column=col + 2)
         ttk.Label(conn, textvariable=self.conn_text, foreground="#a33").grid(
-            row=1, column=0, columnspan=col + 3, sticky=tk.W, pady=(4, 0))
+            row=1, column=0, columnspan=6, sticky=tk.W, pady=(4, 0))
+        # 현재 값 저장 · 불러오기(2026-11-24) — 브로커 · 모재 · 구역 · 스캔 · 체크박스 전부. 켤 때 저장값을 불러온다.
+        keep = ttk.Frame(conn)
+        keep.grid(row=1, column=6, columnspan=col, sticky=tk.W, pady=(4, 0))
+        ttk.Button(keep, text="현재 값 저장", command=self._save_values).pack(side=tk.LEFT)
+        ttk.Button(keep, text="저장값 불러오기", command=self._load_values).pack(side=tk.LEFT, padx=6)
+        ttk.Label(keep, textvariable=self.saved_text, foreground="#666").pack(side=tk.LEFT)
 
         # ---- 값
         params = ttk.Frame(outer)
@@ -720,13 +1020,22 @@ class ErutSimApp:
                      width=10).grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=(4, 0))
         self._fields(material, 2, (("지름 diameter", "diameter"), ("높이 height", "height"),
                                    ("판 가로 width", "width"), ("거치 높이(시작 높이)", "mount_height"),
-                                   ("벽 두께(상단면)", "thickness")))
-        grid = ttk.LabelFrame(params, text="격자 (구역 = job)", padding=6)
+                                   ("벽 두께 thickness", "thickness")))
+        self.grid_frame = grid = ttk.LabelFrame(params, text="구역 계획 (구역 = job)", padding=6)
         grid.pack(fill=tk.X, pady=(6, 0))
-        self._fields(grid, 0, (("시작 x", "start_x"), ("시작 y", "start_y"), ("구역 가로", "cell_w"),
+        mode = ttk.Frame(grid)
+        mode.grid(row=0, column=0, columnspan=4, sticky=tk.EW)
+        ttk.Radiobutton(mode, text="격자로 나누기", value=MODE_GRID, variable=self.v["zone_mode"]).pack(side=tk.LEFT)
+        ttk.Radiobutton(mode, text="직접 입력", value=MODE_TABLE, variable=self.v["zone_mode"],
+                        command=self._edit_zones).pack(side=tk.LEFT, padx=8)
+        ttk.Button(mode, text="구역 · 작업 경로 편집…", command=self._edit_zones).pack(side=tk.LEFT)
+        self._fields(grid, 1, (("시작 x", "start_x"), ("시작 y", "start_y"), ("구역 가로", "cell_w"),
                                ("구역 세로", "cell_h"), ("열", "columns"), ("행", "rows"),
-                               ("겹침 overlap", "overlap")))
-        scan = ttk.LabelFrame(params, text="스캔 · 작업", padding=6)
+                               ("겹침 overlap", "overlap"), None, ("홀더 여백 좌우", "margin_x"),
+                               ("홀더 여백 상하", "margin_y")))
+        self.ring_btn = ttk.Button(grid, text="지름 · 두께로 한 바퀴 채우기", command=self.fill_ring)
+        self.ring_btn.grid(row=4, column=2, columnspan=2, sticky=tk.W)      # 겹침 옆 빈 자리 — 상단면에서만 보인다
+        self.scan_frame = scan = ttk.LabelFrame(params, text="스캔 · 작업", padding=6)
         scan.pack(fill=tk.X, pady=(6, 0))
         self._fields(scan, 0, (("왼쪽 끝 이동높이", "pitch_left"), ("오른쪽 끝 이동높이", "pitch_right"),
                                ("스캔 속도 mm/s", "speed_mm_s"), ("이동 속도 비율 %", "speed_pct"), ("홀더 채널 수", "channels"),
@@ -737,16 +1046,12 @@ class ErutSimApp:
             row=3, column=1, columnspan=3, sticky=tk.EW, padx=(4, 10), pady=2)
         ttk.Label(scan, text="예: 17, 16, 167 → scan.lines (비우면 좌 · 우 끝 이동높이)", foreground="#666").grid(
             row=4, column=0, columnspan=4, sticky=tk.W)
-        ttk.Label(params, textvariable=self.problem_text, foreground="#b40", wraplength=330,
+        self.mark_frame = mark = ttk.LabelFrame(params, text="마킹", padding=6)
+        mark.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(mark, text="마킹 점 편집…", command=self._edit_marks).pack(side=tk.LEFT)
+        ttk.Label(mark, textvariable=self.mark_summary, wraplength=310, justify=tk.LEFT).pack(side=tk.LEFT, padx=8)
+        ttk.Label(params, textvariable=self.problem_text, foreground="#b40", wraplength=440,
                   justify=tk.LEFT).pack(fill=tk.X, pady=(6, 0))
-        # 현재 값 저장 · 불러오기(2026-11-24) — 브로커 · 모재 · 격자 · 스캔 · 체크박스 전부. 켤 때 저장값을 불러온다.
-        keep = ttk.Frame(params)
-        keep.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(keep, text="현재 값 저장", command=self._save_values).pack(side=tk.LEFT)
-        ttk.Button(keep, text="저장값 불러오기", command=self._load_values).pack(side=tk.LEFT, padx=6)
-        ttk.Label(params, textvariable=self.saved_text, foreground="#666", wraplength=330,
-                  justify=tk.LEFT).pack(fill=tk.X, pady=(2, 0))
-
         # ---- 미리보기 · 상태
         right = ttk.Frame(outer)
         right.grid(row=1, column=1, sticky=tk.NSEW)
@@ -763,7 +1068,11 @@ class ErutSimApp:
         ttk.Button(nav, text="다음 구역 ▶", command=lambda: self._step_section(1)).pack(side=tk.LEFT, padx=4)
         ttk.Checkbutton(nav, text="구역에 맞춰 확대", variable=self.zoom,
                         command=self._redraw).pack(side=tk.RIGHT)
+        ttk.Checkbutton(nav, text="전체 작업 경로", variable=self.show_path,
+                        command=self._redraw).pack(side=tk.RIGHT, padx=(0, 8))
         ttk.Label(preview, textvariable=self.section_text).pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(preview, textvariable=self.axes_text, foreground="#555", wraplength=760, justify=tk.LEFT).pack(
+            fill=tk.X, pady=(2, 0))
 
         below = ttk.Frame(right)
         below.grid(row=1, column=0, sticky=tk.NSEW, pady=(6, 0))
@@ -841,7 +1150,10 @@ class ErutSimApp:
         ttk.Button(log, text="로그 지우기", command=self._clear_log).grid(row=1, column=0, sticky=tk.E, pady=(4, 0))
 
     def _fields(self, parent, first_row: int, fields) -> None:  # noqa: ANN001
-        for i, (label, key) in enumerate(fields):
+        for i, field in enumerate(fields):
+            if field is None:                     # 빈 자리
+                continue
+            label, key = field
             r, c = divmod(i, 2)
             self.ttk.Label(parent, text=label).grid(row=first_row + r, column=c * 2, sticky=self.tk.W, pady=2)
             self.ttk.Entry(parent, textvariable=self.v[key], width=11).grid(
@@ -864,14 +1176,74 @@ class ErutSimApp:
         p = Plan()
         return Plan(
             shape=self.v["shape"].get(), diameter=num("diameter", p.diameter), height=num("height", p.height),
-            width=num("width", p.width), thickness=num("thickness", p.thickness),
+            width=num("width", p.width), thickness=optional("thickness"),
             mount_height=optional("mount_height"), start_x=num("start_x", 0), start_y=num("start_y", 0),
             cell_w=num("cell_w", p.cell_w), cell_h=num("cell_h", p.cell_h),
             columns=int(num("columns", 1)), rows=int(num("rows", 1)), overlap=int(num("overlap", 0)),
             pitch_left=num("pitch_left", p.pitch_left), pitch_right=num("pitch_right", p.pitch_right),
             speed_mm_s=optional("speed_mm_s"), speed_pct=optional("speed_pct"), channels=self.v["channels"].get(),
             job_base=self.v["job_base"].get(), line_rises=self.v["line_rises"].get(),
-            mount_type=self.v["mount_type"].get())
+            mount_type=self.v["mount_type"].get(), margin_x=num("margin_x", 0), margin_y=num("margin_y", 0),
+            zone_rows=list(self.zone_rows) if self.v["zone_mode"].get() == MODE_TABLE else None,
+            mark_text=self.v["mark_text"].get(), mark_method=self.v["mark_method"].get(),
+            mark_marker=self.v["mark_marker"].get())
+
+    # ------------------------------------------------------------------ 모양마다 따로 두는 값 (2026-12-30)
+    def _profile(self) -> dict:
+        """화면에 있는 구역 계획 · 스캔 · 작업 · 마킹 값 한 벌."""
+        return {**{key: self.v[key].get() for key in PROFILE_DEFAULTS},
+                "zone_rows": [asdict(row) for row in self.zone_rows], "section": self.section}
+
+    def _show_profile(self, profile: dict) -> None:
+        for key, default in PROFILE_DEFAULTS.items():
+            value = profile.get(key)
+            self.v[key].set(default if value is None else str(value))
+        self.zone_rows = read_zone_rows(profile.get("zone_rows"))
+        section = profile.get("section")
+        self.section = section if isinstance(section, int) and section >= 0 else 0
+        for editor in (self.zone_editor, self.mark_editor):
+            if editor is not None:
+                editor.reload()
+
+    def _shape_changed(self) -> None:
+        """모양을 바꿨다 — 화면의 값을 앞 모양 몫으로 넣어 두고 이 모양의 값을 꺼낸다. 처음이면 기본값."""
+        shape = self.v["shape"].get()
+        if self._loading or shape == self._shape:
+            return
+        self.profiles[self._shape] = self._profile()
+        self._shape = shape
+        self._show_profile(self.profiles.pop(shape, None) or self._first_profile(shape))
+
+    def _first_profile(self, shape: str) -> dict:
+        plan = self.plan()
+        return ring_profile(plan.diameter, plan.thickness) if shape == SHAPE_TOP else dict(PROFILE_DEFAULTS)
+
+    def fill_ring(self) -> None:
+        """상단면 구역 칸만 지금 지름 · 벽 두께로 다시 채운다 — 스캔 · 마킹 값은 그대로."""
+        ring = self._first_profile(SHAPE_TOP)
+        for key in ("start_x", "start_y", "cell_w", "cell_h", "columns", "rows", "overlap", "zone_mode"):
+            self.v[key].set(ring[key])
+        self.section = 0
+
+    def _edit_marks(self) -> None:
+        if self.mark_editor is None:
+            self.mark_editor = MarkEditor(self)
+        self.mark_editor.show()
+
+    # ------------------------------------------------------------------ 구역 계획 (직접 입력)
+    def _edit_zones(self) -> None:
+        """「구역 계획 · 작업 경로」 창 — 표가 비었으면 지금 격자로 채워서 연다."""
+        if not self.zone_rows:
+            self.fill_zones_from_grid()
+        self.v["zone_mode"].set(MODE_TABLE)
+        if self.zone_editor is None:
+            self.zone_editor = ZoneEditor(self)
+        self.zone_editor.show()
+
+    def fill_zones_from_grid(self) -> None:
+        plan = self.plan()
+        plan.zone_rows = None
+        self.zone_rows = [ZoneRow(s.label, s.x0, s.y0, s.x1, s.y1) for s in plan.sections()]
 
     def current(self) -> Section | None:
         sections = self.plan().sections()
@@ -898,19 +1270,23 @@ class ErutSimApp:
             # 구역들만 크게 — 모재는 그 둘레만 보인다.
             vx0, vx1 = min(s.x0 for s in sections), max(s.x1 for s in sections)
             vy0, vy1 = min(s.y0 for s in sections), max(s.y1 for s in sections)
-            pad = 0.08 * max(vx1 - vx0, vy1 - vy0)
-            vx0, vy0, vx1, vy1 = vx0 - pad, vy0 - pad, vx1 + pad, vy1 + pad
+            pad_x = pad_y = 0.08 * max(vx1 - vx0, vy1 - vy0)
+            if plan.top:
+                pad_x, pad_y = 0.08 * (vx1 - vx0), 0.08 * (vy1 - vy0)
+            vx0, vy0, vx1, vy1 = vx0 - pad_x, vy0 - pad_y, vx1 + pad_x, vy1 + pad_y
         else:
             vx0, vy0 = 0.0, 0.0
             vx1 = max([width] + [s.x1 for s in sections])
             vy1 = max([height] + [s.y1 for s in sections])
         margin = 22
-        scale = min((self.CANVAS_W - 2 * margin) / max(vx1 - vx0, 1.0),
-                    (self.CANVAS_H - 2 * margin) / max(vy1 - vy0, 1.0))
-        self._view = (margin, self.CANVAS_H - margin, scale, vx0, vy0)
+        canvas_w = max(c.winfo_width(), self.CANVAS_W)    # 창에 맞춰 늘어난 실제 폭
+        fit_x, fit_y = (canvas_w - 2 * margin) / max(vx1 - vx0, 1.0), (self.CANVAS_H - 2 * margin) / max(vy1 - vy0, 1.0)
+        # 상단면은 둘레 수천 mm × 폭 수십 mm 다 — 같은 축척이면 실처럼 보여 폭 방향만 늘려 그린다.
+        scale, tall = (fit_x, fit_y) if plan.top else (min(fit_x, fit_y),) * 2
+        self._view = (margin, self.CANVAS_H - margin, scale, tall, vx0, vy0)
 
         def xy(x: float, y: float) -> tuple[float, float]:
-            return margin + (x - vx0) * scale, self.CANVAS_H - margin - (y - vy0) * scale
+            return margin + (x - vx0) * scale, self.CANVAS_H - margin - (y - vy0) * tall
 
         x0, y0 = xy(0, 0)
         x1, y1 = xy(width, height)
@@ -920,9 +1296,11 @@ class ErutSimApp:
                       text=f"{name} — 펼친 가로 {width:,.0f} mm"
                            + {SHAPE_CYLINDER: " (π × 지름)", SHAPE_TOP: " (벽 두께 한가운데 둘레)"}.get(plan.shape, "")
                            + f" · {'폭' if plan.top else '높이'} {height:,.0f} mm"
+                           + (f" · 벽 두께 {plan.thickness:g}" if plan.thickness and not plan.top else "")
+                           + ("  (폭 방향 늘림 · 아래 = 바깥, 위 = 안쪽)" if plan.top else "")
                            + ("  (구역 확대)" if self.zoom.get() else ""))
         for s in sections:
-            job = self.requests.jobs.get(s.index, "")
+            job = self.requests.job_of(plan, s)
             fill = "#cfe8c8" if job and job in self.done_jobs else ""
             if current is not None and s.index == current.index:
                 fill = "#ffe08a"
@@ -930,40 +1308,70 @@ class ErutSimApp:
             a, b = xy(s.x0, s.y0)
             d, e = xy(s.x1, s.y1)
             c.create_rectangle(a, e, d, b, fill=fill, outline=outline, width=2 if fill else 1)
-            if current is not None and s.index == current.index:
-                for line in plan.lines(s):                # 지금 구역의 스캔 줄(if-0.21 줄 목록)
-                    c.create_line(*xy(line["start"]["x"], line["start"]["y"]),
-                                  *xy(line["end"]["x"], line["end"]["y"]), fill="#b06a00")
+            now = current is not None and s.index == current.index
+            if now or self.show_path.get():               # 홀더 중심이 훑는 경로 — 줄 사이 이동까지 한 선으로
+                points = [xy(x, y) for x_from, x_to, y in plan.path(s) for x in (x_from, x_to)]
+                if len(points) > 1:
+                    c.create_line(*[v for point in points for v in point], fill="#b06a00" if now else "#8fb0d4")
             if d - a >= 34:
                 c.create_text((a + d) / 2, (b + e) / 2, text=s.label, fill="#223",
                               font=("TkDefaultFont", 9 if d - a >= 60 else 7))
+        if self.show_path.get() and len(sections) > 1:    # 구역을 도는 차례
+            centers = [xy((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2) for s in sections]
+            c.create_line(*[v for point in centers for v in point], fill="#5a8f5a", dash=(4, 3), arrow="last")
+        marks = plan.marks(current) or []
+        typed = bool(plan.mark_text.strip())
+        for pt in marks if typed else []:                 # 적어 둔 마킹 점
+            a, b = xy(pt["x"], pt["y"])
+            for sign in (-1, 1):
+                c.create_line(a - 5, b - 5 * sign, a + 5, b + 5 * sign, fill="#c0262d", width=2)
+            c.create_text(a + 8, b, anchor="w", text=pt["id"], fill="#c0262d", font=("TkDefaultFont", 8))
+        self.mark_summary.set(
+            f"{len(marks)}점 · marker {plan.mark_marker} — " + ", ".join(
+                f"{pt['id']}({pt['x']}, {pt['y']})" for pt in marks[:3]) + (" …" if len(marks) > 3 else "")
+            + ("" if typed else "\n적은 점이 없어 고른 구역 안 두 점을 보냅니다"))
+        self.axes_text.set(plan.axes_text())
+        shape_name = SHAPE_NAMES.get(plan.shape, plan.shape)
+        for frame, title in ((self.grid_frame, "구역 계획 (구역 = job)"), (self.scan_frame, "스캔 · 작업"),
+                             (self.mark_frame, "마킹 (req/mark)")):
+            frame.configure(text=f"{title} — {shape_name} 값")
+        (self.ring_btn.grid if plan.top else self.ring_btn.grid_remove)()
         if plan.panel:
             qr, _ = xy(0.0, 0)
             c.create_text(qr + 18, y0 + 12, text="QR (x 0)", fill="#777")
         if plan.mount_height and not plan.top:
-            c.create_text(self.CANVAS_W - 6, self.CANVAS_H - 9, anchor="e", fill="#7a5c00",
+            c.create_text(canvas_w - 6, self.CANVAS_H - 9, anchor="e", fill="#7a5c00",
                           text=f"y 0 = 바닥에서 {plan.mount_height:,.0f} mm(거치 높이)")
         if current is not None:
-            job = self.requests.jobs.get(current.index, "")
+            job = self.requests.job_of(plan, current)
             done = "  (끝남)" if job and job in self.done_jobs else ""
             shown = job or f"{plan.job_id(current.index)}-t…Z(보낼 때 시각)"
             mount = ("거치 높이 없음(칸 안 실음 — RCS 0)" if plan.mount_height is None
                      else f"거치 높이 {plan.mount_height:,.0f}")
-            lines = plan.lines(current)
-            listed = (f" · 줄 목록 {len(lines)}줄(y {lines[0]['start']['y']:g}~{lines[-1]['start']['y']:g})"
-                      if lines else "")
+            path = plan.path(current)
+            listed = (f" · {'줄 목록' if plan.listed(current) else '이동높이'} {len(path)}줄"
+                      f"(y {path[0][2]:g}~{path[-1][2]:g})")
             self.section_text.set(
                 f"구역 {current.index + 1}/{len(sections)} · {current.label} · job {shown} · "
                 f"x {current.x0:,.0f}~{current.x1:,.0f} · y {current.y0:,.0f}~{current.y1:,.0f} mm{listed}{done}\n"
                 f"바닥 기준 높이 {plan.floor_mm(current.y0):,.0f}~{plan.floor_mm(current.y1):,.0f} mm "
                 f"({mount} + {'모재 높이' if plan.top else 'y'} — RCS 가 리프트 · 플랜지 Z 를 정하는 기준)")
         problems = plan.problems(self.scan_speed_max, self.area_limit, self.lines_max)
-        notes = [(f"{name}: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.panel else "")]
+        notes = [("구역 직접 입력 중 — 시작 x · y, 구역 가로 · 세로, 열 · 행은 쓰지 않습니다"
+                  if plan.zone_rows is not None else ""),
+                 (f"{name}: QR 은 영점(x 0) — 판 가로 밖 구역은 빨갛게 보입니다" if plan.panel else "")]
+        problems += [f"마킹 점 — {p}" for p in plan.mark_problems()]
         self.problem_text.set("\n".join([n for n in notes if n] + [f"⚠ {p}" for p in problems]))
+        if current is None:
+            self.section_text.set("구역이 없습니다")
+        if self.zone_editor is not None:
+            self.zone_editor.refresh(plan)
+        if self.mark_editor is not None:
+            self.mark_editor.refresh(plan)
 
     def _click_canvas(self, event) -> None:  # noqa: ANN001
-        margin, base, scale, vx0, vy0 = getattr(self, "_view", (24, self.CANVAS_H - 24, 1.0, 0.0, 0.0))
-        x, y = (event.x - margin) / scale + vx0, (base - event.y) / scale + vy0
+        margin, base, scale, tall, vx0, vy0 = getattr(self, "_view", (24, self.CANVAS_H - 24, 1.0, 1.0, 0.0, 0.0))
+        x, y = (event.x - margin) / scale + vx0, (base - event.y) / tall + vy0
         for s in self.plan().sections():
             if s.x0 <= x <= s.x1 and s.y0 <= y <= s.y1:
                 self.section = s.index
@@ -1023,6 +1431,11 @@ class ErutSimApp:
         if needs and self.capabilities and needs not in self.capabilities:
             self._log("error", f"장비가 evt/info capabilities 에 {needs} 를 선언하지 않았습니다(브릿지라면 보내지 "
                                "않는다) — 시험으로 보냅니다. 501 E6501 이 맞습니다.")
+        if action == "mark" and not self._may_mark(plan):
+            return ""
+        if action in ("prepare", "start", "plan_info") and self.current() is None:
+            self._log("error", "구역이 없습니다 — 「구역 · 작업 경로 편집」에서 구역을 넣으세요")
+            return ""
         content = self.requests.content(action, plan, self.current())
         action = "plan_info" if action == "plan_clear" else action
         payload = Requests.message(content)
@@ -1037,6 +1450,22 @@ class ErutSimApp:
         if action == "abort":
             self._auto_stop("정지(abort)를 보냈습니다")     # 버린 일은 완료가 오지 않는다
         return content["req_id"]
+
+    def _may_mark(self, plan: Plan) -> bool:
+        """마킹을 보내도 되는가 — 못 읽는 점은 막고, 상단면은 물어본다."""
+        if not plan.marks(self.current()):
+            self._log("error", "마킹 점이 없거나 잘못 적었습니다 — 「마킹 점 편집」에서 한 줄에 「이름, x, y」 로 적으세요")
+            return False
+        if plan.top and not self._confirm(
+                "규격의 mark 에는 검사면(surface) 칸이 없습니다. 상단면으로 원점을 "
+                "잡은 RCS 는 501 로 거절합니다.\n그래도 보냅니까?"):
+            self._log("info", "상단면 마킹을 보내지 않았습니다")
+            return False
+        return True
+
+    def _confirm(self, text: str) -> bool:
+        from tkinter import messagebox
+        return bool(messagebox.askokcancel("마킹", text, parent=self.root, default="cancel", icon="warning"))
 
     # ------------------------------------------------------------------ 정지 시간 감시 (if-0.19)
     def _watch_stop(self, action: str) -> None:
@@ -1087,8 +1516,8 @@ class ErutSimApp:
             steps.append(self._auto_calibrate)
         for s in plan.sections()[start.index:]:
             steps.append(lambda: self._auto_home_check("prepare"))
-            steps.append(lambda i=s.index: self._auto_prepare(i))
-            steps.append(lambda i=s.index: self._auto_start_section(i))
+            steps.append(lambda s=s: self._auto_prepare(s))
+            steps.append(lambda s=s: self._auto_start_section(s))
         if self.auto_initialize.get():
             steps.append(self._auto_initialize)
         steps.append(lambda: self._auto_plan_info("plan_clear"))
@@ -1173,13 +1602,24 @@ class ErutSimApp:
         # 차량 QR 정렬 + 아웃트리거 고정 — RCS 차량 설정 「정렬 최대 시간」보다 넉넉히.
         self._expect("evt/complete", "calibrate", self.send("calibrate"), 3600, "calibrate 완료")
 
-    def _auto_prepare(self, index: int) -> None:
-        self.section = index
+    def _auto_select(self, section: Section) -> bool:
+        """자동 진행을 시작할 때의 구역을 고른다 — 그새 구역 계획이 바뀌어 다른 구역이면 멈춘다."""
+        self.section = section.index
+        now = self.current()
+        if now is None or (now.index, now.label) != (section.index, section.label):
+            self._auto_stop(f"구역 계획이 바뀌었습니다({section.label})")
+            return False
+        return True
+
+    def _auto_prepare(self, section: Section) -> None:
+        if not self._auto_select(section):
+            return
         self._redraw()
         self._expect("evt/ready", "prepare", self.send("prepare"), 600, f"{self.current().label} 준비(ready)")
 
-    def _auto_start_section(self, index: int) -> None:
-        self.section = index
+    def _auto_start_section(self, section: Section) -> None:
+        if not self._auto_select(section):
+            return
         self._expect("evt/complete", "start", self.send("start"), 7200, f"{self.current().label} 완료")
 
     def _auto_initialize(self) -> None:
@@ -1397,6 +1837,9 @@ class ErutSimApp:
         values = {key: var.get() for key, var in self.v.items()}
         values.update({name: bool(getattr(self, name).get()) for name in SAVED_FLAGS})
         values["section"] = self.section
+        values["zone_rows"] = [asdict(row) for row in self.zone_rows]
+        # 지금 모양의 값은 위의 칸들이고, 나머지 모양의 값은 여기 — 파일 하나에 모두 남는다.
+        values["profiles"] = {shape: dict(profile) for shape, profile in self.profiles.items()}
         values["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         return values
 
@@ -1405,14 +1848,27 @@ class ErutSimApp:
         if not data:
             return False
         data = split_old_speed(data)
-        for key, var in self.v.items():
-            if key in data and data[key] is not None:
-                var.set(str(data[key]))
+        self._loading = True
+        try:
+            for key, var in self.v.items():
+                if key in data and data[key] is not None:
+                    var.set(str(data[key]))
+        finally:
+            self._loading = False
+        self._shape = self.v["shape"].get()
+        saved = data.get("profiles")                      # 없으면 예전 파일 — 그때 모양의 값만 있다
+        self.profiles = {shape: dict(profile) for shape, profile in (saved if isinstance(saved, dict) else {}).items()
+                         if shape in SHAPE_NAMES and shape != self._shape and isinstance(profile, dict)}
         for name in SAVED_FLAGS:
             if name in data:
                 getattr(self, name).set(bool(data[name]))
+        if "zone_rows" in data:
+            self.zone_rows = read_zone_rows(data["zone_rows"])
         if isinstance(data.get("section"), int) and data["section"] >= 0:
             self.section = data["section"]
+        for editor in (self.zone_editor, self.mark_editor):
+            if editor is not None:
+                editor.reload()
         if data.get("saved_at"):
             self.saved_text.set(f"저장값 {data['saved_at']} — {SETTINGS_PATH}")
         return True
@@ -1434,6 +1890,309 @@ class ErutSimApp:
         self.section = min(self.section, max(len(self.plan().sections()) - 1, 0))
         self._redraw()
         self._log("info", f"저장값을 불러왔습니다 — {SETTINGS_PATH}")
+
+
+class ZoneEditor:
+    """「구역 계획 · 작업 경로」 창(2026-12-30) — 구역을 하나씩 적고 차례 · 스캔 줄을 정한다.
+
+    칸에 적는 대로 표와 미리보기에 바로 들어간다. 수가 아닌 값은 넣지 않고 아래에 까닭을 보인다.
+    """
+
+    FIELDS = (("구역 이름", "zone_id"), ("x 시작", "x0"), ("x 끝", "x1"), ("y 시작", "y0"), ("y 끝", "y1"))
+    COLUMNS = (("zone_id", "구역", 80), ("x0", "x 시작", 70), ("x1", "x 끝", 70), ("y0", "y 시작", 70),
+               ("y1", "y 끝", 70), ("path", "스캔 줄", 130))
+
+    def __init__(self, app: "ErutSimApp") -> None:
+        self.app = app
+        tk, ttk = app.tk, app.ttk
+        self.tk = tk
+        self._loading = False                     # 표 → 칸으로 옮기는 중(칸 바뀜을 입력으로 보지 않는다)
+        self._shown: list[tuple] = []
+        self.window = tk.Toplevel(app.root)
+        self.window.title("구역 계획 · 작업 경로")
+        self.window.geometry("960x560")
+        self.window.minsize(860, 460)
+        self.window.protocol("WM_DELETE_WINDOW", self.window.withdraw)
+        outer = ttk.Frame(self.window, padding=8)
+        outer.pack(fill=tk.BOTH, expand=True)
+        outer.columnconfigure(0, weight=3)
+        outer.columnconfigure(1, weight=2)
+        outer.rowconfigure(0, weight=1)
+
+        left = ttk.LabelFrame(outer, text="구역 — 표의 차례대로 검사한다", padding=6)
+        left.grid(row=0, column=0, sticky=tk.NSEW, padx=(0, 8))
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(0, weight=1)
+        self.table = ttk.Treeview(left, columns=[c[0] for c in self.COLUMNS], show="headings",
+                                  selectmode="browse", height=12)
+        for key, label, width in self.COLUMNS:
+            self.table.heading(key, text=label)
+            self.table.column(key, width=width, anchor=tk.W if key in ("zone_id", "path") else tk.E)
+        self.table.grid(row=0, column=0, sticky=tk.NSEW)
+        bar = ttk.Scrollbar(left, command=self.table.yview)
+        bar.grid(row=0, column=1, sticky=tk.NS)
+        self.table.configure(yscrollcommand=bar.set)
+        self.table.bind("<<TreeviewSelect>>", self._selected)
+        fields = ttk.Frame(left)
+        fields.grid(row=1, column=0, columnspan=2, sticky=tk.EW, pady=(6, 0))
+        self.v = {key: tk.StringVar() for _label, key in self.FIELDS}
+        for i, (label, key) in enumerate(self.FIELDS):
+            ttk.Label(fields, text=label).grid(row=0, column=i, sticky=tk.W, padx=(0, 6))
+            ttk.Entry(fields, textvariable=self.v[key], width=10).grid(row=1, column=i, padx=(0, 6))
+            self.v[key].trace_add("write", self._typed)
+        buttons = ttk.Frame(left)
+        buttons.grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
+        for label, command in (("구역 추가", self.add), ("지우기", self.remove), ("▲ 앞으로", lambda: self.move(-1)),
+                               ("▼ 뒤로", lambda: self.move(1)), ("격자 값으로 다시 채우기", self.fill)):
+            ttk.Button(buttons, text=label, command=command).pack(side=tk.LEFT, padx=(0, 4))
+
+        right = ttk.LabelFrame(outer, text="스캔 줄 — 고른 구역", padding=6)
+        right.grid(row=0, column=1, sticky=tk.NSEW)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+        ttk.Label(right, justify=tk.LEFT, foreground="#666", text=(
+            "한 줄에 「시작 x, 끝 x, 높이 y」 또는 높이만.\n비우면 공통 값(이동높이 · 오르는 높이).")).grid(
+                row=0, column=0, sticky=tk.W)
+        from tkinter import scrolledtext
+        self.path = scrolledtext.ScrolledText(right, width=30, height=12, font=("Monospace", 10), undo=True)
+        self.path.grid(row=1, column=0, sticky=tk.NSEW, pady=(4, 0))
+        self.path.bind("<<Modified>>", self._path_typed)
+        row = ttk.Frame(right)
+        row.grid(row=2, column=0, sticky=tk.W, pady=(6, 0))
+        ttk.Button(row, text="지금 경로 채우기", command=self.fill_path).pack(side=tk.LEFT)
+        ttk.Button(row, text="비우기(공통 값)", command=lambda: self.set_path("")).pack(side=tk.LEFT, padx=4)
+        ttk.Button(row, text="모든 구역 비우기", command=self.clear_paths).pack(side=tk.LEFT)
+        self.note = tk.StringVar()
+        ttk.Label(outer, textvariable=self.note, foreground="#b40", wraplength=920, justify=tk.LEFT).grid(
+            row=1, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
+        self.reload()
+
+    # ---- 표
+    @property
+    def rows(self) -> list[ZoneRow]:
+        return self.app.zone_rows
+
+    @property
+    def index(self) -> int:
+        return min(max(self.app.section, 0), len(self.rows) - 1)
+
+    def show(self) -> None:
+        self.window.deiconify()
+        self.window.lift()
+        self.reload()
+
+    def reload(self) -> None:
+        """표를 다시 채우고 고른 구역을 칸에 옮긴다 — 구역을 더하거나 옮겼을 때."""
+        self._shown = []
+        self._fill_fields()
+        self.app._redraw()
+
+    def refresh(self, plan: Plan) -> None:
+        """미리보기를 다시 그릴 때마다 — 표의 값과 고른 줄을 맞춘다."""
+        shown = []
+        for section, row in zip(replace(plan, zone_rows=self.rows).sections(), self.rows):
+            count = len(plan.path(section))
+            wrong = bool(plan.path_problem(section))
+            shown.append((row.zone_id, *(_text(v) for v in (row.x0, row.x1, row.y0, row.y1)),
+                          (f"직접 {count}줄" if row.path.strip() else f"공통 {count}줄") + (" ⚠" if wrong else "")))
+        if len(shown) != len(self._shown):
+            self.table.delete(*self.table.get_children())
+            for i, values in enumerate(shown):
+                self.table.insert("", self.tk.END, iid=str(i), values=values)
+        else:
+            for i, (old, new) in enumerate(zip(self._shown, shown)):
+                if old != new:
+                    self.table.item(str(i), values=new)
+        self._shown = shown
+        if shown and self.table.selection() != (str(self.index),):
+            self.table.selection_set(str(self.index))     # 미리보기에서 다른 구역을 눌렀다
+            self.table.see(str(self.index))
+            self._fill_fields()
+        now = self.app.current() if self.app.v["zone_mode"].get() == MODE_TABLE else None
+        why = plan.path_problem(now) if now is not None else ""
+        self.note.set((f"⚠ {now.label} — {why}" if why else "") if self.app.v["zone_mode"].get() == MODE_TABLE
+                      else "지금은 「격자로 나누기」라 이 표를 쓰지 않습니다 — 「직접 입력」을 고르세요.")
+
+    def _selected(self, _event=None) -> None:  # noqa: ANN001
+        chosen = self.table.selection()
+        if chosen and int(chosen[0]) != self.app.section:
+            self.app.section = int(chosen[0])
+            self._fill_fields()
+            self.app._redraw()
+
+    # ---- 칸
+    def _fill_fields(self) -> None:
+        self._loading = True
+        row = self.rows[self.index] if self.rows else None
+        for _label, key in self.FIELDS:
+            value = getattr(row, key) if row else ""
+            self.v[key].set(_text(value) if isinstance(value, float) else value)
+        self.path.delete("1.0", self.tk.END)
+        self.path.insert("1.0", row.path if row else "")
+        self.path.edit_modified(False)
+        self._loading = False
+
+    def _typed(self, *_args) -> None:  # noqa: ANN002
+        if self._loading or not self.rows:
+            return
+        try:
+            values = {key: float(self.v[key].get()) for key in ("x0", "x1", "y0", "y1")}
+        except ValueError:
+            self.note.set("x · y 는 수로 적으세요 — 아직 넣지 않았습니다.")
+            return
+        row = self.rows[self.index]
+        row.zone_id = self.v["zone_id"].get().strip()
+        for key, value in values.items():
+            setattr(row, key, value)
+        self.app._schedule_redraw()
+
+    def _path_typed(self, _event=None) -> None:  # noqa: ANN001
+        if not self.path.edit_modified():
+            return
+        self.path.edit_modified(False)
+        if not self._loading and self.rows:
+            self.rows[self.index].path = self.path.get("1.0", "end-1c")
+            self.app._schedule_redraw()
+
+    # ---- 버튼
+    def add(self) -> None:
+        """고른 구역 바로 뒤에, 같은 크기로 그 오른쪽에 하나 더한다."""
+        names = {row.zone_id for row in self.rows}
+        number = next(n for n in range(1, len(names) + 2) if f"Z-{n:02d}" not in names)
+        if self.rows:
+            base, at = self.rows[self.index], self.index + 1
+            new = ZoneRow(f"Z-{number:02d}", base.x1, base.y0, base.x1 + (base.x1 - base.x0), base.y1)
+        else:
+            at, new = 0, ZoneRow(f"Z-{number:02d}", 0.0, 0.0, 600.0, 800.0)
+        self.rows.insert(at, new)
+        self.app.section = at
+        self.reload()
+
+    def remove(self) -> None:
+        if self.rows:
+            del self.rows[self.index]
+            self.app.section = max(self.index, 0)
+            self.reload()
+
+    def move(self, delta: int) -> None:
+        here, there = self.index, self.index + delta
+        if self.rows and 0 <= there < len(self.rows):
+            self.rows[here], self.rows[there] = self.rows[there], self.rows[here]
+            self.app.section = there
+            self.reload()
+
+    def fill(self) -> None:
+        from tkinter import messagebox
+        if self.rows and not messagebox.askokcancel(
+                "구역 계획", "지금 표를 지우고 격자 값으로 다시 채웁니다.", parent=self.window):
+            return
+        self.app.fill_zones_from_grid()
+        self.app.section = 0
+        self.reload()
+
+    def set_path(self, text: str) -> None:
+        if self.rows:
+            self.rows[self.index].path = text
+            self.reload()
+
+    def fill_path(self) -> None:
+        """지금 보내는 경로를 줄로 적어 준다 — 여기서 고쳐 쓴다."""
+        section = self.app.current() if self.app.v["zone_mode"].get() == MODE_TABLE else None
+        if section is not None:
+            self.set_path("\n".join(", ".join(map(_text, line)) for line in self.app.plan().path(section)))
+
+    def clear_paths(self) -> None:
+        for row in self.rows:
+            row.path = ""
+        self.reload()
+
+
+class MarkEditor:
+    """「마킹 점」 창(2026-12-30) — req/mark 의 method · marker · points 를 적는다. 모재 모양마다 따로 남는다."""
+
+    def __init__(self, app: "ErutSimApp") -> None:
+        self.app = app
+        tk, ttk = app.tk, app.ttk
+        self.tk = tk
+        self._loading = False
+        self.window = tk.Toplevel(app.root)
+        self.window.title("마킹 점")
+        self.window.geometry("560x520")
+        self.window.minsize(480, 420)
+        self.window.protocol("WM_DELETE_WINDOW", self.window.withdraw)
+        outer = ttk.Frame(self.window, padding=8)
+        outer.pack(fill=tk.BOTH, expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=1)
+        top = ttk.Frame(outer)
+        top.grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(top, text="표시 방법 method").pack(side=tk.LEFT)
+        ttk.Entry(top, textvariable=app.v["mark_method"], width=10).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Label(top, text="마커 marker").pack(side=tk.LEFT)
+        ttk.Combobox(top, textvariable=app.v["mark_marker"], values=MARKERS, state="readonly", width=8).pack(
+            side=tk.LEFT, padx=(4, 0))
+        self.guide = tk.StringVar()
+        ttk.Label(outer, textvariable=self.guide, foreground="#555", wraplength=530, justify=tk.LEFT).grid(
+            row=1, column=0, sticky=tk.W, pady=(8, 0))
+        from tkinter import scrolledtext
+        self.text = scrolledtext.ScrolledText(outer, width=40, height=12, font=("Monospace", 11), undo=True)
+        self.text.grid(row=2, column=0, sticky=tk.NSEW, pady=(4, 0))
+        self.text.bind("<<Modified>>", self._typed)
+        row = ttk.Frame(outer)
+        row.grid(row=3, column=0, sticky=tk.W, pady=(6, 0))
+        ttk.Button(row, text="고른 구역 안 두 점 더하기", command=self.add_from_zone).pack(side=tk.LEFT)
+        ttk.Button(row, text="모두 지우기", command=lambda: self.set_text("")).pack(side=tk.LEFT, padx=4)
+        ttk.Button(row, text="마킹 보내기 mark", command=lambda: app.send("mark")).pack(side=tk.LEFT, padx=(12, 0))
+        self.note = tk.StringVar()
+        ttk.Label(outer, textvariable=self.note, foreground="#b40", wraplength=530, justify=tk.LEFT).grid(
+            row=4, column=0, sticky=tk.W, pady=(6, 0))
+        self.reload()
+
+    def show(self) -> None:
+        self.window.deiconify()
+        self.window.lift()
+        self.reload()
+
+    def reload(self) -> None:
+        """값을 창에 다시 옮긴다 — 창을 열 때, 모양을 바꾸거나 저장값을 불러왔을 때."""
+        self._loading = True
+        self.text.delete("1.0", self.tk.END)
+        self.text.insert("1.0", self.app.v["mark_text"].get())
+        self.text.edit_modified(False)
+        self._loading = False
+        self.refresh(self.app.plan())
+
+    def refresh(self, plan: Plan) -> None:
+        name = SHAPE_NAMES.get(plan.shape, plan.shape)
+        self.window.title(f"마킹 점 — {name}")
+        self.guide.set(f"한 줄에 점 하나 — 「이름, x, y」 또는 「x, y」(정수 mm). 적은 차례대로 갑니다.\n{plan.axes_text()}")
+        notes = plan.mark_problems()
+        if plan.top:
+            notes.append("규격의 mark 에는 검사면(surface) 칸이 없습니다 — RCS 는 옆면 좌표로 읽습니다")
+        self.note.set("\n".join(f"⚠ {n}" for n in notes))
+
+    def _typed(self, _event=None) -> None:  # noqa: ANN001
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
+        if not self._loading:
+            self.app.v["mark_text"].set(self.text.get("1.0", "end-1c"))
+
+    def set_text(self, text: str) -> None:
+        self.app.v["mark_text"].set(text)
+        self.reload()
+
+    def add_from_zone(self) -> None:
+        """고른 구역의 가로 30 % · 70 % 자리를 다음 번호로 더한다."""
+        section = self.app.current()
+        plan = self.app.plan()
+        if section is None:
+            return
+        names = {pt["id"] for pt in read_marks(plan.mark_text) or []}
+        free = (f"p{n}" for n in range(1, len(names) + 3) if f"p{n}" not in names)
+        rows = [f"{name}, {pt['x']}, {pt['y']}"
+                for name, pt in zip(free, replace(plan, mark_text="").marks(section))]
+        self.set_text("\n".join([*([plan.mark_text.rstrip()] if plan.mark_text.strip() else []), *rows]))
 
 
 if __name__ == "__main__":

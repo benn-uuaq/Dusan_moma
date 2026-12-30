@@ -275,14 +275,26 @@ class NumericKeypadDialog(QDialog):
 
 
 class VirtualKeyboardDialog(QDialog):
-    """텍스트 설정 입력에 사용하는 공통 화면 키보드."""
+    """텍스트 설정 입력에 사용하는 공통 화면 키보드.
+
+    「특수문자」를 누르면 영문 자리가 특수문자로 바뀐다(창 크기는 그대로, 2026-12-30). 늘 보이는 아랫줄과 합쳐
+    키보드로 칠 수 있는 기호를 모두 넣을 수 있다 — 비밀번호 · 운전 모드 이름에 쓴다.
+    """
+
+    LETTER_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+    #: 영문 자리에 겹치는 기호 — 줄마다 글자 수를 넘지 않는다. 남는 자리는 감춘다.
+    SYMBOL_ROWS = ("!#$%^&*()+", "=?\"'~`|,;", "<>[]{}")
+    #: 늘 보이는 기호
+    COMMON_SYMBOLS = "./\\:-_@"
 
     def __init__(self, value: str, title: str = "텍스트 입력", parent: QWidget | None = None,
                  masked: bool = False) -> None:
         super().__init__(parent)
         self.result_text = value
         self._uppercase = False
-        self._letter_buttons: list[QPushButton] = []
+        self._symbols = False
+        #: (단추, 영문 글자, 겹친 기호 — 없으면 빈 글자)
+        self._letter_keys: list[tuple[QPushButton, str, str]] = []
         self.setWindowTitle(title)
         self.setModal(True)
         self.setMinimumWidth(760)
@@ -300,20 +312,23 @@ class VirtualKeyboardDialog(QDialog):
             self.display.setEchoMode(QLineEdit.EchoMode.Password)
         root.addWidget(self.display)
 
-        for characters in ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"):
+        for characters, marks in (("1234567890", ""), *zip(self.LETTER_ROWS, self.SYMBOL_ROWS)):
             row = QHBoxLayout()
-            for character in characters:
+            for i, character in enumerate(characters):
                 button = QPushButton(character)
                 button.setMinimumSize(64, 64)
                 button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                button.clicked.connect(lambda _checked=False, char=character: self._append_letter(char))
                 if character.isalpha():
-                    self._letter_buttons.append(button)
+                    mark = marks[i:i + 1]
+                    button.clicked.connect(lambda _checked=False, c=character, m=mark: self._append_letter(c, m))
+                    self._letter_keys.append((button, character, mark))
+                else:
+                    button.clicked.connect(lambda _checked=False, token=character: self._append(token))
                 row.addWidget(button)
             root.addLayout(row)
 
         symbols = QHBoxLayout()
-        for text in (".", "/", "\\", ":", "-", "_", "@"):
+        for text in self.COMMON_SYMBOLS:
             button = QPushButton(text)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked=False, token=text: self._append(token))
@@ -321,15 +336,17 @@ class VirtualKeyboardDialog(QDialog):
         root.addLayout(symbols)
 
         edit_row = QHBoxLayout()
-        shift = QPushButton("대/소문자")
+        self.shift_button = shift = QPushButton("대/소문자")
+        self.symbol_button = QPushButton("특수문자")
         space = QPushButton("공백")
         backspace = QPushButton("한 글자 지우기")
         clear = QPushButton("전체 지우기")
         shift.clicked.connect(self._toggle_case)
+        self.symbol_button.clicked.connect(self._toggle_symbols)
         space.clicked.connect(lambda: self._append(" "))
         backspace.clicked.connect(lambda: self.display.setText(self.display.text()[:-1]))
         clear.clicked.connect(self.display.clear)
-        for button in (shift, space, backspace, clear):
+        for button in (shift, self.symbol_button, space, backspace, clear):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             edit_row.addWidget(button)
         root.addLayout(edit_row)
@@ -345,8 +362,8 @@ class VirtualKeyboardDialog(QDialog):
         actions.addWidget(confirm)
         root.addLayout(actions)
 
-    def _append_letter(self, character: str) -> None:
-        self._append(character.upper() if self._uppercase else character)
+    def _append_letter(self, character: str, mark: str) -> None:
+        self._append(mark if self._symbols else character.upper() if self._uppercase else character)
 
     def _append(self, text: str) -> None:
         self.display.setText(self.display.text() + text)
@@ -354,8 +371,20 @@ class VirtualKeyboardDialog(QDialog):
     def _toggle_case(self) -> None:
         """이후 입력 문자와 키 표시를 대문자 또는 소문자로 전환한다."""
         self._uppercase = not self._uppercase
-        for button in self._letter_buttons:
-            button.setText(button.text().swapcase())
+        self._show_keys()
+
+    def _toggle_symbols(self) -> None:
+        """영문 자리를 특수문자로, 다시 누르면 영문으로."""
+        self._symbols = not self._symbols
+        self._show_keys()
+
+    def _show_keys(self) -> None:
+        for button, letter, mark in self._letter_keys:
+            # 단추 글자의 & 는 단축키 표시로 먹힌다 — 두 번 써야 보인다.
+            button.setText(mark.replace("&", "&&") if self._symbols else letter.upper() if self._uppercase else letter)
+            button.setVisible(bool(mark) or not self._symbols)
+        self.symbol_button.setText("영문자" if self._symbols else "특수문자")
+        self.shift_button.setEnabled(not self._symbols)
 
     def _confirm(self) -> None:
         self.result_text = self.display.text()

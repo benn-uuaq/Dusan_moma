@@ -1,0 +1,86 @@
+# =============================================================================
+#  dus8_probe_l.script — dusan_v8 (논센서)
+#  Y-(왼쪽) 끝으로 이동해 측정한다. 이 점이 원점이 된다 — 곡률 중심 · 원점 방위각도 여기서 잡는다
+#
+#  펜던트에서 probe_r 다음 move_start_waypoint 뒤 자리(마지막 측정)에 스크립트 노드를 파일(File) 모드로
+#  넣고 지정한다.
+#
+#  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
+#  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
+#  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  측정 순서(2026-12-16): 중앙 → 오른쪽(dus8_probe_r) → **왼쪽 · 원점(이 노드)**. 계산 목표(zero_pose)는
+#  probe_r 이 남겨 두었다. 원점 앞에서 끝나므로 스캔 태스크는 바로 goto_zero 로 원점에 붙는다.
+# =============================================================================
+
+
+def nl_tip_movel(target, blend):
+  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
+  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
+  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
+  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
+  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
+  # 앞 노드(dus8_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
+  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
+  if (pose_dist(get_tcp_offset(), eoat_ofs) > 0.000001):
+    set_tcp(eoat_ofs)
+  end
+  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
+end
+
+
+write_port_register(290, 3)
+
+# probe_r 이 남겨 둔 왼쪽 끝 계산값(zero_pose)이 원점이자 호의 시작점이다 (회전값 포함)
+p_lx = zero_pose[0]
+write_port_register(301, floor(p_lx * 10000 + 0.5))
+zero_inv = pose_inv(zero_pose)
+zero_ok = True
+
+# ---- 호 위 위치를 실시간으로 내보내기 위한 기준 ---------------------------
+# TPAC 은 스캔 축 위치로 **호 길이**를 받아야 한다. 좌표를 그대로 주면
+# 현(1031.8)으로 7% 눌리고, 게다가 호 위치에 비례하지 않아 1/4·3/4 지점에서
+# 14.6mm 씩 어긋난다(C-scan 이 앞뒤로 밀려 찍힌다).
+# 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
+#   s = R * |현재각 - 원점각|
+# 으로 호 위 실제 거리를 계산할 수 있다.
+# arc_ox · arc_oy 는 **툴 좌표계**의 곡률 중심이다(2026-12-22): 가운데 접점의 프로브 중심(p_c_pose + eoat_ofs)에서
+# 툴 X(좌우)로 arc_ox, 툴 Z(벽 쪽)로 arc_oy [m]. 툴 Y 가 원통 축이다. 예전에는 베이스 X · Y 였다 — 베이스가
+# 모재에 대해 기울면 세 점이 한 수평면에 있지 않아 중심 · 반지름 · 줄 방향이 어긋났다.
+if (scan_radius > 0):
+  # 곡률 중심·원점 방위각은 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
+  # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
+  w_inv = pose_inv(pose_trans(p_c_pose, eoat_ofs))
+  z_tip = pose_trans(w_inv, pose_trans(zero_pose, eoat_ofs))
+  arc_ox = 0
+  arc_oy = scan_radius * 0.001
+  arc_phi0 = atan2(z_tip[0] - arc_ox, z_tip[2] - arc_oy)
+  arc_ok = True
+end
+
+# 회전각이 다른 채로 벽 쪽 목표로 바로 가면 볼록한 곡면을 가로질러
+# 충돌한다. 목표 자세(zero_pose 의 회전) 그대로 뒤로 물러난 지점까지
+# 먼저 이동한 뒤, 그 자세로 곧장 전진해 들어간다.
+#
+# 앞 노드(move_start_waypoint)가 가운데 대기 자세를 블렌드로 지나 왔다. 좌우 이동은 movel(직선)로 간다.
+l_stand = pose_trans(zero_pose, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+nl_tip_movel(l_stand, 0)
+# 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
+set_tcp([0, 0, 0, 0, 0, 0])
+# l_stand -> zero_pose 도 probe_dist 만큼밖에 안 되는 짧은 이동이지만,
+# 막 큰 자세 변화(movej)를 거친 직후라 그 근처는 여전히 movel 의 직선
+# 경로 역기구학이 빡빡할 수 있다(실제로 dus8_probe_r.script 에서 발생).
+# 센서판과 달리 접촉을 눌림으로 찾는 게 아니라 계산값으로 바로 들어가는
+# 것뿐이라 직선일 필요가 없다 — 여기도 movej 로 바꾼다.
+movej(get_inverse_kin(zero_pose), a = a_j, v = v_j / 3.0)  # 접촉 위치 진입: 천천히
+
+n_probe = n_probe + 1
+write_port_register(304, n_probe)
+write_port_register(305, n_hit)
+
+# 원점 앞(l_stand)으로 물러난다 — 스캔은 goto_zero 가 여기서 바로 원점에 붙고, 마킹은
+# move_start_waypoint 로 가운데 대기 자세를 지나 mark_point 로 간다.
+movel(l_stand, a = a_move, v = v_move)
+
+# 세 점이 그대로 호의 시작(원점) / 중앙 / 끝(Y+) 이 된다.
+write_port_register(346, arc_mode)

@@ -19,7 +19,9 @@ from PyQt6.QtWidgets import (
 
 from smr_operator_ui.components import MetricRow
 from smr_operator_ui.folder_picker import FolderPathEdit
-from smr_operator_ui.services.scan_height import DEFAULT_BASE_HEIGHT_MM, DEFAULT_EOAT_CENTER_MM
+from smr_operator_ui.services.scan_height import (
+    DEFAULT_BASE_HEIGHT_MM, DEFAULT_EOAT_CENTER_MM, DEFAULT_TOP_PROBE_MM, DEFAULT_TOP_SCAN_MM,
+)
 from smr_operator_ui.keypad import (
     TouchComboBox, TouchDoubleSpinBox, TouchLineEdit, TouchSpinBox,
 )
@@ -1443,21 +1445,25 @@ class ScanSetupScreen(FormScreen):
     #: 5축 · 8축 홀더 같은 값 한 칸(2026-12-10) — 예전 「5축 · 8축 홀더 아래 끝」(최하단 탐촉자) 두 칸을 합쳤다.
     EOAT_FIELD = "EOAT 중심거리"
     #: 스캔 시작 높이는 ERUT 가 정한다 — 받은 적이 없으면 0(거치 높이 칸이 없을 때와 같다).
-    DEFAULTS = {START_FIELD: 0, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM)}
+    #: 원통 상단면(ㄱ자 홀더) — 모재 윗면을 0 으로 본 툴 플랜지 높이(2026-12-30). 아래가 −다.
+    TOP_PROBE_FIELD = "상단면 3점 측정 높이"
+    TOP_SCAN_FIELD = "상단면 스캔 높이"
+    DEFAULTS = {START_FIELD: 0, BASE_FIELD: int(DEFAULT_BASE_HEIGHT_MM), EOAT_FIELD: int(DEFAULT_EOAT_CENTER_MM),
+                TOP_PROBE_FIELD: int(DEFAULT_TOP_PROBE_MM), TOP_SCAN_FIELD: int(DEFAULT_TOP_SCAN_MM)}
     DISPLAY_LABELS = {
         START_FIELD: "스캔 시작 높이 (ERUT 거치 높이 — 보기만)",
         BASE_FIELD: "로봇 베이스 높이 (리프트 0 에서 바닥 → 베이스)",
         EOAT_FIELD: "EOAT 중심거리 (플랜지 축 → EOAT 중심, 툴 −Y 쪽 거리 · 양수)",
+        TOP_PROBE_FIELD: "3점 측정 높이 (윗면 기준 플랜지)",
+        TOP_SCAN_FIELD: "스캔 높이 (윗면 기준 플랜지)",
     }
 
     def __init__(self) -> None:
-        def mm(value: int, hi: int) -> TouchSpinBox:
-            box = spin(value, 0, hi)
+        def mm(value: int, hi: int, lo: int = 0) -> TouchSpinBox:
+            box = spin(value, lo, hi)
             box.setSuffix(" mm")
             return box
 
-        self.summary_label = QLabel("-")
-        self.summary_label.setWordWrap(True)
         start_box = mm(self.DEFAULTS[self.START_FIELD], 20000)
         # ERUT 값만 보인다(2026-12-14) — 눌러도 키패드가 뜨지 않는다.
         start_box.setReadOnly(True)
@@ -1469,10 +1475,12 @@ class ScanSetupScreen(FormScreen):
             [
                 ("스캔 시작", None),
                 (self.START_FIELD, start_box),
-                ("계산", self.summary_label),
                 ("로봇 · EOAT 치수", None),
                 (self.BASE_FIELD, mm(self.DEFAULTS[self.BASE_FIELD], 5000)),
                 (self.EOAT_FIELD, mm(self.DEFAULTS[self.EOAT_FIELD], 1000)),
+                ("원통 상단면 검사", None),
+                (self.TOP_PROBE_FIELD, mm(self.DEFAULTS[self.TOP_PROBE_FIELD], 1000, -1000)),
+                (self.TOP_SCAN_FIELD, mm(self.DEFAULTS[self.TOP_SCAN_FIELD], 1000, -1000)),
             ],
             columns=2,
         )
@@ -1494,8 +1502,17 @@ class ScanSetupScreen(FormScreen):
         """EOAT 중심거리(플랜지 축 → EOAT 중심) — 5축 · 8축 홀더는 같은 값, 노그리퍼(0)는 0."""
         return self._number(self.EOAT_FIELD) if int(eoat_type) in (5, 8) else 0.0
 
-    def set_summary(self, text: str) -> None:
-        self.summary_label.setText(text)
+    def top_probe_mm(self) -> float:
+        """상단면 3점 측정 때의 플랜지 높이 [mm] — 모재 윗면 기준."""
+        return self._top_number(self.TOP_PROBE_FIELD)
+
+    def top_scan_mm(self) -> float:
+        """상단면 스캔(부착) 때의 플랜지 높이 [mm] — 모재 윗면 기준."""
+        return self._top_number(self.TOP_SCAN_FIELD)
+
+    def _top_number(self, field: str) -> float:
+        value = self.values().get(field)              # 0 도 값이다
+        return float(self.DEFAULTS[field] if value is None else value)
 
 
 class CobotSettingsScreen(FormScreen):
@@ -1530,11 +1547,9 @@ class CobotSettingsScreen(FormScreen):
     task_version_changed = pyqtSignal(str)
 
     #: 고를 수 있는 태스크 버전 = 로봇의 Dusan/<버전> 폴더. 앞의 것이 기본값.
-    #: v7 이 기준이다(2026-12-08) — v6 과 같고, 그리퍼 부착 위치의 높이(Z)를 RCS 가 스캔 시작 높이로
-    #: 계산해 준다(361 · 362). v6 은 v5(servoj 스캔 · 센서 눌림 유지)와 같고, 로봇을 반대로 설치해
-    #: 벽이 베이스 -X 쪽이고 원점(왼쪽 끝)이 베이스 Y 가 작은 쪽이다(2026-11-04).
-    #: v5 는 예전 설치 방향(벽이 +X)이다.
-    TASK_VERSIONS = ("dusan_v7", "dusan_v6", "dusan_v5", "dusan_v4")
+    #: v7 이 기준이다 — 그리퍼 부착 위치의 높이(Z)를 RCS 가 스캔 시작 높이로 계산해 준다(361 · 362).
+    #: v8 은 v7 과 같은 옆면 검사에 상단면 태스크를 더한 판이다(2026-12-29, 임시판). v4 ~ v6 은 2026-12-30 에 뺐다.
+    TASK_VERSIONS = ("dusan_v7", "dusan_v8")
 
     def __init__(self):
         # pyqtSignal은 QObject.__init__()이 돌기 전에는 바인딩되지 않으므로,
@@ -1543,8 +1558,8 @@ class CobotSettingsScreen(FormScreen):
         #
         # 태스크는 이제 RCS 가 29999 `task -p` 로 불러와 쓴다(마킹 태스크와
         # 스캔 태스크를 오가야 해서). 그래서 어느 판을 불러올지 여기서 고른다.
-        # 체크 = 논센서판(dusan_v4_nosensor_seq / _nosensor_mark),
-        # 해제 = 센서판(dusan_v4 / _mark). 기본은 해제(센서판)다.
+        # 체크 = 논센서판(<버전>_nosensor / _nosensor_mark),
+        # 해제 = 센서판(<버전> / _mark). 기본은 해제(센서판)다.
         self.nosensor_check = QCheckBox("논센서 태스크 사용 (센서 없이 시험할 때만)")
         self.nosensor_check.setChecked(False)
         task_row = QWidget()
@@ -1632,7 +1647,7 @@ class CobotSettingsScreen(FormScreen):
         self.eoat_combo.blockSignals(False)
 
     def task_version(self) -> str:
-        """지금 고른 태스크 버전 (예: "dusan_v4")."""
+        """지금 고른 태스크 버전 (예: "dusan_v7")."""
         return self.task_version_combo.currentText()
 
     def set_task_version(self, version: str) -> None:
@@ -1750,6 +1765,10 @@ class ConnectionSettingsScreen(FormScreen):
     plc_reconnect_requested = pyqtSignal()
     #: 「PLC 포트 확인」 — 노드와 따로, 이 PC 에서 PLC 주소:포트로 TCP 접속해 본다(2026-11-24).
     plc_check_requested = pyqtSignal()
+    #: 「차량 모의기로 임시 연결」 — PLC 주소만 이 PC 의 모의기로 돌린다(2026-12-30).
+    plc_sim_requested = pyqtSignal()
+    #: 모의기의 PLC 주소 — 차량 모의기(vehicle_sim) · 가상 PLC(steer_agv_test_plc) 둘 다 여기서 답한다.
+    PLC_SIM_ENDPOINT = ("127.0.0.1", 8501)
     #: 「외부 PC 확인」 — 외부 PC 주소로 ping, ROS 로 그 노드가 보이는지(2026-11-24).
     external_check_requested = pyqtSignal()
     #: 받는 노드 위치를 바꿨다(내부 ↔ 외부 PC) — 저장 전에도 칸을 켜고 끈다.
@@ -1857,6 +1876,14 @@ class ConnectionSettingsScreen(FormScreen):
         self.plc_check_btn, self.plc_check_label, box = self._check_row("PLC 포트 확인", self.plc_check_requested)
         self.plc_check_btn.setToolTip("AGV 노드와 따로, 이 PC 에서 PLC 주소:포트로 TCP 접속만 해 보고 바로 끊습니다"
                                       "(아무것도 보내지 않습니다).")
+        # 임시 연결 — 저장하지 않는다. PLC 주소 칸은 그대로 두고, 끝내거나 RCS 를 다시 켜면 그 주소로 돌아간다.
+        self._plc_sim = False
+        self.plc_sim_btn = QPushButton(); self.plc_sim_btn.setObjectName("SettingsButton")
+        self.plc_sim_btn.clicked.connect(self.plc_sim_requested.emit)
+        self.plc_sim_btn.setToolTip("이 PC 에서 켠 차량 모의기(127.0.0.1:8501)를 PLC 로 씁니다. 저장하지 않습니다 — "
+                                    "RCS 를 다시 켜면 원래 PLC 주소로 돌아갑니다.")
+        box.layout().insertWidget(1, self.plc_sim_btn)
+        self.set_plc_sim(False)
         self._insert_below("PLC 포트", box)
         mode = self.field("AGV 제어 노드")
         mode.currentIndexChanged.connect(lambda _i: self._update_agv_mode_fields())
@@ -1943,7 +1970,19 @@ class ConnectionSettingsScreen(FormScreen):
         """"internal"(RCS 가 띄움) 또는 "external"(다른 PC · 따로 띄운 노드에 붙음)."""
         return self._combo_value("AGV 제어 노드", self.AGV_NODE_MODES, "internal")
 
+    @property
+    def plc_sim(self) -> bool:
+        """차량 모의기에 임시 연결 중인가."""
+        return self._plc_sim
+
+    def set_plc_sim(self, on: bool) -> None:
+        self._plc_sim = bool(on)
+        self.plc_sim_btn.setText("임시 연결 끝내기" if on else "차량 모의기로 임시 연결")
+
     def plc_endpoint(self) -> tuple[str, int]:
+        """PLC 주소 · 포트 — 임시 연결 중이면 칸에 적힌 값 대신 모의기."""
+        if getattr(self, "_plc_sim", False):
+            return self.PLC_SIM_ENDPOINT
         values = self.values()
         return (str(values.get("PLC 주소", "") or "192.168.11.10").strip(),
                 int(values.get("PLC 포트") or 8501))

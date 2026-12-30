@@ -44,10 +44,11 @@ from smr_operator_ui.services.data_recorder import CATEGORIES, EVENTS, write_tab
 
 
 def _ask_yes(parent, title: str, text: str) -> bool:
-    answer = QMessageBox.question(parent, title, text,
-                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                  QMessageBox.StandardButton.No)
-    return answer == QMessageBox.StandardButton.Yes
+    box = QMessageBox(QMessageBox.Icon.Question, title, text,
+                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
+    box.setDefaultButton(QMessageBox.StandardButton.No)
+    box.setTextFormat(Qt.TextFormat.PlainText)          # 이름에 든 < > 를 서식으로 읽지 않게
+    return box.exec() == QMessageBox.StandardButton.Yes
 
 
 def _table(headers: list[str]) -> QTableWidget:
@@ -416,6 +417,8 @@ class ModeSlotsScreen(BaseScreen):
         self.detail_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         dl.addWidget(self.detail_label, 1)
         self.status_label = QLabel("")
+        for label in (self.detail_label, self.status_label):
+            label.setTextFormat(Qt.TextFormat.PlainText)     # 이름에 든 < > 를 서식으로 읽지 않게
         self.status_label.setObjectName("Muted")
         self.status_label.setWordWrap(True)
         dl.addWidget(self.status_label)
@@ -439,7 +442,8 @@ class ModeSlotsScreen(BaseScreen):
         for i, button in enumerate(self.slot_buttons, start=1):
             snap = self._slots.get(str(i)) or {}
             if snap:
-                button.setText(f"슬롯 {i}\n{snap.get('name', '')}\n{snap.get('saved_at', '')}")
+                name = str(snap.get("name", "")).replace("&", "&&")     # 단추의 & 는 단축키 표시로 먹힌다
+                button.setText(f"슬롯 {i}\n{name}\n{snap.get('saved_at', '')}")
             else:
                 button.setText(f"슬롯 {i}\n비어 있음")
         self._show_detail()
@@ -504,9 +508,11 @@ def describe_mode(snap: dict[str, Any]) -> str:
     target = snap.get("inspection_target") or {}
     if target:
         plate = target.get("shape") == "curved_plate"
-        lines.append(f"검사 대상: {'곡판 ' if plate else ''}지름 {num(target.get('diameter_m'), 3)} m × "
+        top = target.get("shape") == "cylinder_top"
+        lines.append(f"검사 대상: {'곡판 ' if plate else '원통 상단면 ' if top else ''}지름 {num(target.get('diameter_m'), 3)} m × "
                      f"높이 {num(target.get('height_m'), 3)} m"
                      + (f", 판 가로 {num(target.get('width_m'), 3)} m" if plate else "")
+                     + (f", 두께 {num(target.get('thickness_m'), 3)} m" if top else "")
                      + (f", 이동거리 {num(target.get('target_distance_m'), 2)} m"
                         if target.get("target_distance_m") else ""))
     cobot = snap.get("cobot") or {}

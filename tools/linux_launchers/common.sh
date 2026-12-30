@@ -25,6 +25,14 @@ ros_env() {
     return 0
 }
 
+# RCS 와 같은 ROS 도메인 — 저장된 연결 설정 「ROS 도메인 ID」(읽기만). 비어 있으면 셸 환경 그대로.
+use_rcs_domain() {
+    local domain
+    domain="$(python3 -c 'from vehicle_sim.rcs_env import rcs_domain; print(rcs_domain())' 2>/dev/null)"
+    [ -n "$domain" ] && export ROS_DOMAIN_ID="$domain"
+    echo "== ROS 도메인 ${ROS_DOMAIN_ID:-0} (RCS 연결 설정 「ROS 도메인 ID」)"
+}
+
 # 프로그램이 끝나거나 바로 죽어도 창이 닫히지 않게 — 무슨 일이 있었는지 보이도록.
 # 키보드가 없으니 창 오른쪽 위 X 로 닫는다.
 hold_window() {

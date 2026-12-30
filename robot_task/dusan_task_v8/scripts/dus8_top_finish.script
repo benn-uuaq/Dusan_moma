@@ -1,0 +1,17 @@
+# =============================================================================
+#  dus8_top_finish.script — dusan_v8 (원통 상단면 태스크, ㄱ자 홀더)
+#  스캔 끝을 알리고 **먼저 들어 올린 뒤** 뒤로 뺀다. 다음 노드는 dus8_go_home.
+#  ※ def main() 으로 감싸지 말 것. if / while 은 반드시 end 로 닫을 것.
+# =============================================================================
+
+write_port_register(277, 0)
+write_port_register(290, 5)
+write_port_register(291, row_idx)
+write_port_register(295, 1)
+write_port_register(298, 100)
+sleep(sig_hold)
+
+set_tcp([0, 0, 0, 0, 0, 0])
+movel(pose_trans(get_actual_tool_flange_pose(), [0, top_probe_rise * 0.001, 0, 0, 0, 0]), a = a_l, v = v_l / 3.0)
+top_over = 0
+movel(pose_trans(get_actual_tool_flange_pose(), [0, 0, -probe_dist * 0.001, 0, 0, 0]), a = a_move, v = v_move)

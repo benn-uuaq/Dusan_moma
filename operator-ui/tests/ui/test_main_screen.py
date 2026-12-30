@@ -1516,14 +1516,14 @@ def test_saving_system_settings_moves_the_record_folder(qtbot, tmp_path, monkeyp
     window.close()
 
 
-# ---- 태스크 선택 (dusan_v7 기준 / v6 / v5 / v4) ------------------------------
+# ---- 태스크 선택 (dusan_v7 기준 / v8) ------------------------------
 def test_task_selector_lists_versions_with_v7_default(qtbot) -> None:
-    """v7 이 기준이다(2026-12-08) — v6 과 같은 스캔이고 그리퍼 부착 높이를 RCS 가 준다."""
+    """v7 이 기준이고 v8 을 고를 수 있다 — v4 ~ v6 은 뺐다(2026-12-30)."""
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     cobot = window.screens["cobot"]
     combo = cobot.task_version_combo
-    assert [combo.itemText(i) for i in range(combo.count())] == ["dusan_v7", "dusan_v6", "dusan_v5", "dusan_v4"]
+    assert [combo.itemText(i) for i in range(combo.count())] == ["dusan_v7", "dusan_v8"]
     assert cobot.task_version() == "dusan_v7"
     assert window._task_paths() == ("Dusan/dusan_v7/dusan_v7.task",
                                     "Dusan/dusan_v7/dusan_v7_mark.task")
@@ -1532,7 +1532,7 @@ def test_task_selector_lists_versions_with_v7_default(qtbot) -> None:
     window.close()
 
 
-def test_choosing_v4_switches_paths_saves_and_loads(qtbot) -> None:
+def test_choosing_v8_switches_paths_saves_and_loads(qtbot) -> None:
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     pushed, calls = _task_spy(window)
@@ -1540,18 +1540,21 @@ def test_choosing_v4_switches_paths_saves_and_loads(qtbot) -> None:
     window.settings_service.save = lambda scope, values: saved.append((scope, dict(values)))
     combo = window.screens["cobot"].task_version_combo
 
-    combo.setCurrentIndex(3)
-    combo.activated.emit(3)                     # 사용자가 목록에서 고른 것(dusan_v4)
+    combo.setCurrentIndex(1)
+    combo.activated.emit(1)                     # 사용자가 목록에서 고른 것(dusan_v8)
 
-    assert pushed[-1] == ("Dusan/dusan_v4/dusan_v4.task", "Dusan/dusan_v4/dusan_v4_mark.task")
+    assert pushed[-1] == ("Dusan/dusan_v8/dusan_v8.task", "Dusan/dusan_v8/dusan_v8_mark.task")
     assert calls[-1] == "load_scan_task"
-    assert saved[-1] == ("robot_task", {"nosensor": False, "task_version": "dusan_v4"})
+    assert saved[-1] == ("robot_task", {"nosensor": False, "task_version": "dusan_v8"})
 
     # 태스크 판(논센서)과 함께 쓴다.
     window.screens["cobot"].nosensor_check.setChecked(True)
-    assert pushed[-1] == ("Dusan/dusan_v4/dusan_v4_nosensor_seq.task",
-                          "Dusan/dusan_v4/dusan_v4_nosensor_mark.task")
-    assert saved[-1] == ("robot_task", {"nosensor": True, "task_version": "dusan_v4"})
+    assert pushed[-1] == ("Dusan/dusan_v8/dusan_v8_nosensor.task",
+                          "Dusan/dusan_v8/dusan_v8_nosensor_mark.task")
+    assert saved[-1] == ("robot_task", {"nosensor": True, "task_version": "dusan_v8"})
+    # v7 과 같은 옆면 검사다 — 줄 목록 · 좌우 이동높이 · 시작 높이를 그대로 쓴다.
+    assert window._uses_start_z() and not window._can_raise_arm()
+    assert "로 바꿔야 합니다" not in window._scan_lines_blocker() + window._side_pitch_blocker()
     window.close()
 
 
@@ -1560,16 +1563,20 @@ def test_stored_task_version_is_restored_without_loading(qtbot) -> None:
     qtbot.addWidget(window)
     pushed, calls = _task_spy(window)
 
-    window._apply_stored_settings("robot_task", {"nosensor": False, "task_version": "dusan_v4"})
-    assert window.screens["cobot"].task_version() == "dusan_v4"
-    assert pushed[-1][0] == "Dusan/dusan_v4/dusan_v4.task"
+    window._apply_stored_settings("robot_task", {"nosensor": False, "task_version": "dusan_v8"})
+    assert window.screens["cobot"].task_version() == "dusan_v8"
+    assert pushed[-1][0] == "Dusan/dusan_v8/dusan_v8.task"
     assert "load_scan_task" not in calls, "불러오기만으로 로봇을 건드리면 안 된다"
 
     # 예전 설정(버전 없음)이나 목록에 없는 값이면 기본 v7 으로 둔다.
     window._apply_stored_settings("robot_task", {"nosensor": False})
     assert window.screens["cobot"].task_version() == "dusan_v7"
-    window._apply_stored_settings("robot_task", {"task_version": "dusan_v9"})
-    assert window.screens["cobot"].task_version() == "dusan_v7"
+    said: list[str] = []
+    window.main_screen.show_activity = said.append
+    for old in ("dusan_v4", "dusan_v5", "dusan_v6", "dusan_v9"):       # 뺀 판(2026-12-30) · 모르는 판
+        window._apply_stored_settings("robot_task", {"task_version": old})
+        assert window.screens["cobot"].task_version() == window._task_version == "dusan_v7"
+        assert old in said[-1] and "dusan_v7 로 씁니다" in said[-1], "말없이 다른 태스크로 바꾸지 않는다"
     assert window._task_paths()[0] == "Dusan/dusan_v7/dusan_v7.task"
     window.close()
 
@@ -1651,16 +1658,16 @@ def test_short_window_shrinks_the_ui_instead_of_cutting_it(qtbot) -> None:
 
 
 def test_park_task_paths_follow_the_version(qtbot) -> None:
-    """받침대 거치 · 되돌리기 태스크도 버전마다 넘긴다 — v7 은 v7 폴더, 그 전 판은 v6 것(2026-12-08)."""
+    """받침대 거치 · 되돌리기 태스크도 고른 버전의 폴더 것으로 넘긴다."""
     window = OperatorWindow(start_ros=False, start_erut=False)
     qtbot.addWidget(window)
     _task_spy(window)
     window._push_task_paths()
     assert window._pushed_parks[-1] == ("Dusan/dusan_v7/dusan_v7_park.task",
                                         "Dusan/dusan_v7/dusan_v7_unpark.task")
-    window._apply_stored_settings("robot_task", {"nosensor": False, "task_version": "dusan_v5"})
-    assert window._pushed_parks[-1] == ("Dusan/dusan_v6/dusan_v6_park.task",
-                                        "Dusan/dusan_v6/dusan_v6_unpark.task")
+    window._apply_stored_settings("robot_task", {"nosensor": False, "task_version": "dusan_v8"})
+    assert window._pushed_parks[-1] == ("Dusan/dusan_v8/dusan_v8_park.task",
+                                        "Dusan/dusan_v8/dusan_v8_unpark.task")
     window.close()
 
 

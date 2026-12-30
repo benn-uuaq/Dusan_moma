@@ -607,14 +607,14 @@ def test_side_pitch_rows_give_the_height_and_the_rise(qtbot) -> None:
     window.close()
 
 
-def test_side_pitch_needs_the_v6_task_and_a_node_that_knows_356(qtbot) -> None:
+def test_side_pitch_needs_a_known_task_and_a_node_that_knows_356(qtbot) -> None:
     window, _commands = _scanning_window(qtbot)
-    window._task_version = "dusan_v6"
+    window._task_version = "dusan_v7"
     window.ros_status.lacks_write = lambda name: False
     assert window._side_pitch_blocker() == ""
     window._task_version = "dusan_v5"
     assert "dusan_v5" in window._side_pitch_blocker()
-    window._task_version = "dusan_v6"
+    window._task_version = "dusan_v7"
     window.ros_status.lacks_write = lambda name: name == "scan_pitch"
     assert "colcon build" in window._side_pitch_blocker()
     window.close()

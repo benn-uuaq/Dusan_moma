@@ -7,6 +7,9 @@
   리프트     기둥 위 발판이 lift_h 만큼 오르내린다
   경광등     빨강(오류) · 노랑(움직이는 중) · 초록(정지·대기) 3색
 
+맨 위 버튼은 차량 조작반 대신이다 — 시스템 모드(DM001) · 운전 준비 스타트/스톱(DM031) · PLC 끊기(701) · 비상정지 ·
+장애물 · 오류 · 배터리. 창이 떠 있는 동안 PLC 포트(127.0.0.1:8501)도 열린다.
+
 실행:
     ros2 run vehicle_sim vehicle_sim_ui
     ros2 launch vehicle_sim vehicle_sim.launch.py ui:=true
@@ -18,6 +21,8 @@ ROS 는 배경 스레드에서 돌고 Tk 는 주 스레드에서 돈다. 화면�
 from __future__ import annotations
 
 import math
+import os
+import signal
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -25,7 +30,10 @@ from tkinter import ttk
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
+from rclpy.signals import SignalHandlerOptions
 
+from vehicle_sim.plc_port import PORT as PLC_PORT
+from vehicle_sim.rcs_env import apply_rcs_environment
 from vehicle_sim.vehicle_sim_node import MODE_NAMES, VehicleSim
 
 BG = "#11161C"
@@ -34,6 +42,7 @@ BODY_EDGE = "#8CC1EA"
 GROUND = "#3A4750"
 DARK = "#333C44"
 TEXT = "#E6EDF3"
+GOOD, WARN, BAD, PLAIN = "#34C759", "#FFCC00", "#FF6B60", "#D9D9D9"
 
 #: 경광등 색 (꺼짐, 켜짐)
 LAMPS = (("#5A1B1B", "#FF3B30"), ("#5A4A15", "#FFCC00"), ("#17441F", "#34C759"))
@@ -50,31 +59,51 @@ class VehicleSimUI:
     W, H = 900, 470
     TICK_MS = 50
 
-    def __init__(self, root: tk.Tk, node: VehicleSim) -> None:
+    def __init__(self, root: tk.Tk, node: VehicleSim, notes: list[str] = ()) -> None:
         self.root = root
         self.node = node
+        self.notes = " · ".join(notes)
         self.wheel_angle = 0.0
         self.blink = 0.0
-        root.title(f"차량 모의기 — {node.get_parameter('namespace').value}")
+        root.title(f"차량 모의기 (PLC 포함) — {node.param('namespace')} · ROS 도메인 "
+                   f"{os.environ.get('ROS_DOMAIN_ID', '') or '0'}")
         root.configure(bg=BG)
 
-        top = ttk.Frame(root, padding=8)
-        top.pack(fill=tk.X)
+        # 맨 위 큰 글 — RCS 맨 아래 줄(시스템 모드 · 운전 준비)과 같은 이름으로 보인다.
         self.state_var = tk.StringVar(value="-")
-        ttk.Label(top, textvariable=self.state_var, font=("Sans", 11, "bold")).pack(side=tk.LEFT)
-        ttk.Button(top, text="오류 주입", command=lambda: self._fault(21)).pack(side=tk.RIGHT, padx=3)
-        ttk.Button(top, text="오류 해제", command=lambda: self._fault(0)).pack(side=tk.RIGHT, padx=3)
-        ttk.Button(top, text="비상정지", command=self._toggle_estop).pack(side=tk.RIGHT, padx=3)
-        # 차량 「스타트」 · 「스톱」 — PLC 자동 운전 준비(DM031, start_request Bool, 2026-12-11).
-        ttk.Button(top, text="스타트/스톱", command=self._toggle_auto_ready).pack(side=tk.RIGHT, padx=3)
-        ttk.Button(top, text="정지", command=self._stop).pack(side=tk.RIGHT, padx=3)
-        # PLC 운전 모드(DM001) — 자동이면 RCS 자동 명령, 수동이면 수동 제어 화면 명령을 받는다.
-        modes = ttk.Frame(root, padding=(8, 0))
-        modes.pack(fill=tk.X)
-        ttk.Label(modes, text="운전 모드").pack(side=tk.LEFT, padx=(0, 6))
-        for value in (2, 1, 0):
-            ttk.Button(modes, text=MODE_NAMES[value],
-                       command=lambda v=value: self._set_mode(v)).pack(side=tk.LEFT, padx=3)
+        self.state_label = tk.Label(root, textvariable=self.state_var, font=("Sans", 12, "bold"), bg=BG, fg=TEXT,
+                                    anchor="w", justify="left", padx=10, pady=8)
+        self.state_label.pack(fill=tk.X)
+        panel = tk.Frame(root, bg=BG)
+        panel.pack(fill=tk.X, padx=8)
+        #: 누른 상태를 색으로 보일 버튼 — (버튼, 켜졌는지 보는 함수, 켜졌을 때 색)
+        self.lights: list[tuple[tk.Button, object, str]] = []
+        modes = [(MODE_NAMES[v], lambda v=v: self._set("mode", v), lambda s, v=v: s["mode"] == v, GOOD)
+                 for v in (2, 1, 0)]
+        self._row(panel, 0, "시스템 모드", modes)
+        self._row(panel, 1, "운전 준비", [
+            ("스타트", lambda: self._set("auto_ready", True), lambda s: s["auto_ready"], GOOD),
+            ("스톱", lambda: self._set("auto_ready", False), lambda s: not s["auto_ready"], BAD)])
+        self._row(panel, 2, "PLC", [
+            ("연결", lambda: self._set("plc_fail", False), lambda s: s["plc_state"] == "CONNECTED", GOOD),
+            ("끊기 (701)", lambda: self._set("plc_fail", True), lambda s: s["plc_fail"], BAD)])
+        self._row(panel, 0, "이상", [
+            ("비상정지", self._toggle_estop, lambda s: s["estop"], BAD),
+            ("장애물 정지", lambda: self._set("obstacle_stop", not self.node.param("obstacle_stop")),
+             lambda s: s["obstacle_stop"], BAD),
+            ("장애물 감속", lambda: self._set("obstacle_slow", not self.node.param("obstacle_slow")),
+             lambda s: s["obstacle_slow"], WARN)], column=5)
+        self._row(panel, 1, "오류", [
+            ("오류 내기", lambda: self._fault(21), lambda s: s["error_code"] not in (0, 701), BAD),
+            ("오류 없애기", lambda: self._fault(0), None, GOOD)], column=5)
+        tk.Label(panel, text="배터리 %", bg=BG, fg=TEXT, font=("Sans", 10)).grid(row=2, column=5, sticky="e", padx=(24, 6))
+        self.battery = tk.Spinbox(panel, from_=0, to=100, width=6, font=("Sans", 11), command=self._set_battery)
+        self.battery.delete(0, tk.END)
+        self.battery.insert(0, str(int(node.param("battery_pct"))))
+        self.battery.bind("<Return>", lambda _e: self._set_battery())
+        self.battery.grid(row=2, column=6, sticky="w", padx=3, pady=3)
+        tk.Button(panel, text="차량 멈춤", command=self._stop, font=("Sans", 10), width=11).grid(
+            row=2, column=7, padx=3, pady=3)
 
         self.canvas = tk.Canvas(root, width=self.W, height=self.H, bg=BG, highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
@@ -95,14 +124,25 @@ class VehicleSimUI:
     def _stop(self) -> None:
         self.node._halt()
 
-    def _set_mode(self, value: int) -> None:
-        self.node.set_parameters([Parameter("mode", value=int(value))])
+    def _row(self, panel: tk.Frame, row: int, title: str, items: list, column: int = 0) -> None:
+        tk.Label(panel, text=title, bg=BG, fg=TEXT, font=("Sans", 10)).grid(
+            row=row, column=column, sticky="e", padx=(24 if column else 2, 6))
+        for i, (text, action, lit, color) in enumerate(items, 1):
+            button = tk.Button(panel, text=text, command=action, font=("Sans", 10), width=11)
+            button.grid(row=row, column=column + i, padx=3, pady=3)
+            if lit is not None:
+                self.lights.append((button, lit, color))
+
+    def _set(self, name: str, value) -> None:
+        self.node.set_parameters([Parameter(name, value=value)])
+
+    def _set_battery(self) -> None:
+        text = self.battery.get().strip()
+        if text.isdigit():
+            self._set("battery_pct", min(int(text), 100))
 
     def _toggle_estop(self) -> None:
-        self.node.set_parameters([Parameter("estop", value=not self.node.estop_now)])
-
-    def _toggle_auto_ready(self) -> None:
-        self.node.set_parameters([Parameter("auto_ready", value=not self.node.auto_ready)])
+        self._set("estop", not self.node.estop_now)
 
     # ------------------------------------------------------------ 그리기
     def _tick(self) -> None:
@@ -216,11 +256,18 @@ class VehicleSimUI:
     def _text(self, s: dict) -> None:
         hold = {"SET": "고정", "RELEASE": "해제"}.get(s["hold"], s["hold"])
         error = "정상" if not s["error_code"] else f"{s['error_code']} {s['error_msg']}"
-        plc = s.get("plc_state", "-") + (f" ({s['plc_error']})" if s.get("plc_error") else "")
-        estop = "   비상정지" if s.get("estop") else ""
-        ready = "" if s.get("auto_ready", True) else "   외부 정지(DM031 0)"
-        self.state_var.set(f"모드 {MODE_NAMES.get(s.get('mode'), s.get('mode'))}   상태 {s['state']}   "
-                           f"아웃트리거 {hold}   오류 {error}   PLC {plc}{estop}{ready}")
+        plc = {"CONNECTED": "연결됨", "CONNECTING": "다시 붙는 중", "FAILED": "끊김"}.get(s["plc_state"], s["plc_state"])
+        port = (f"127.0.0.1:{s['plc_port']} 열림" if s["plc_port"]
+                else f"포트 닫힘{' — ' + s['plc_port_error'] if s['plc_port_error'] else ''}")
+        self.state_var.set(
+            f"시스템 모드 {MODE_NAMES.get(s['mode'], s['mode'])}   ·   운전 준비 {'됨' if s['auto_ready'] else '안 됨 (스톱)'}"
+            f"   ·   상태 {s['state']}   ·   아웃트리거 {hold}\n"
+            f"PLC {plc} ({port})   ·   오류 {error}   ·   배터리 {s['battery']:.0f} %"
+            + ("   ·   비상정지" if s["estop"] else "") + (f"\n주의 — {self.notes}" if self.notes else ""))
+        for button, lit, color in self.lights:
+            shade = color if lit(s) else PLAIN
+            if button.cget("bg") != shade:
+                button.configure(bg=shade, activebackground=shade)
         self.info_var.set(
             f"작업 {s['job_id'] or '-'}"
             + ("(끝남 — FINISH 기다림)" if s.get("job_done") and s["state"] == "HOLD" else "")
@@ -231,15 +278,19 @@ class VehicleSimUI:
 
 
 def main() -> None:
-    rclpy.init()
-    node = VehicleSim()
+    notes = apply_rcs_environment()
+    # 신호는 창이 받는다 — rclpy 처리기에 맡기면 노드만 멈추고 창이 남는다(Ctrl+C · 런치 종료).
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = VehicleSim(plc_port=PLC_PORT)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
     root = tk.Tk()
     use_visible_cursor(root)
-    VehicleSimUI(root, node)
+    VehicleSimUI(root, node, notes)
+    for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, lambda *_: root.quit())
     try:
         root.mainloop()
     finally:

@@ -94,10 +94,8 @@ def test_erut_start_height_is_saved_with_the_scan_setup(window) -> None:
     assert ("scan_setup", setup.values()) in saved
     assert window.main_screen.scan_start_mm() == 1450
     preview = window.main_screen.start_height_preview(1450.0, 500.0)
-    # 플랜지 1590, 위 끝 2090 − 1920 = 170 → 리프트 180, Z = 1590 − 960 − 180 = 450.
-    assert "5축 홀더 EOAT 중심 1,450 mm (받침대 높이) → 플랜지 1,590 mm (+ EOAT 중심거리 140)" in preview
-    assert "리프트 180 mm · 플랜지 Z 450" in preview
-    assert "하강" not in preview
+    assert preview == "", "닿는 높이면 계산 과정을 보이지 않는다(2026-12-30 사용자)"
+    assert "넘습니다" in window.main_screen.start_height_preview(6000.0, 500.0)
 
 
 def test_v6_does_not_use_the_start_height(window) -> None:

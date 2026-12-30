@@ -70,7 +70,7 @@ def test_plate_target_is_saved_with_its_width(qtbot) -> None:
     window.settings_service.save = lambda scope, values: saved.append((scope, dict(values)))
     window._set_target_geometry(dict(PLATE))
     scope, values = [s for s in saved if s[0] == "inspection_target"][-1]
-    assert values == {"diameter_m": 3.0, "height_m": 2.0, "shape": "curved_plate", "width_m": 1.0}
+    assert values == {"diameter_m": 3.0, "height_m": 2.0, "shape": "curved_plate", "width_m": 1.0, "thickness_m": 0.0}
     # 예전 저장값(모양 없음)은 원통으로 읽는다.
     window._apply_stored_settings("inspection_target", {"diameter_m": 1.69, "height_m": 6.0})
     assert window.main_screen.orbit_view.target_shape() == ("cylinder", 0.0)

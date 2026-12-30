@@ -442,3 +442,26 @@ def test_unpark_that_stops_away_from_home_clears_the_flag(window, qtbot) -> None
     window._on_robot_task_state(1)
     window._on_robot_task_state(3)              # 차량 미고정으로 멈춤 — 홈이 아니다
     qtbot.waitUntil(lambda: not window._unpark_sent, timeout=2000)
+
+
+def test_wait_is_extended_when_parking_is_sent_late(window) -> None:
+    """차량을 먼저 고정하느라 파킹이 늦게 나가도, 나간 때부터 받침대 동작만큼 기다린다.
+
+    고정을 거는 순간의 30 초만 기다려, 파킹이 도는 중에 E2002 로 이동을 멈췄다(2026-12-30).
+    """
+    _at_home(window)
+    late: list = []
+
+    def gate(_label, retry, _refuse) -> bool:
+        if late:
+            return False
+        late.append(retry)
+        return True
+
+    window._robot_task_vehicle_gate = gate
+    window._rest_before_drive(lambda: None)
+    assert late and not window._rest_sent, "차량 고정을 기다리는 중 — 아직 안 보냈다"
+    assert window._motion_wait_timer.interval() == window.ROBOT_TASK_WAIT_MS
+    late[0]()
+    assert window._rest_sent and window._motion_wait_timer.isActive()
+    assert window._motion_wait_timer.interval() == window.ROBOT_TASK_WAIT_MS + window.UNPARK_WITHIN_MS_AT_FULL_SPEED

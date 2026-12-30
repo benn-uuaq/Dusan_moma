@@ -1,0 +1,269 @@
+# =============================================================================
+#  dus8_probe_l.script — dusan_v8
+#  **왼쪽 끝(Y-, 원점 zero_pose)** 을 실제 벽 접촉으로 보정하고, 곡률 중심 · 원점 방위각을 잡는다.
+#  계산 목표는 dus8_probe_r 이 이미 해 두었다(zero_pose, 아직 계산값).
+#
+#  펜던트에서 probe_r 다음 move_start_waypoint 뒤 자리(마지막 측정)에 스크립트 노드를 파일(File) 모드로
+#  넣고 지정한다.
+#
+#  ※ def main() 으로 감싸지 말 것 (펜던트가 호출하지 않는다)
+#  ※ 최상위에 global 을 쓰지 말 것 (preamble 이 이미 선언·대입해 뒀다)
+#  ※ if / while 은 반드시 end 로 닫을 것
+#
+#  측정 순서(2026-12-16): 중앙 → 오른쪽(probe_r) → **왼쪽 · 원점(이 노드)**. 원점 앞(l_stand)에서 끝나므로
+#  스캔 태스크는 바로 goto_zero 가 원점에 붙어 스캔을 시작한다(가운데 대기 자세를 거치지 않는다). 마킹
+#  태스크는 이 뒤 move_start_waypoint 로 가운데 대기 자세를 지나 점으로 간다(예전 경로와 같다).
+#
+#  계산값만으로는 도면 반지름과 실제 벽의 오차가 그대로 남는다. probe_r 이 계산해 둔
+#  목표(zero_pose)로 접근해 중앙과 똑같이 눌림 센서로 다시 찾는다(probe_c 의 pc_press() 와 같은 방식).
+# =============================================================================
+
+def al_w1(a, v):
+  if (v > 32000):
+    v = 32000
+  end
+  if (v < -32000):
+    v = -32000
+  end
+  write_port_register(a, floor(v + 0.5))
+end
+
+
+def al_w6(a, p):
+  al_w1(a, p[0] * 10000)
+  al_w1(a + 1, p[1] * 10000)
+  al_w1(a + 2, p[2] * 10000)
+  al_w1(a + 3, p[3] * 1000)
+  al_w1(a + 4, p[4] * 1000)
+  al_w1(a + 5, p[5] * 1000)
+end
+
+
+def al_push():
+  # 센서가 적정 눌림을 잡은 자리에서 push_offset [mm] 만큼 **더 민다**(TCP +Z).
+  # 0 이면 아무것도 안 한다. 벽을 누르는 중이라 천천히(v_l / 10) 민다.
+  # 이 뒤에 잡는 접점 pose 가 곧 스캔 경로가 되므로, 스캔 전체가 이만큼
+  # 더 눌린 채로 돈다.
+  if (push_offset > 0):
+    movel(pose_trans(get_actual_tcp_pose(), [0, 0, push_offset * 0.001, 0, 0, 0]),
+       a = a_l, v = v_l / 10.0)
+  end
+end
+
+
+def al_step(dmm):
+  # TCP 기준 Z 로 dmm [mm] 만큼 움직인다. 음수가 전진(벽 쪽) — dmm 부호의
+  # 의미는 예전(Y축) 그대로 두고, 축만 Y에서 Z로 바꾼다(그래서 부호가
+  # 한 번 뒤집힌다: 예전 [0,dmm,0,0,0,0] -> 이제 [0,0,-dmm,0,0,0]).
+  movel(pose_trans(get_actual_tcp_pose(), [0, 0, -dmm * 0.001, 0, 0, 0]),
+     a = a_l, v = v_l / 3.0)
+end
+
+
+def al_rush(t):
+  movel(t, a = a_l, v = v_l / 3.0)
+end
+
+
+def al_press(target):
+  # target 자세(계산값) 그대로, 그 지점의 로컬 +Z 로 전진해 실제 벽
+  # 접촉을 찾는다. 반환: 실제로 닿은 pose. 못 찾으면 계산값으로 조용히
+  # 넘어가지 않는다 — 아래에서 멈춘다.
+  global n_hit
+  far = pose_trans(target, [0, 0, seek_limit * 0.001, 0, 0, 0])
+  mv_h = start_thread(al_rush, (far,), detach_mode = False)
+  while (True):
+    if (get_tool_digital(di_touch) or get_tool_digital(di_limit)):
+      stop_thread(mv_h)
+      stopl(1.2)
+      break
+    end
+    if (pose_dist(get_actual_tcp_pose(), far) < 0.0005):
+      stop_thread(mv_h)
+      stopl(1.2)
+      break
+    end
+    sync()
+  end
+
+  tries = 0
+  while (get_tool_digital(di_limit) and tries < seek_tries):
+    tries = tries + 1
+    al_step(seek_step)
+    sync()
+  end
+
+  tries = 0
+  while (get_tool_digital(di_touch) == False and tries < seek_tries):
+    tries = tries + 1
+    al_step(-seek_step)
+    sync()
+  end
+
+  if (get_tool_digital(di_touch)):
+    n_hit = n_hit + 1
+    al_push()
+    return get_actual_tcp_pose()
+  end
+  # 계산값 대신 쓸 값이 없다 — 실패는 반드시 멈춰서 알려야 한다.
+  # 오류 번호를 먼저 쓰고 창을 띄운다(2026-11-05, ERUT Q-49 ②).
+  write_port_register(299, 2)
+  write_port_register(290, 9)
+  popup(s = "PROBE_L: WALL CONTACT NOT FOUND", title = "dusan_v8", blocking = True)
+  halt()
+  return target
+end
+
+
+def al_face(pose):
+  # pose(툴 플랜지)를 탐촉자 중심(eoat_ofs) 둘레 **툴 Y**(원통 축)로 돌려 툴 정면(툴 +Z)이 곡률 중심
+  # (arc_ox, arc_oy — p_c_pose 의 툴 좌표계)을 보게 한다(2026-12-16, 툴 기준 12-22). 탐촉자 중심 위치는 그대로,
+  # 방향만 바뀐다. 어긋남이 0.2 rad(약 11°)를 넘으면 무언가 잘못된 것이라 그대로 둔다. 중심이 없으면 그대로.
+  if (arc_ok == False):
+    return pose
+  end
+  fc_o = pose_trans(pose_trans(p_c_pose, eoat_ofs), [arc_ox, 0, arc_oy, 0, 0, 0])
+  fc_p = pose_trans(pose_inv(fc_o), pose)
+  fc_tip = pose_trans(fc_p, eoat_ofs)
+  fc_f = pose_trans(fc_p, [0, 0, 1.0, 0, 0, 0])
+  fc_dx = fc_f[0] - fc_p[0]
+  fc_dz = fc_f[2] - fc_p[2]
+  if (fc_dx * fc_dx + fc_dz * fc_dz < 0.00000001 or fc_tip[0] * fc_tip[0] + fc_tip[2] * fc_tip[2] < 0.00000001):
+    return pose
+  end
+  fc_a = atan2(-fc_tip[0], -fc_tip[2]) - atan2(fc_dx, fc_dz)
+  if (fc_a > 3.14159265):
+    fc_a = fc_a - 6.28318531
+  end
+  if (fc_a < -3.14159265):
+    fc_a = fc_a + 6.28318531
+  end
+  if (fc_a > 0.2 or fc_a < -0.2):
+    return pose
+  end
+  fc_t = [fc_tip[0], 0, fc_tip[2], 0, 0, 0]
+  fc_p = pose_trans(fc_t, pose_trans([0, 0, 0, 0, fc_a, 0], pose_trans(pose_inv(fc_t), fc_p)))
+  return pose_trans(fc_o, fc_p)
+end
+
+def al_tip_movel(target, blend):
+  # target(툴 플랜지 pose)으로 가되 **EOAT 끝점(프로브 중심)을 TCP 로** 잡고
+  # 간다. 플랜지 TCP 로 movel 하면 자세가 플랜지를 중심으로 돌아 eoat_ofs
+  # (5축 245mm) 앞의 끝점이 크게 휘둘린다(2026-10-12 140x140 구역에서 확인).
+  # 끝점 TCP 면 끝점이 직선으로 가며 끝점을 중심으로 돈다. 설치 TCP 는 0
+  # (플랜지)이고, 나머지 계산은 모두 플랜지 기준이라 이동하는 동안만 바꾼다.
+  # 앞 노드(dus8_move_start_waypoint)가 블렌드로 이미 끝점 TCP 인 채 지나가는
+  # 중이면 다시 걸지 않는다 — 움직이는 중에 TCP 를 바꾸지 않게.
+  if (pose_dist(get_tcp_offset(), eoat_ofs) > 0.000001):
+    set_tcp(eoat_ofs)
+  end
+  movel(pose_trans(target, eoat_ofs), a = a_move, v = v_move, r = blend)
+end
+
+
+
+write_port_register(290, 3)
+
+# probe_r 이 남겨 둔 원점 계산값(zero_pose)의 대기 지점(TCP -Z 로 물러난 곳)까지 안전하게
+# 이동한 뒤, 그 자세 그대로 전진해 실제 벽 접촉으로 원점을 보정한다.
+#
+# 앞 노드(dus8_move_start_waypoint)가 가운데 대기 자세를 블렌드로 지나 왔다. 좌우 이동은
+# movel(직선)로 간다.
+zero_est = zero_pose
+l_stand = pose_trans(zero_est, [0, 0, -probe_dist * 0.001, 0, 0, 0])
+al_tip_movel(l_stand, 0)
+# 다음 계산(get_actual_tcp_pose · 접촉 탐색)은 플랜지 기준이다 — 선 뒤에 되돌린다.
+set_tcp([0, 0, 0, 0, 0, 0])
+zero_pose = al_press(zero_est)
+
+# 이 자리가 원점이자 호의 시작점이다 (회전값 포함).
+p_lx = zero_pose[0]
+write_port_register(301, floor(p_lx * 10000 + 0.5))
+al_w6(350, zero_pose)
+zero_inv = pose_inv(zero_pose)
+zero_ok = True
+
+# ---- 호 위 위치를 실시간으로 내보내기 위한 기준 ---------------------------
+# TPAC 은 스캔 축 위치로 **호 길이**를 받아야 한다. 좌표를 그대로 주면
+# 현(1031.8)으로 7% 눌리고, 게다가 호 위치에 비례하지 않아 1/4·3/4 지점에서
+# 14.6mm 씩 어긋난다(C-scan 이 앞뒤로 밀려 찍힌다).
+# 곡률 중심과 원점의 방위각을 남겨 두면, 발행 스레드가 매 주기
+#   s = R * |현재각 - 원점각|
+# 으로 호 위 실제 거리를 계산할 수 있다.
+# arc_ox · arc_oy 는 **툴 좌표계**의 곡률 중심이다(2026-12-22): 가운데 접점의 프로브 중심(p_c_pose + eoat_ofs)에서
+# 툴 X(좌우)로 arc_ox, 툴 Z(벽 쪽)로 arc_oy [m]. 툴 Y 가 원통 축이다. 예전에는 베이스 X · Y 였다 — 베이스가
+# 모재에 대해 기울면 세 점이 한 수평면에 있지 않아 중심 · 반지름 · 줄 방향이 어긋났다.
+if (scan_radius > 0):
+  # 곡률 중심·원점 방위각은 프로브 중심 기준(eoat_ofs) — 호 계산과 같은 점이어야
+  # 286/287 의 호 위 거리가 벽 위 실제 호 길이와 같다.
+  w_inv = pose_inv(pose_trans(p_c_pose, eoat_ofs))
+  z_tip = pose_trans(w_inv, pose_trans(zero_pose, eoat_ofs))
+  arc_ox = 0
+  arc_oy = scan_radius * 0.001
+  arc_phi0 = atan2(z_tip[0] - arc_ox, z_tip[2] - arc_oy)
+  arc_ok = True
+
+  # ---- 실측 3점으로 실제 반지름 · 중심 잡기 (2026-12-16) -----------------------
+  # 위 중심은 가운데 접점에서 **입력 지름의 반지름**(scan_radius)만큼 뒤다. 실제 모재 반지름이 입력과
+  # 다르면 양 끝(실측)은 맞아도 호 가운데가 떠서 덜 눌림 → 눌림 보정이 못 따라가 멈췄다(12-16 현장).
+  # 세 프로브 중심(왼쪽 · 가운데 · 오른쪽 — 모두 벽을 눌러 잡은 자리)을 지나는 원(툴 X-Z 평면 = 원통 축에
+  # 수직인 면)을 구해 중심과 반지름을 그것으로 바꾼다 — 스캔 호가 세 실측점을 모두 지난다.
+  # 가운데 점이 이 틀의 원점(0, 0)이다.
+  # 믿지 않는 경우(측정 오차가 기하보다 큰 납작한 호 · 곡판): 세 점이 거의 일직선 · 중심이 벽 앞쪽 ·
+  # 반지름이 입력의 0.5 ~ 2 배 밖 — 그때는 위(입력 반지름) 값을 그대로 쓴다.
+  # scan_radius · arc_half 는 dus8_init 이 구역마다 입력 지름으로 다시 계산하므로 쌓이지 않는다.
+  f_r = pose_trans(w_inv, pose_trans(p_r_pose, eoat_ofs))
+  f_ax = z_tip[0]
+  f_az = z_tip[2]
+  f_cx = f_r[0]
+  f_cz = f_r[2]
+  f_d = 2.0 * (f_cx * f_az - f_ax * f_cz)
+  if (f_d > 0.0000001 or f_d < -0.0000001):
+    f_a2 = f_ax * f_ax + f_az * f_az
+    f_c2 = f_cx * f_cx + f_cz * f_cz
+    f_ox = (f_c2 * f_az - f_a2 * f_cz) / f_d
+    f_oz = (f_a2 * f_cx - f_c2 * f_ax) / f_d
+    f_rad = sqrt(f_ox * f_ox + f_oz * f_oz) * 1000.0
+    # 중심은 가운데 접점에서 전진 방향(툴 +Z, 벽 뒤)이어야 한다.
+    if (f_oz > 0 and f_rad > scan_radius * 0.5 and f_rad < scan_radius * 2.0):
+      arc_ox = f_ox
+      arc_oy = f_oz
+      scan_radius = f_rad
+      arc_phi0 = atan2(f_ax - f_ox, f_az - f_oz)
+      # 원점 쪽 반 호각(가운데 → 원점) — dus8_mark_point 가 점 자리(u)를 셀 때 쓴다.
+      f_h = arc_phi0 - atan2(-f_ox, -f_oz)
+      if (f_h > 3.14159265):
+        f_h = f_h - 6.28318531
+      end
+      if (f_h < -3.14159265):
+        f_h = f_h + 6.28318531
+      end
+      if (f_h < 0):
+        f_h = -f_h
+      end
+      arc_half = f_h
+    end
+  end
+end
+
+# ---- 원점 · 끝 자세를 실측 중심에 맞춘다 (2026-12-16) ----------------------------
+# 원점(zero_pose)은 dus8_probe_r 이 입력 반지름으로 돌려 둔 자세 그대로 벽을 눌러 잡았다 — 실제 벽의 법선과
+# 다르면 툴이 그만큼 기운 채다. 스캔(dus8_pass_l · r)은 이 자세를 중심 둘레로 돌려 그리므로 스캔 내내 홀더가
+# 그만큼 기울어 한쪽 모서리가 더 눌렸다(12-16 현장). 툴 정면이 중심을 보게 접점 둘레로 기울기만 바로잡는다.
+# 끝(p_r_pose)도 같이 — 스캔이 끝나는 방위각을 플랜지 위치로 재므로 끝 위치도 맞는다.
+zero_pose = al_face(zero_pose)
+p_r_pose = al_face(p_r_pose)
+zero_inv = pose_inv(zero_pose)
+al_w6(350, zero_pose)
+al_w6(340, p_r_pose)
+
+n_probe = n_probe + 1
+write_port_register(304, n_probe)
+write_port_register(305, n_hit)
+
+# 벽에서 물러난다 — 원점 앞(l_stand)에 선다. 스캔은 dus8_goto_zero 가 여기서 바로 원점에 붙고,
+# 마킹은 move_start_waypoint 로 가운데 대기 자세를 지나 dus8_mark_point 로 간다.
+movel(l_stand, a = a_move, v = v_move)
+
+# 세 점이 그대로 호의 시작(원점) / 중앙 / 끝(Y+) 이 된다.
+write_port_register(346, arc_mode)

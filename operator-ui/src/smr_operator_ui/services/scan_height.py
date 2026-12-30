@@ -38,6 +38,9 @@ from dataclasses import dataclass
 DEFAULT_BASE_HEIGHT_MM = 960.0
 #: EOAT 중심거리 [mm] — 플랜지 축에서 EOAT 중심까지 툴 −Y 쪽. 5축 · 8축 홀더 같은 값(2026-12-10), 노그리퍼는 0.
 DEFAULT_EOAT_CENTER_MM = 140.0
+#: 원통 상단면(ㄱ자 홀더) — 모재 윗면을 0 으로 본 플랜지 높이 [mm] (2026-12-29 사용자: 측정 −100 + 50, 스캔 −100 − 50).
+DEFAULT_TOP_PROBE_MM = -50.0
+DEFAULT_TOP_SCAN_MM = -150.0
 #: 0.5 mm 까지는 같은 것으로 본다(정수 mm 입력과 반올림).
 TOLERANCE_MM = 0.5
 

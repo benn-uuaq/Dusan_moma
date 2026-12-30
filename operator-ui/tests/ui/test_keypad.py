@@ -1,11 +1,14 @@
+import string
+
 from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QPushButton
 
 from smr_operator_ui.keypad import (
     NumericKeypadDialog, TouchComboBox, TouchDoubleSpinBox, TouchLineEdit,
     TouchSelectDialog, VirtualKeyboardDialog,
 )
+from smr_operator_ui.screens.records_screens import ModeSlotsScreen
 
 
 def test_numeric_keypad_accepts_valid_value(qtbot) -> None:
@@ -246,3 +249,40 @@ def test_windows_picker_paths_and_arguments() -> None:
     assert "'D:\\SMR\\Data'" in script
     # 작은따옴표가 든 경로도 PowerShell 문자열이 깨지지 않는다.
     assert fp._ps_quote("D:\\it's") == "'D:\\it''s'"
+
+
+def _press(dialog, text: str) -> None:
+    button = next(b for b in dialog.findChildren(QPushButton) if b.text() == text and not b.isHidden())
+    button.click()
+
+
+def test_virtual_keyboard_types_every_symbol(qtbot) -> None:
+    """화면 키보드만으로 키보드의 기호를 모두 넣는다 — 비밀번호 · 운전 모드 이름(2026-12-30 사용자)."""
+    dialog = VirtualKeyboardDialog("")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    size = dialog.sizeHint()
+    _press(dialog, "대/소문자")
+    _press(dialog, "A")
+    _press(dialog, "특수문자")
+    assert not dialog.shift_button.isEnabled()
+    for mark in string.punctuation:
+        _press(dialog, mark.replace("&", "&&"))
+    assert dialog.sizeHint().height() == size.height(), "창이 커지지 않는다"
+    _press(dialog, "영문자")
+    _press(dialog, "B")
+    _press(dialog, "대/소문자")
+    _press(dialog, "m")
+    _press(dialog, "7")
+    _press(dialog, "확인")
+    assert dialog.result_text == "A" + string.punctuation + "Bm7"
+
+
+def test_symbols_in_a_mode_name_are_shown_as_typed(qtbot) -> None:
+    """이름의 & · < > 가 단축키 표시 · 서식으로 먹히지 않는다."""
+    screen = ModeSlotsScreen()
+    qtbot.addWidget(screen)
+    screen.set_slots({"1": {"name": "<b>A&B</b> #1", "saved_at": "2026-12-30"}})
+    assert "<b>A&&B</b> #1" in screen.slot_buttons[0].text()
+    assert "<b>A&B</b> #1" in screen.detail_label.text()
+    assert screen.detail_label.textFormat() == Qt.TextFormat.PlainText

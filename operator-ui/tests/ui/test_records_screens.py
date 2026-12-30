@@ -142,8 +142,8 @@ def test_mode_slot_saves_and_restores_job_conditions(window) -> None:
     screen = _modes(window)
     cobot = window.screens["cobot"]
     cobot.field("작업 속도").setValue(90)
-    window._task_version = "dusan_v5"
-    cobot.set_task_version("dusan_v5")
+    window._task_version = "dusan_v8"
+    cobot.set_task_version("dusan_v8")
     window.main_screen.set_work_area(700.0, 450.0, 30.0, 15.0)
 
     screen._save_clicked()                           # 슬롯 1
@@ -151,18 +151,18 @@ def test_mode_slot_saves_and_restores_job_conditions(window) -> None:
     slots = [v for s, v in saved if s == "mode_slots"][-1]
     snap = slots["1"]
     assert snap["cobot"]["작업 속도"] == 90
-    assert snap["robot_task"]["task_version"] == "dusan_v5"
+    assert snap["robot_task"]["task_version"] == "dusan_v8"
     assert snap["work_area"]["width_mm"] == 700.0 and snap["work_area"]["overlap_mm"] == 15.0
     assert "ut" not in snap, "UT 설정은 뺐다 — 슬롯에 남으면 안 된다"
     assert "태스크 판" not in snap["cobot"]
 
     # 다른 값으로 바꿔 놓고 불러오면 슬롯 값으로 돌아온다.
     cobot.field("작업 속도").setValue(80)
-    cobot.set_task_version("dusan_v4"); window._task_version = "dusan_v4"
+    cobot.set_task_version("dusan_v7"); window._task_version = "dusan_v7"
     window.main_screen.set_work_area(600.0, 400.0, 30.0, 0.0)
     screen._load_clicked()
     assert cobot.field("작업 속도").value() == 90
-    assert cobot.task_version() == "dusan_v5" and window._task_version == "dusan_v5"
+    assert cobot.task_version() == "dusan_v8" and window._task_version == "dusan_v8"
     assert window.main_screen.rect_view.work_area()[0] == 700.0
     assert "불러왔습니다" in screen.status_label.text()
 

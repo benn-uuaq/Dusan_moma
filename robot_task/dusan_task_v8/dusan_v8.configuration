@@ -1,0 +1,389 @@
+<ConfigurationSettings robotType="6212" toolType="1" robotTypeName="CS612" robotSN="09252316210039" savedTime="2026-12-23 08:06:18">
+  <versionInfo>
+    <lastSavedVersion project="RT ROBOT" major="2" minor="16" bugfix="1" commitHashInfo="49efb41A" additionalInfo="" buildDate="2026-08-13 07:47:09"/>
+    <createdVersion project="RT ROBOT" major="2" minor="15" bugfix="0" commitHashInfo="00cb5e6" additionalInfo="" buildDate="2026-01-16 06:45:14"/>
+  </versionInfo>
+  <ToolIoConfig enabled="false" baudRate="BAUD_115200" parity="NONE" stopBits="ONE" usageMode="SCRIPT" modbusRTUMode="false" rxIdleChars="1.5" txIdleChars="3.5" toolAnalogInputDomain="0" toolAnalogOutputDomain="0" toolAnalogWorkMode="3" toolDigitalWorkMode="0" toolOutputVoltage="TOOL_VOLTAGE_24V">
+    <digitalIO index="0" enabled="true" output="false" outputMode="0"/>
+    <digitalIO index="1" enabled="true" output="false" outputMode="0"/>
+    <digitalIO index="2" enabled="true" output="false" outputMode="0"/>
+    <digitalIO index="3" enabled="false" output="false" outputMode="0"/>
+  </ToolIoConfig>
+  <ControlConfig/>
+  <ToolsManager Active="f0f9df2b-4070-4fcb-a8ea-ce2e61798a1d">
+    <TcpTool name="TCP" uuid="f0f9df2b-4070-4fcb-a8ea-ce2e61798a1d">
+      <ToolShape value="0.0, 0.0, 0.0, 0.0, 0.0, 0.0"/>
+    </TcpTool>
+  </ToolsManager>
+  <StartupConfigsManager>
+    <config taskName="dusan_v8.task" taskPath="Dusan/dusan_v8" needAutoLoad="true" nameOfIoToAutoRunTask="" triggerValueToRunTask="false" nameOfIoToInit="" triggerValueToInit="false"/>
+  </StartupConfigsManager>
+  <PeriodicPulseConfigManger/>
+  <PayloadConfigManager Active="e9221440-48d7-4bc9-b6bc-2baf2643507d">
+    <PayloadConfig name="페이로드" uuid="e9221440-48d7-4bc9-b6bc-2baf2643507d" Mass="6.5" InertiaBox="false" CoG="0.0, -140.0, 265.0" InertiaMatrix="0.034849, 0.0, 0.0, 0.0, 0.034849, 0.0, 0.0, 0.0, 0.034849"/>
+  </PayloadConfigManager>
+  <ModbusManager/>
+  <IOConfig>
+    <preserveSignalAtProgramStop value="true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true"/>
+    <setSignalLow value="false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false"/>
+    <ProgramStateMode value="false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false"/>
+    <DigitalInputNames value=", , , , , , , , , , , , , , , "/>
+    <DigitalOutputNames value=", , , , , , , , , , , , , , , "/>
+    <ToolDigitalInputNames value=", , , "/>
+    <ToolDigitalOutputNames value=", , , "/>
+    <ToolAnalogInputNames value=""/>
+    <ToolAnalogOutputNames value=""/>
+    <AnalogInputNames value=", "/>
+    <AnalogOutputNames value=", "/>
+    <ConfigurableInputNames value=", , , , , , , "/>
+    <ConfigurableOutputNames value=", , , , , , , "/>
+    <outputSignalOptions value="0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0"/>
+    <analogInputRange value="1, 1, 0"/>
+    <analogOutputDomain value="0, 0, 0"/>
+    <DigitalInputActions value="NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE"/>
+    <ToolDigitalInputActions value="NONE, NONE, NONE, NONE"/>
+    <ConfigurableInputActions value="NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE"/>
+    <GeneralPurposeBooleanRegisterInputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeBooleanRegisterOutputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeIntRegisterInputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeIntRegisterOutputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeFloatRegisterInputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeFloatRegisterOutputNames value=", , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , "/>
+    <GeneralPurposeBooleanRegisterInputActions value="NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE"/>
+    <GeneralPurposeBooleanRegisterOutputActions value="NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE"/>
+  </IOConfig>
+  <HomesManager Active="733a29ad-ac22-4c9f-8b8c-ab9b8efd5ee5">
+    <cn.elibot.robot.configuration.data.home.ZeroHomePosition name="Home_Offset" uuid="733a29ad-ac22-4c9f-8b8c-ab9b8efd5ee5">
+      <position value="0.0, -1.570796327, 0.0, -1.570796327, 1.570796327, 0.0"/>
+    </cn.elibot.robot.configuration.data.home.ZeroHomePosition>
+  </HomesManager>
+  <FramesManager>
+    <CameraFrame name="Ctrl_view_frame" isValid="true" isVariable="false" uuid="2bcba2ce-0b9b-4843-b285-fed3b858eda8">
+      <MountingAngle Base="0.0" Tilt="0.0"/>
+    </CameraFrame>
+    <RobotBaseFrame name="Ctrl_base_frame" isValid="true" isVariable="false" uuid="9f2b2bac-968d-4294-96a9-f4b99b83e4d7"/>
+    <ToolFrame name="Ctrl_tool_frame" isValid="true" isVariable="false" uuid="c43fffc4-a4e4-4c0e-9597-e73d1492e338"/>
+    <Frame name="Back_Frame" isValid="true" isVariable="true" uuid="79a56afe-c163-41a6-bc10-7de964cad6f0">
+      <PlaneOriginPoint name="Point" isValid="true" isVariable="false" uuid="3218b0aa-8dce-4f45-a8bc-ca4af1b957f6">
+        <ToolPose value="-415.1799587911917, 120.33989000506423, 154.1131045252614, 1.5500188657466498, -0.003056736554348298, -1.5709602503099047"/>
+        <JointsPose value="-2.9489979145661316, -1.6480064116007513, -2.663998088595456, -1.9500112281843993, -1.3780162864692933, -9.990281918903184E-4"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_1" isValid="true" isVariable="false" uuid="45e3fac7-5b80-4e4d-a70c-faf59de74af9">
+        <ToolPose value="-415.1801693742603, 120.33984893886048, 122.88424699097256, 1.5500138722040364, -0.0030577111996895243, -1.5709602350435508"/>
+        <JointsPose value="-2.9489979145661316, -1.753726846198569, -2.677367527028863, -1.830916267406296, -1.3780162864692933, -9.990281918903184E-4"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_2" isValid="true" isVariable="false" uuid="53d46f4f-7d53-43d8-8232-4d9d45f9248d">
+        <ToolPose value="-415.1790512129828, 67.15050520167381, 122.88400902626425, 1.550015824833965, -0.0030550395669536982, -1.5709594355933378"/>
+        <JointsPose value="-2.755555753281688, -1.7343172703744791, -2.7100022991994184, -1.8164330587000808, -1.1846206289764933, -0.00539475223620772"/>
+      </PlaneYAxisPoint>
+      <Transform value="-415.1799587911917, 120.33989000506423, 154.1131045252614, 0.1925737166401551, 1.5707894565498022, -2.9489979146350316"/>
+    </Frame>
+    <Frame name="Left_Frame" isValid="true" isVariable="true" uuid="d9bea946-bedd-4a2d-b184-1a87e6abdd89">
+      <PlaneOriginPoint name="Point_3" isValid="true" isVariable="false" uuid="d90ada5c-eb06-4865-baeb-1caaeecd962d">
+        <ToolPose value="-686.7757651121424, -769.9999081447037, 25.849094344461612, 1.5501795045449462, -0.002988252106691899, -0.006501193474517377"/>
+        <JointsPose value="-2.191668359774491, -2.546598552725683, -1.3390128157752674, -2.37234634619174, -2.184955657744852, 0.017528894653383642"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_4" isValid="true" isVariable="false" uuid="ba3fb105-e5cd-46d8-917f-7ee98c9a74b2">
+        <ToolPose value="-686.7741830510512, -769.9976961719634, 110.6242976853131, 1.550188694589759, -0.0029947351466345826, -0.00650122096643686"/>
+        <JointsPose value="-2.191668359774491, -2.4553158495176843, -1.3394816025578278, -2.4631715092155413, -2.184955657744852, 0.017528894653383642"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_5" isValid="true" isVariable="false" uuid="a92feeb8-ea67-462c-92df-97fdd6c1e523">
+        <ToolPose value="-610.6364640004969, -769.9984456947236, 110.62974499116915, 1.5501820222601463, -0.0029900646322089715, -0.00650590695604913"/>
+        <JointsPose value="-2.1216388265643054, -2.3861292310030637, -1.4807532040215527, -2.392208106676997, -2.1149426820267005, 0.015466036440939851"/>
+      </PlaneYAxisPoint>
+      <Transform value="-686.7757651121424, -769.9999081447037, 25.849094344461612, -2.520730467050963, -1.5707642477080168, 0.9499242938430205"/>
+    </Frame>
+    <Frame name="Right_Frame" isValid="true" isVariable="true" uuid="fc0227de-601b-4d72-8ac4-6a8bb9c5e16f">
+      <PlaneOriginPoint name="Point_6" isValid="true" isVariable="false" uuid="28f683cb-f1b2-42c3-b0c1-741ae37c42aa">
+        <ToolPose value="-755.6807534116161, 399.9799457281793, 152.8989678732492, 1.5494595368589903, 0.0033210573118583673, -3.013718112610923"/>
+        <JointsPose value="-3.2888007184442114, -2.209166728151707, -1.7306120515610612, -2.265023717620777, -0.27595858715694543, -0.07875042228290008"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_7" isValid="true" isVariable="false" uuid="8ec787ba-bb9d-499a-a3e4-7bcc5bf6c276">
+        <ToolPose value="-755.6834928439936, 399.98102543707563, 246.95628132448934, 1.549447188020576, 0.0032764735405491083, -3.0137398028370437"/>
+        <JointsPose value="-3.2888007184442114, -2.1060065905971044, -1.6956874362603072, -2.403057012825687, -0.27593698654739107, -0.07875582243528868"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_8" isValid="true" isVariable="false" uuid="f9a72ddf-fdd0-4c4d-b777-c68afdbd4e12">
+        <ToolPose value="-815.0870057762066, 399.9756881007582, 246.95278480139078, 1.5494468424369188, 0.003276176387996101, -3.013728018463331"/>
+        <JointsPose value="-3.2783386595757227, -2.1805166436329158, -1.5676455387082642, -2.4535808385733944, -0.2655200925897889, -0.08187711051589736"/>
+      </PlaneYAxisPoint>
+      <Transform value="-755.6807534116161, 399.9799457281793, 152.8989678732492, -1.1952654803938847, -1.5707650210878508, 2.7661516555129833"/>
+    </Frame>
+    <Frame name="Bottom_Frame" isValid="true" isVariable="true" uuid="6ae9a4c1-b824-460d-827d-0fda90cff8ed">
+      <PlaneOriginPoint name="Point_9" isValid="true" isVariable="false" uuid="bed5fa89-5840-4d8b-aa63-089b0beaad9f">
+        <ToolPose value="-801.4103313374952, -5.4359310745120615, -675.9750072365039, 1.5503266799961828, -0.00295536701944013, -1.6991736256221366"/>
+        <JointsPose value="-2.8547041577932255, -3.435283065503808, -1.1435783106649415, -1.6819530637668667, -1.1555624089734566, -0.006069771284782259"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_10" isValid="true" isVariable="false" uuid="f48d5c80-0fbd-4ff9-aad7-f27450ba5004">
+        <ToolPose value="-861.9835941112052, -5.435439184688338, -675.9736416740697, 1.55032348634852, -0.0029585400717828557, -1.6991751468041842"/>
+        <JointsPose value="-2.878283231442973, -3.4574557788058744, -1.0030820104185283, -1.800497209001333, -1.1791340741496792, -0.00549735513159105"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_11" isValid="true" isVariable="false" uuid="19352bb3-ab67-4720-a33b-a70f0c05470c">
+        <ToolPose value="-861.9612975211395, -123.33072982756492, -675.9964965973426, 1.5503470166248696, -0.002945551052138681, -1.699170576960215"/>
+        <JointsPose value="-2.726937221719415, -3.4638294760226103, -0.9720609465956332, -1.8234100555861472, -1.027832604525988, -0.009396265156157591"/>
+      </PlaneYAxisPoint>
+      <Transform value="-801.4103313374952, -5.4359310745120615, -675.9750072365039, -1.9385336475330082E-4, -2.2543980155757563E-5, 3.1415845330131362"/>
+    </Frame>
+    <Frame name="Front_Frame" isValid="true" isVariable="true" uuid="1aaa00de-bf38-4468-898e-2f79ebada8bf">
+      <PlaneOriginPoint name="Point_12" isValid="true" isVariable="false" uuid="d6b7dd69-8862-46e2-b569-eb4a43dab23c">
+        <ToolPose value="-810.1912744407455, 120.34593101027507, 154.11879161304233, 1.5707973503673784, 5.482572721721399E-6, -1.5708023519578396"/>
+        <JointsPose value="-3.0612498111632775, -2.1129121805094373, -1.9019671432825604, -2.2683070102730434, -1.4904474591998684, -5.400152388596316E-6"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_13" isValid="true" isVariable="false" uuid="49e0a78c-4e1e-4412-966a-0f74a33db17e">
+        <ToolPose value="-810.1907746379982, 120.34597125247312, 261.3981839277875, 1.5707989518408363, 5.6115269269192095E-6, -1.570802351948956"/>
+        <JointsPose value="-3.0612498111632775, -1.9830492266097557, -1.8571799752871687, -2.442958738825025, -1.4904474591998684, -5.400152388596316E-6"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_14" isValid="true" isVariable="false" uuid="f96cc3a6-61ea-4f41-8904-9c22e5ec848d">
+        <ToolPose value="-810.1822184432501, 14.962687482317296, 261.40362372132324, 1.5707961101093586, 5.348587242348014E-6, -1.5708185524217393"/>
+        <JointsPose value="-2.907988086222525, -1.9693958115676824, -1.8783745469371615, -2.4354147259381564, -1.3371695338019505, -5.400152388596316E-6"/>
+      </PlaneYAxisPoint>
+      <Transform value="-810.1912744407455, 120.34593101027507, 154.11879161304233, 3.0613310021701734, -1.5707916528291619, 0.08034284237487943"/>
+    </Frame>
+    <Frame name="Top_Frame" isValid="true" isVariable="true" uuid="5942620e-2e27-4093-8a83-43b3c33676de">
+      <PlaneOriginPoint name="Point_15" isValid="true" isVariable="false" uuid="953adf7a-7531-4966-b657-26c1b2e22ac2">
+        <ToolPose value="-617.8218966569253, 14.912210404386132, 1073.404167771934, 1.5708675182214573, 1.868807518975227E-5, -1.5707375496617526"/>
+        <JointsPose value="-2.815267469710326, -1.6636566780339235, -0.7195381280129205, -3.9000656573828034, -1.2445299195755806, 5.400152388596316E-6"/>
+      </PlaneOriginPoint>
+      <PlaneXAxisPoint name="Point_16" isValid="true" isVariable="false" uuid="e767be12-6f87-4696-b564-1e46d6dadd6b">
+        <ToolPose value="-644.2776948679078, 14.910047729009104, 1073.4028596433482, 1.5708698299404051, 1.8087262306159244E-5, -1.5707259460352427"/>
+        <JointsPose value="-2.8322339451868417, -1.715732578985087, -0.6583163772366112, -3.909213515529086, -1.2615079986853277, 5.400152388596316E-6"/>
+      </PlaneXAxisPoint>
+      <PlaneYAxisPoint name="Point_17" isValid="true" isVariable="false" uuid="3b039fad-4c5e-4787-a6ad-b144b8206442">
+        <ToolPose value="-644.2762352913817, 63.24003964305952, 1073.4049812116632, 1.5708638439468168, 2.025171768027732E-5, -1.570731435046649"/>
+        <JointsPose value="-2.9250086524816434, -1.7229582060278217, -0.6494950721070841, -3.9108011603313333, -1.3542772165690238, -5.400152388596316E-6"/>
+      </PlaneYAxisPoint>
+      <Transform value="-617.8218966569253, 14.912210404386132, 1073.404167771934, 3.1415487615733055, 4.944581788704006E-5, -3.1415109068454705"/>
+    </Frame>
+  </FramesManager>
+  <ConveyorConfig>
+    <Conveyor>
+      <id>0</id>
+      <enabled>false</enabled>
+      <encoderType>Undefined</encoderType>
+      <modeType>Undefined</modeType>
+      <aPin>8</aPin>
+      <bPin>8</bPin>
+      <modbusIO></modbusIO>
+      <conveyorType>Undefined</conveyorType>
+      <ticksPerMinute>0</ticksPerMinute>
+      <invertDirection>false</invertDirection>
+      <ticksPerRotation>0</ticksPerRotation>
+      <rotateTool>false</rotateTool>
+      <frame></frame>
+      <axis>X</axis>
+    </Conveyor>
+    <Conveyor>
+      <id>1</id>
+      <enabled>false</enabled>
+      <encoderType>Undefined</encoderType>
+      <modeType>Undefined</modeType>
+      <aPin>8</aPin>
+      <bPin>8</bPin>
+      <modbusIO></modbusIO>
+      <conveyorType>Undefined</conveyorType>
+      <ticksPerMinute>0</ticksPerMinute>
+      <invertDirection>false</invertDirection>
+      <ticksPerRotation>0</ticksPerRotation>
+      <rotateTool>false</rotateTool>
+      <frame></frame>
+      <axis>X</axis>
+    </Conveyor>
+  </ConveyorConfig>
+  <SafetyConfigurationSettings>
+[SafetyHome]
+sourceHomeId = 6020b286-6bc8-4ddd-bb33-be6273f8b959
+homePosition = [NaN,NaN,NaN,NaN,NaN,NaN]
+
+[NormalModeSafetyLimits]
+maxTcpSpeed = 0.75
+maxForce = 120.0
+maxElbowSpeed = 0.75
+maxElbowForce = 120.0
+maxStoppingDistance = 0.3
+maxStoppingTime = 0.3
+maxPower = 200.0
+maxMomentum = 10.0
+maxJointSpeed = [2.6179938779739,2.6179938779739,2.8545508489005673,3.926990747000567,3.926990747000567,3.926990747000567]
+minJointPosition = [6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.2308254295591725,6.230825429619756]
+maxJointPosition = [0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987762041372,0.05235987755983018]
+minJointRevolutions = [-2,-2,-2,-2,-2,-2]
+maxJointRevolutions = [1,1,1,1,1,1]
+
+[ReducedModeSafetyLimits]
+maxTcpSpeed = 0.25
+maxForce = 100.0
+maxElbowSpeed = 0.25
+maxElbowForce = 100.0
+maxStoppingDistance = 0.2
+maxStoppingTime = 0.2
+maxPower = 80.0
+maxMomentum = 5.0
+maxJointSpeed = [2.2689280275926285,2.2689280275926285,2.5132741228718345,3.5779249665883754,3.5779249665883754,3.5779249665883754]
+minJointPosition = [6.230825429619756,6.230825429619756,6.230825429619756,6.230825429619756,6.230825429619756,6.230825429619756]
+maxJointPosition = [0.05235987755983018,0.05235987755983018,0.05235987755983018,0.05235987755983018,0.05235987755983018,0.05235987755983018]
+minJointRevolutions = [-2,-2,-2,-2,-2,-2]
+maxJointRevolutions = [1,1,1,1,1,1]
+
+[Safety Plane 0]
+name = Back_Plane
+sourceFeatureId = 79a56afe-c163-41a6-bc10-7de964cad6f0
+displacement = -700.0
+mode = BOTH
+planeNormal = [-0.9999999997562955,-2.102231815843344E-5,6.743248230689504E-6]
+distanceToOrigin = -284.82153191052504
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 1]
+name = Left_Plane
+sourceFeatureId = d9bea946-bedd-4a2d-b184-1a87e6abdd89
+displacement = -50.0
+mode = BOTH
+planeNormal = [9.846169579830201E-6,0.99999999961112,-2.6092397652388584E-5]
+distanceToOrigin = -820.0073444207611
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 2]
+name = Right_Plane
+sourceFeatureId = fc0227de-601b-4d72-8ac4-6a8bb9c5e16f
+displacement = -100.0
+mode = BOTH
+planeNormal = [8.984815687546055E-5,-0.9999999958977376,1.1481882537633936E-5]
+distanceToOrigin = -500.0460850422477
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 3]
+name = Bottom_Plane
+sourceFeatureId = 6ae9a4c1-b824-460d-827d-0fda90cff8ed
+displacement = 0.0
+mode = BOTH
+planeNormal = [2.2542405527440725E-5,-1.938535466023252E-4,0.9999999809563211]
+distanceToOrigin = -675.9920063056178
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 4]
+name = Top_Plane
+sourceFeatureId = 5942620e-2e27-4093-8a83-43b3c33676de
+displacement = -800.0
+mode = BOTH
+planeNormal = [4.944222791911085E-5,4.389605836163929E-5,-0.9999999978143013]
+distanceToOrigin = -1873.4340573295653
+elbowRestricted = true
+safetyIOMode = 0
+
+[Safety Plane 5]
+name = Front_Plane
+sourceFeatureId = 1aaa00de-bf38-4468-898e-2f79ebada8bf
+displacement = -1500.0
+mode = BOTH
+planeNormal = [0.9999999966931619,8.119095212981603E-5,-4.658919200539735E-6]
+distanceToOrigin = -2310.182218787848
+elbowRestricted = true
+safetyIOMode = 0
+
+[ThreePositionEnabling]
+allowManualHighSpeed = 1
+
+[Safety Tool 0]
+name = \ud234
+sourceToolId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
+radius = 0.0
+toolPosition = [0.0,0.0,0.0]
+
+[MiscConfiguration]
+teachPendant = 1
+
+[SafetyIOConfigurationInputs]
+emergencyStopInputA = 255
+emergencyStopInputB = 255
+reducedModeInputA = 255
+reducedModeInputB = 255
+safeguardStopResetInputA = 255
+safeguardStopResetInputB = 255
+threePositionEnablingInputA = 255
+threePositionEnablingInputB = 255
+operationalModeInputA = 255
+operationalModeInputB = 255
+automaticModeSafeguardStopInputA = 0
+automaticModeSafeguardStopInputB = 1
+automaticModeSafeguardStopResetInputA = 4
+automaticModeSafeguardStopResetInputB = 5
+
+[SafetyIOConfigurationOutputs]
+systemEmergencyStopOutputA = 255
+systemEmergencyStopOutputB = 255
+robotMovingOutputA = 255
+robotMovingOutputB = 255
+robotNotStoppingOutputA = 255
+robotNotStoppingOutputB = 255
+reducedModeOutputA = 255
+reducedModeOutputB = 255
+notReducedModeOutputA = 255
+notReducedModeOutputB = 255
+safetyHomeOutputA = 255
+safetyHomeOutputB = 255
+configOut0and1_OSSD = 0
+configOut2and3_OSSD = 0
+configOut4and5_OSSD = 0
+configOut6and7_OSSD = 0
+
+[ToolOrientation]
+sourceFrameId = a18fa869-44e6-4446-904b-9265d7edf270
+planeNormal = [0.0,0.0,0.0]
+deviation = 181.0
+sourceTcpId = 9f2b2bac-968d-4294-96a9-f4b99b83e3c8
+inclination = 0.0
+azimuth = 0.0
+mode = DISABLED
+
+[Checksum]
+robotType = 6212
+
+</SafetyConfigurationSettings>
+  <Extensions>
+    <Contribution OwnerID="cn.elibot.plugin.samples.myConfiguration" ID="cn.elibot.plugin.samples.configuration.MyConfigurationSettingServiceImpl" ConfigurationTitle="Configuration Plugin" Vendor="ELITE ROBOTS" Name="EliRobot: Example Plugin Configuration" ApiVersion="" Version="1.0.0.SNAPSHOT">
+      <dataModel/>
+    </Contribution>
+    <cn.elibot.plugin.samples.myConfiguration>
+      <dataModel/>
+    </cn.elibot.plugin.samples.myConfiguration>
+    <Contribution OwnerID="cn.elibot.plugin.fieldbus.ethernetip" ID="cn.elibot.plugin.fieldbus.ethernetip.EthernetIPSettingServiceImpl" ConfigurationTitle="EtherNet/IP" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin EthernetIP" ApiVersion="1.2.16.0" Version="1.2.16.0">
+      <dataModel>
+        <Primitive key="actionPLCIO" value="ignore" type="java.lang.String"/>
+        <Primitive key="status" value="false" type="java.lang.Boolean"/>
+      </dataModel>
+    </Contribution>
+    <cn.elibot.plugin.fieldbus.ethernetip>
+      <dataModel>
+        <Primitive key="actionPLCIO" value="ignore" type="java.lang.String"/>
+        <Primitive key="status" value="false" type="java.lang.Boolean"/>
+      </dataModel>
+    </cn.elibot.plugin.fieldbus.ethernetip>
+    <Contribution OwnerID="cn.elibot.plugin.samples.myToolIoLocker" ID="cn.elibot.plugin.samples.tooliolocker.ToolIOLockerSettingServiceImpl" ConfigurationTitle="IO Locker" Vendor="ELITE ROBOTS" Name="EliRobot:MyToolIoLocker" ApiVersion="" Version="1.0.0.SNAPSHOT">
+      <dataModel/>
+    </Contribution>
+    <cn.elibot.plugin.samples.myToolIoLocker>
+      <dataModel/>
+    </cn.elibot.plugin.samples.myToolIoLocker>
+    <Contribution OwnerID="cn.elibot.plugin.fieldbus.profinet" ID="cn.elibot.plugin.fieldbus.profinet.ProfinetSettingServiceImpl" ConfigurationTitle="Profinet" Vendor="ELITE ROBOTS" Name="ELITECO: Fieldbus Plugin Profinet" ApiVersion="1.2.16.0" Version="1.2.16.0">
+      <dataModel>
+        <Primitive key="actionPLCREG2" value="ignore" type="java.lang.String"/>
+        <Primitive key="actionPLCREG1" value="ignore" type="java.lang.String"/>
+        <Primitive key="actionPLCIO" value="ignore" type="java.lang.String"/>
+        <Primitive key="deviceName" value="elite-pnet" type="java.lang.String"/>
+        <Primitive key="status" value="false" type="java.lang.Boolean"/>
+      </dataModel>
+    </Contribution>
+    <cn.elibot.plugin.fieldbus.profinet>
+      <dataModel>
+        <Primitive key="actionPLCREG2" value="ignore" type="java.lang.String"/>
+        <Primitive key="actionPLCREG1" value="ignore" type="java.lang.String"/>
+        <Primitive key="actionPLCIO" value="ignore" type="java.lang.String"/>
+        <Primitive key="deviceName" value="elite-pnet" type="java.lang.String"/>
+        <Primitive key="status" value="false" type="java.lang.Boolean"/>
+      </dataModel>
+    </cn.elibot.plugin.fieldbus.profinet>
+  </Extensions>
+</ConfigurationSettings>

@@ -28,6 +28,15 @@ from smr_operator_ui.keypad import TouchComboBox, TouchDoubleSpinBox, TouchSpinB
 from smr_operator_ui.state import AppSnapshot, CyclePhase
 
 
+def _fit_dialog(dialog: QDialog) -> None:
+    """줄바꿈되는 안내가 있으면 Qt 가 창을 낮게 잡아 입력칸이 눌린다 — 제 높이로 편다(화면은 넘지 않게)."""
+    layout = dialog.layout()
+    width = max(dialog.minimumWidth(), layout.sizeHint().width())
+    screen = dialog.screen()
+    limit = screen.availableGeometry().height() - 40 if screen is not None else 720
+    dialog.resize(width, min(max(layout.totalHeightForWidth(width), layout.sizeHint().height()), limit))
+
+
 def _zone_combo(items: list[tuple[str, int]], current: int) -> TouchComboBox:
     """시작 열 · 층 고르기 칸(검사 대상 · 작업 영역 창 안)."""
     combo = TouchComboBox()
@@ -161,6 +170,7 @@ class MainScreen(QWidget):
         mode_title.setObjectName("NoticeTitle")
         rail_layout.addWidget(mode_title)
         self.mode_label = QLabel("없음 — 설정 / 로그 › 운전 모드 저장에서 불러오세요")
+        self.mode_label.setTextFormat(Qt.TextFormat.PlainText)      # 이름에 든 < > 를 서식으로 읽지 않게
         self.mode_label.setObjectName("CurrentMode")
         self.mode_label.setWordWrap(True)
         rail_layout.addWidget(self.mode_label)
@@ -228,6 +238,7 @@ class MainScreen(QWidget):
         notice_title.setObjectName("NoticeTitle")
         notice_layout.addWidget(notice_title)
         self.activity_label = QLabel(self.IDLE_NOTICE)
+        self.activity_label.setTextFormat(Qt.TextFormat.PlainText)
         self.activity_label.setObjectName("NoticeText")
         self.activity_label.setWordWrap(True)
         self.activity_label.setAlignment(
@@ -271,7 +282,7 @@ class MainScreen(QWidget):
             button.setToolTip(self.AUTO_LOCK_TEXT if on else button._free_tip)
 
     #: 검사 대상 모양 — (ERUT geometry.shape, 화면 이름). 곡판은 판 가로도 받는다(2026-11-18).
-    TARGET_SHAPES = (("cylinder", "원통"), ("curved_plate", "곡판"))
+    TARGET_SHAPES = (("cylinder", "원통"), ("curved_plate", "곡판"), ("cylinder_top", "원통 상단면"))
 
     # ---- 시작 구역 (2026-12-17) ----------------------------------------------
     CURRENT_SPOT = "현재 자리"
@@ -321,6 +332,7 @@ class MainScreen(QWidget):
         form = QFormLayout()
         diameter_m, height_m = self.orbit_view.target_dimensions()
         shape, width_m = self.orbit_view.target_shape()
+        thickness_m = self.orbit_view.target_thickness()
 
         shape_input = QComboBox()
         shape_input.setObjectName("TargetShape")
@@ -355,8 +367,15 @@ class MainScreen(QWidget):
         width_input.setSuffix(" m")
         width_input.setValue(width_m if width_m > 0 else 1.00)
 
+        thickness_input = TouchSpinBox()
+        thickness_input.dialog_title = "벽 두께 입력"
+        thickness_input.setRange(1, 5000)
+        thickness_input.setSuffix(" mm")
+        thickness_input.setValue(round(thickness_m * 1000) or 150)
+
         def show_width() -> None:
             width_input.setEnabled(not locked and shape_input.currentData() == "curved_plate")
+            thickness_input.setEnabled(not locked and shape_input.currentData() == "cylinder_top")
 
         shape_input.currentIndexChanged.connect(lambda _i: show_width())
         show_width()
@@ -373,6 +392,7 @@ class MainScreen(QWidget):
         form.addRow("지름 (곡판: 반경 × 2 · 0 = 평면)", diameter_input)
         form.addRow("높이", height_input)
         form.addRow("곡판 가로", width_input)
+        form.addRow("벽 두께 (상단면)", thickness_input)
         form.addRow("시작 열 (차량)", column_input)
         layout.addLayout(form)
         column_note = QLabel("고른 열의 구역 가운데로 차량이 갑니다 — 원점(「정렬 시작」)이 필요합니다. "
@@ -393,6 +413,7 @@ class MainScreen(QWidget):
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
 
+        _fit_dialog(dialog)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.set_start_zone(column=int(column_input.currentData() or 0))
             typed = diameter_input.value() != shown_diameter
@@ -400,7 +421,8 @@ class MainScreen(QWidget):
                 self._announce_zone(before)
                 return
             if (self.target_blocker() or self.orbit_view.target_dimensions() != (diameter_m, height_m)
-                    or self.orbit_view.target_shape() != (shape, width_m)):
+                    or self.orbit_view.target_shape() != (shape, width_m)
+                    or self.orbit_view.target_thickness() != thickness_m):
                 # 창을 열어 둔 사이 ERUT 명령이 왔다 — ERUT 값을 덮지 않는다.
                 self._announce_zone(before)
                 self.show_activity("창을 연 사이 ERUT 값이 들어왔거나 작업이 시작돼 치수를 바꾸지 않았습니다.")
@@ -418,9 +440,14 @@ class MainScreen(QWidget):
             diameter_m = diameter_input.value()
             height_m = height_input.value()
             shape = shape_input.currentData()
+            thickness_m = thickness_input.value() / 1000.0
+            if shape == "cylinder_top" and thickness_m >= diameter_m / 2:
+                self._announce_zone(before)
+                self.show_activity("벽 두께가 반지름보다 커서 치수를 바꾸지 않았습니다.")
+                return
             # 모양 · 가로를 먼저 바꾼다 — 받는 쪽(app)이 지름 · 높이와 함께 저장한다.
             self.orbit_view.set_target_shape(
-                shape, width_input.value() if shape == "curved_plate" else 0.0)
+                shape, width_input.value() if shape == "curved_plate" else 0.0, thickness_m)
             self.set_target_dimensions(diameter_m, height_m)
             self.target_dimensions_changed.emit(diameter_m, height_m)
             self._announce_zone(before)
@@ -497,8 +524,10 @@ class MainScreen(QWidget):
             layout.addWidget(locked_note)
 
         def show_start_note() -> None:
-            # 리프트 · 플랜지 Z 를 바로 보인다 — 계산은 app 이 준다(start_height_preview).
-            start_note.setText(self.start_height_preview(start_mm, float(height_input.value())))
+            # 닿지 않는 높이면 그 까닭만 보인다 — 계산은 app 이 한다(start_height_preview).
+            text = self.start_height_preview(start_mm, float(height_input.value()))
+            start_note.setText(text)
+            form.setRowVisible(start_note, bool(text))
 
         height_input.valueChanged.connect(lambda _v: show_start_note())
         show_start_note()
@@ -510,6 +539,7 @@ class MainScreen(QWidget):
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
 
+        _fit_dialog(dialog)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.set_start_zone(row=int(row_input.currentData() or 1))
             if locked:
@@ -522,7 +552,7 @@ class MainScreen(QWidget):
                                         float(left_input.value()), float(right_input.value()))
             self._announce_zone(before)
 
-    #: 작업 영역 대화상자에 보일 시작 높이 계산 (시작 높이, 구역 세로) → 문구. app 이 바꿔 단다.
+    #: 작업 영역 대화상자에 보일 경고 (시작 높이, 구역 세로) → 닿지 않으면 그 까닭, 닿으면 "". app 이 바꿔 단다.
     start_height_preview = staticmethod(lambda _start_mm, _span_mm: "")
 
     def scan_start_mm(self) -> float:

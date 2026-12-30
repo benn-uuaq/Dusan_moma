@@ -30,6 +30,7 @@ class OrbitView(QWidget):
         # 곡판은 판 가로(바깥면을 따라 잰 길이)만큼만 링에 구간을 그린다.
         self._target_shape = "cylinder"
         self._target_width_m = 0.0
+        self._target_thickness_m = 0.0          # 벽 두께 — 원통 상단면(cylinder_top)에서만 쓴다
         # 지금 몇 번째 행(층)을 도는지. 열(구간)만으로는 알 수 없다.
         self._current_row = 1
         self._total_rows = 1
@@ -70,15 +71,21 @@ class OrbitView(QWidget):
         self._target_height_m = height_m
         self.update()
 
-    def set_target_shape(self, shape: str, width_m: float = 0.0) -> None:
-        """모재 모양과 곡판 가로 [m] 를 바꾼다(원통이면 가로는 0)."""
-        self._target_shape = "curved_plate" if shape == "curved_plate" else "cylinder"
+    def set_target_shape(self, shape: str, width_m: float = 0.0, thickness_m: float = 0.0) -> None:
+        """모재 모양과 곡판 가로 · 상단면 두께 [m] 를 바꾼다(다른 모양이면 0). 두께 없는 상단면은 원통으로 본다."""
+        top = shape == "cylinder_top" and thickness_m > 0
+        self._target_shape = shape if shape == "curved_plate" or top else "cylinder"
+        self._target_thickness_m = float(thickness_m) if top else 0.0
         self._target_width_m = max(float(width_m), 0.0) if self._target_shape == "curved_plate" else 0.0
         self.update()
 
     def target_shape(self) -> tuple[str, float]:
         """(모양, 곡판 가로 m). 원통이면 가로는 0."""
         return self._target_shape, self._target_width_m
+
+    def target_thickness(self) -> float:
+        """원통 상단면의 벽 두께 [m]. 다른 모양이면 0."""
+        return self._target_thickness_m
 
     def _ring_span_deg(self) -> float:
         """구간을 그릴 링의 각도 — 원통 360°, 곡판은 판 가로가 차지하는 몫."""
@@ -258,6 +265,13 @@ class OrbitView(QWidget):
                 f"Ø {self._target_diameter_m:.3f} · 가로 {self._target_width_m:.2f} m\n"
                 f"H {self._target_height_m:.2f} m\n"
                 f"{self._current_row} / {self._total_rows} 층"
+            )
+        elif self._target_shape == "cylinder_top":
+            target_text = (
+                "검사 대상 · 상단면\n"
+                f"Ø {self._target_diameter_m:.3f} m\n"
+                f"두께 {self._target_thickness_m * 1000:,.0f} mm\n"
+                f"H {self._target_height_m:.2f} m"
             )
         else:
             target_text = (
