@@ -173,3 +173,37 @@ def test_the_kind_of_drawing_can_be_forced(monkeypatch):
         view_module.drawn_by_cpu.cache_clear()
         assert view_module.drawn_by_cpu() is (value == "1")
     view_module.drawn_by_cpu.cache_clear()
+
+
+def test_an_error_while_painting_keeps_the_rcs_running(qtbot, monkeypatch, caplog):
+    window = make(qtbot)
+    window.show()
+    qtbot.waitExposed(window)
+    scene = window.main_screen.scene
+    monkeypatch.setattr(scene, "_draw_robot", lambda: 1 / 0)
+    scene.update()
+    qtbot.waitUntil(lambda: window.main_screen.scene is None, timeout=5000)
+    assert window.isVisible() and window.main_screen.orbit_view.isVisibleTo(window)
+    assert "ZeroDivisionError" in caplog.text
+    qtbot.wait(250)
+    assert not window._scene_timer.isActive()
+
+
+def test_an_error_while_reading_the_scene_keeps_the_rcs_running(qtbot, monkeypatch, caplog):
+    window = make(qtbot)
+    monkeypatch.setattr(window.collector, "collect", lambda: {}["없음"])
+    qtbot.waitUntil(lambda: window.main_screen.scene is None, timeout=5000)
+    assert "KeyError" in caplog.text
+
+
+def test_stalls_are_counted(monkeypatch, caplog):
+    from smr_operator_ui_opengl import watch
+    now = [100.0]
+    monkeypatch.setattr(watch.time, "monotonic", lambda: now[0])
+    pace = watch.Pace(0.1)
+    with caplog.at_level("INFO", logger="smr_rcs_3d"):
+        for step in [0.1] * 300 + [0.9] + [0.1] * 300:
+            now[0] += step
+            pace.frame()
+            pace.tick()
+    assert "1번, 가장 길게 0.80초" in caplog.text

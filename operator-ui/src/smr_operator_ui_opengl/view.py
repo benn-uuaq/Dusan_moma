@@ -24,6 +24,7 @@ from smr_operator_ui.styles.tokens import COLORS
 from smr_operator_ui_opengl import robot
 from smr_operator_ui_opengl.state import CURRENT, DONE, PENDING, SceneState
 from smr_operator_ui_opengl.wall import EMPTY, TopFace, Wall, box, cylinder, floor, sphere
+from smr_operator_ui_opengl.watch import Pace, guarded, log
 
 GL_TRIANGLES, GL_FLOAT = 0x0004, 0x1406
 GL_COLOR, GL_DEPTH = 0x4000, 0x0100
@@ -176,6 +177,9 @@ class SceneView(QOpenGLWidget):
         super().__init__(parent)
         fmt = QSurfaceFormat()
         fmt.setDepthBufferSize(24)
+        self.broken = False                           # 그리다 오류가 났다 — 더 그리지 않는다
+        self.renderer = ""
+        self.pace = Pace(0.1)
         self.light = drawn_by_cpu()
         fmt.setSamples(0 if self.light else 4)         # CPU 로 그리면 계단 현상 보정이 시간의 대부분이다
         self.setFormat(fmt)
@@ -209,6 +213,7 @@ class SceneView(QOpenGLWidget):
         self._owed = False
         self._labels = _Labels(self)
 
+    @guarded
     def _draw_owed(self) -> None:
         if self._owed:
             self._redraw()
@@ -222,6 +227,7 @@ class SceneView(QOpenGLWidget):
         self.update()
         self._labels.update()
 
+    @guarded
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._labels.setGeometry(self.rect())
@@ -241,6 +247,7 @@ class SceneView(QOpenGLWidget):
             return TopFace(wall.radius, wall.thickness, wall.bottom, wall.height), 0.0
         return wall, wall.bottom
 
+    @guarded
     def set_state(self, state: SceneState) -> None:
         """새 값을 받는다. 값은 0.1 초마다 오므로 움직이는 것은 지금 그린 자리에서 새 자리까지 이어 그린다."""
         if state == self._target:
@@ -294,6 +301,7 @@ class SceneView(QOpenGLWidget):
         self._redraw()
 
     # ---- 시점 -------------------------------------------------------------------
+    @guarded
     def set_view(self, name: str) -> None:
         self._mode, self._hand = name, False
         self.set_drag("")
@@ -306,6 +314,7 @@ class SceneView(QOpenGLWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor if name else Qt.CursorShape.ArrowCursor)
         self.drag_changed.emit(name)
 
+    @guarded
     def snap_view(self) -> None:
         """미끄러지지 않고 바로 그 시점으로."""
         self._glide.stop()
@@ -359,6 +368,7 @@ class SceneView(QOpenGLWidget):
             self._stepped_at = time.monotonic()
             self._glide.start()
 
+    @guarded
     def _step(self) -> None:
         """움직이는 동안의 한 장 — 장비 자리를 이어 옮기고 시점을 미끄러뜨린다. 둘 다 끝나면 멈춘다."""
         now = time.monotonic()
@@ -380,6 +390,7 @@ class SceneView(QOpenGLWidget):
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self._last = e.position() if self._drag else None
 
+    @guarded
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
         if self._last is None:
             return
@@ -402,6 +413,7 @@ class SceneView(QOpenGLWidget):
     def wheelEvent(self, e) -> None:  # noqa: N802
         self.zoom(0.999 ** e.angleDelta().y())
 
+    @guarded
     def zoom(self, factor: float) -> None:
         self._camera[3] = max(0.6, min(80.0, self._camera[3] * factor))
         self._by_hand()
@@ -414,6 +426,7 @@ class SceneView(QOpenGLWidget):
         self._redraw()
 
     # ---- OpenGL -----------------------------------------------------------------
+    @guarded
     def initializeGL(self) -> None:  # noqa: N802
         self._meshes.clear()
         self._stale = {"wall", "zones", "path", "trail"}
@@ -423,6 +436,8 @@ class SceneView(QOpenGLWidget):
             self.failed.emit("그래픽 드라이버가 OpenGL 2.1 을 지원하지 않습니다")
             return
         self.context().aboutToBeDestroyed.connect(self._release)
+        self.renderer = str(self._gl.glGetString(GL_RENDERER) or "")
+        log.info("3D 시작 · %s · %s", self.renderer, "CPU 가 그림(가볍게)" if self.light else "GPU 가 그림")
         program = QOpenGLShaderProgram()
         ok = (program.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, VERTEX)
               and program.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, FRAGMENT)
@@ -521,10 +536,12 @@ class SceneView(QOpenGLWidget):
         m.lookAt(QVector3D(*self.eye().tolist()), QVector3D(*self._camera[4:7].tolist()), QVector3D(0, 0, 1))
         return m
 
+    @guarded
     def paintGL(self) -> None:  # noqa: N802
         gl, p = self._gl, self._program
         if gl is None or p is None:
             return
+        self.pace.frame()
         self._refresh_meshes()
         s = self.state
         back = QColor(COLORS["background"])
@@ -645,6 +662,7 @@ class SceneView(QOpenGLWidget):
             return None
         return QPointF((v.x() + 1) / 2 * self.width(), (1 - v.y()) / 2 * self.height())
 
+    @guarded
     def draw_labels(self, painter: QPainter) -> None:
         s = self.state
         self._matrix = self._view_matrix()

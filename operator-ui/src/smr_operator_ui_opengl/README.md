@@ -36,6 +36,12 @@
 
 3D 를 못 그리는 PC(OpenGL 2.1 미만)에서는 원본 그림 둘이 나온다. 따로 설치할 것은 없다(PyQt6 와 numpy 만 쓴다).
 
+## 오류 · 끊김 기록
+
+- 그리다 오류가 나면 RCS 는 꺼지지 않고 원래 그림 둘로 돌아간다(알림에 한 줄). 작업은 그대로 돈다.
+- `~/.ros/log/smr_rcs_3d.log` 에 오류 내용과, 1분에 한 줄씩 그린 장수 · 0.3초 넘게 멈춘 횟수 · 가장 길게 멈춘 시간 ·
+  RCS 가 쓴 CPU 를 적는다. 「현장 값 백업 + 운영 기록(USB)」 아이콘이 이 파일도 담는다. 시연(`--demo`)은 적지 않는다.
+
 ## 느린 PC
 
 - 시작할 때 GPU 가 그리는지 CPU 가 그리는지(Mesa `llvmpipe`) 스스로 가린다. CPU 면 계단 현상 보정을 끄고, 초당 15장까지만
@@ -47,5 +53,5 @@
 ## 파일
 
 `app` 창 · 두께 기억, `main_screen` 화면 짜기, `state` RCS 값 읽기, `view` 그리기, `wall` 벽 도형, `robot` 메시 · 기구학,
-`demo` 시연, `data/robot_model.npz` 조립도에서 만든 메시. `simulation/data/model.npz` 에서 안 보이는 부품과 로봇팔 호스 밴드를 빼고 평평한 면을 합쳤다(삼각형 30만 → 5만 개,
+`watch` 오류 · 끊김 기록, `demo` 시연, `data/robot_model.npz` 조립도에서 만든 메시. `simulation/data/model.npz` 에서 안 보이는 부품과 로봇팔 호스 밴드를 빼고 평평한 면을 합쳤다(삼각형 30만 → 5만 개,
 `operator-ui/tools/slim_robot_model.py`). 조립도가 바뀌면 그 도구로 다시 만든다.

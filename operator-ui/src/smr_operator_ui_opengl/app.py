@@ -12,6 +12,7 @@ from smr_operator_ui import app as rcs
 
 from smr_operator_ui_opengl.main_screen import SceneMainScreen
 from smr_operator_ui_opengl.state import SceneCollector
+from smr_operator_ui_opengl.watch import log, log_to_file
 
 
 class SceneOperatorWindow(rcs.OperatorWindow):
@@ -44,7 +45,19 @@ class SceneOperatorWindow(rcs.OperatorWindow):
                 f"3D 화면을 쓸 수 없어 원래 그림으로 보입니다 — {self.main_screen.scene_problem}")
 
     def refresh_scene(self) -> None:
-        self.main_screen.show_scene(self.collector.collect())
+        """장면을 다시 읽는다. 여기서 난 오류로 RCS 가 꺼지지 않게, 적어 두고 원래 그림으로 돌아간다."""
+        scene = self.main_screen.scene
+        if scene is None or scene.broken:
+            self._scene_timer.stop()
+            return
+        try:
+            self.main_screen.show_scene(self.collector.collect())
+            scene.pace.note = f"{scene.width()}x{scene.height()} · {scene.renderer}"
+            scene.pace.tick()
+        except Exception as error:               # noqa: BLE001 — 그림 때문에 작업이 멈추면 안 된다
+            scene.broken = True
+            log.exception("3D 장면 읽기 오류")
+            scene.failed.emit(f"장면 읽기 오류 ({type(error).__name__})")
 
     def _grid_known(self) -> bool:
         """구간 · 행 수를 아는가 — ERUT 구역 배치를 받았거나 작업이 도는 중."""
@@ -60,7 +73,7 @@ class SceneOperatorWindow(rcs.OperatorWindow):
             geometry, code, reason = read(content, *args, **kwargs)
             if geometry and not code:
                 raw = content["geometry"].get("thickness")
-                if raw is not None:
+                if isinstance(raw, (int, float)):
                     self._thickness = (dict(geometry), float(raw))
             return geometry, code, reason
 
@@ -85,6 +98,7 @@ def main() -> int:
     if "--offscreen" in sys.argv:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if not demo:
+        log_to_file()
         application = rcs.create_application()
         window = SceneOperatorWindow()
         window.show_fitted()
