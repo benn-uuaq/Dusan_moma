@@ -1,10 +1,11 @@
 """3D 시험판의 로봇 · 차량 메시를 가볍게 한다 — GPU 가 없는 PC 에서도 그리게(2026-12-30).
 
-    python3 operator-ui/tools/slim_robot_model.py simulation/data/model.npz \
+    python3 operator-ui/tools/slim_robot_model.py simulation \
         operator-ui/src/smr_operator_ui_opengl/data/robot_model.npz
 
 차례대로
-  1. 로봇팔의 호스 밴드(UR.BAND)를 뺀다 — 호스는 그리지 않아 밴드만 떠 보인다.
+  1. 부품 이름으로 고른다 — DROP 과 SMALL 보다 작은 차량 부품은 빼고, BOXES · POLES · 구동 바퀴는 상자 · 원기둥으로 바꾼다.
+     로봇팔의 호스 밴드(UR.BAND)도 뺀다 — 호스는 그리지 않아 밴드만 떠 보인다.
   2. CELL 보다 가까운 꼭짓점을 하나로 모은다 — 나사 · 모따기가 없어진다.
   3. 묶음을 사방에서 그려 보고 한 번도 안 보인 삼각형(제어함 속 · 겹친 면)을 뺀다.
   4. 평평한 곳의 삼각형을 합친다 — 면이 BEND 보다 어긋나지 않는 데까지.
@@ -15,9 +16,11 @@
 from __future__ import annotations
 
 import heapq
+import json
 import sys
 from collections import defaultdict
 from multiprocessing import Pool
+from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import QSize
@@ -27,6 +30,19 @@ from PyQt6.QtOpenGL import (
     QOpenGLVersionProfile,
 )
 
+#: 뺄 부품(조립도 이름) — 펜던트 케이스와 받침판, 차체 안쪽 프레임 · 부속.
+DROP = ("Pilot_Case", "26FA03A-B01-086", "26FA03A-A01-001_", "26FA03A-A01-002", "Y805H-")
+#: 상자 · 원기둥(세로) 하나로 바꿀 부품 — 팬 · 라이다 · 리프트 모터와 감속기 / 경광등.
+BOXES = ("E-1238D24", "UAM-05LP", "SMC130D", "PGX - 120")
+POLES = ("ST56L",)
+#: 차체 · 제어함 · 양옆 함의 속을 채우는 상자(차량 좌표, 낮은 쪽 · 높은 쪽 [m]) — 볼트 · 스위치를 뺀 구멍으로 뒤가 비치지
+#: 않게 하고, 가려진 안쪽 면도 빠지게 한다.
+FILL = [((-0.52, -0.80, 0.17), (0.52, 0.80, 0.50)), ((-0.65, -0.43, 0.72), (-0.31, 0.43, 2.38)),
+        ((-0.39, -0.85, 0.60), (0.39, -0.48, 1.23)), ((-0.55, 0.48, 0.60), (0.29, 0.88, 0.90))]
+#: 구동 바퀴 — 반지름 · 폭 [m]. 축은 벽 쪽(x)이다. 모터 뭉치는 차체에 가려 뺀다.
+WHEEL, WHEEL_RADIUS, WHEEL_WIDTH = "KPW250", 0.125, 0.09
+#: 차량 부품 가운데 이보다 작은 것(볼트 · 스위치 등)은 뺀다 [m].
+SMALL = 0.12
 #: 꼭짓점을 모으는 칸 [m]
 CELL = {"static": 0.006, "stage1": 0.005, "stage2": 0.005, "carriage": 0.005}
 CELL_ELSE = 0.003
@@ -69,6 +85,70 @@ def weld(v: np.ndarray, t: np.ndarray, cell: float) -> tuple[np.ndarray, np.ndar
     t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
     _same, first = np.unique(np.sort(t, axis=1), axis=0, return_index=True)
     return v, t[np.sort(first)]
+
+
+def cube(low: np.ndarray, high: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    v = np.array([[(low, high)[k >> axis & 1][axis] for axis in range(3)] for k in range(8)], float)
+    t = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4), (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2),
+         (1, 3, 7), (1, 7, 5)]
+    return v, np.array(t)
+
+
+def rod(start: np.ndarray, axis: int, length: float, radius: float, sides: int = 20) -> tuple[np.ndarray, np.ndarray]:
+    """start 에서 axis 쪽으로 뻗은 원기둥."""
+    a = np.arange(sides) * 2 * np.pi / sides
+    ring = np.zeros((sides, 3))
+    ring[:, (axis + 1) % 3], ring[:, (axis + 2) % 3] = radius * np.cos(a), radius * np.sin(a)
+    far = np.zeros(3)
+    far[axis] = length
+    v = np.concatenate([ring, ring + far, [np.zeros(3), far]]) + start
+    k, n = np.arange(sides), (np.arange(sides) + 1) % sides
+    t = np.concatenate([np.stack(f, axis=1) for f in (
+        (k, n, n + sides), (k, n + sides, k + sides), (n, k, k * 0 + 2 * sides), (k + sides, n + sides, k * 0 + 2 * sides + 1))])
+    return v, t
+
+
+def choose_parts(home: Path, data: dict) -> None:
+    """data(model.npz)의 차량 묶음에서 부품을 골라 빼고 바꾼다. 부품 이름은 vehicle_raw.npz 에만 있다."""
+    sys.dont_write_bytecode = True
+    sys.path[:0] = [str(home), str(home / "tools")]
+    import build_model as built
+
+    raw = np.load(home / "data" / "vehicle_raw.npz")
+    at, keep, extra = defaultdict(int), defaultdict(list), defaultdict(list)
+    for part in json.loads(str(raw["instances"])):
+        group = built.group_of(part["path"])
+        if group is None:
+            continue
+        m, path = np.array(part["m"]), "/".join(part["path"])
+        v = raw[f"v{part['part']}"].astype(float) @ m[:3, :3].T + m[:3, 3]
+        rows = len(built.simplify(v, raw[f"t{part['part']}"], built.CELL.get(group, 3.0))[1])      # model.npz 의 차례 그대로
+        rows = range(at[group], at[group] + rows)
+        at[group] = rows.stop
+        if group not in SHARE:
+            keep[group].extend(rows)
+            continue
+        v = built.veh(v)
+        low, high = v.min(0), v.max(0)
+        middle = (low + high) / 2
+        if WHEEL in path:
+            contact = v[v[:, 2] < 0.02].mean(0)
+            extra[group].append(rod([contact[0] - WHEEL_WIDTH / 2, contact[1], WHEEL_RADIUS], 0, WHEEL_WIDTH, WHEEL_RADIUS))
+        elif any(name in path for name in BOXES):
+            extra[group].append(cube(low, high))
+        elif any(name in path for name in POLES):
+            extra[group].append(rod([middle[0], middle[1], low[2]], 2, high[2] - low[2], (high[0] - low[0]) / 2, 12))
+        elif not any(name in path for name in DROP) and np.ptp(v, axis=0).max() > SMALL:
+            keep[group].extend(rows)
+    extra["static"] += [cube(*map(np.array, corners)) for corners in FILL]
+    for group, count in at.items():
+        if count != len(data[f"{group}_t"]):
+            raise SystemExit(f"{group}: 조립도와 model.npz 의 삼각형 수가 다릅니다 — build_model.py 를 다시 돌리세요")
+        v, t = data[f"{group}_v"], data[f"{group}_t"][keep[group]]
+        for more_v, more_t in extra[group]:
+            t = np.concatenate([t, more_t + len(v)])
+            v = np.concatenate([v, more_v])
+        data[f"{group}_v"], data[f"{group}_t"] = v, t
 
 
 def biggest_piece(v: np.ndarray, t: np.ndarray) -> np.ndarray:
@@ -261,13 +341,14 @@ class Looker:
 
 
 def main() -> None:
-    source, result = sys.argv[1:3]
+    home, result = Path(sys.argv[1]).resolve(), sys.argv[2]
     app = QGuiApplication(sys.argv[:1])
     looker = Looker()
-    with np.load(source) as f:
+    with np.load(home / "data" / "model.npz") as f:
         data = {k: f[k] for k in f.files}
     names = [k[:-2] for k in data if k.endswith("_t")]
     before = {n: len(data[f"{n}_t"]) for n in names}
+    choose_parts(home, data)
     mesh = {}
     for name in names:
         v, t = data[f"{name}_v"].astype(float), data[f"{name}_t"]

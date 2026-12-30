@@ -53,5 +53,5 @@
 ## 파일
 
 `app` 창 · 두께 기억, `main_screen` 화면 짜기, `state` RCS 값 읽기, `view` 그리기, `wall` 벽 도형, `robot` 메시 · 기구학,
-`watch` 오류 · 끊김 기록, `demo` 시연, `data/robot_model.npz` 조립도에서 만든 메시. `simulation/data/model.npz` 에서 안 보이는 부품과 로봇팔 호스 밴드를 빼고 평평한 면을 합쳤다(삼각형 30만 → 5만 개,
+`watch` 오류 · 끊김 기록, `demo` 시연, `data/robot_model.npz` 조립도에서 만든 메시. `simulation/data/model.npz` 에서 안 보이는 부품과 로봇팔 호스 밴드를 빼고 평평한 면을 합쳤다. 작은 부품 · 펜던트 케이스 · 차체 속은 없고, 바퀴 · 팬 · 모터는 단순한 모양이다(삼각형 30만 → 4만 개,
 `operator-ui/tools/slim_robot_model.py`). 조립도가 바뀌면 그 도구로 다시 만든다.
