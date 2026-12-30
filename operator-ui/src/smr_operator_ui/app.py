@@ -4828,6 +4828,9 @@ class OperatorWindow(QMainWindow):
             if isinstance(ratio, (int, float)) and SPEED_MIN <= int(ratio) <= SPEED_MAX:
                 self._local_scan_ratio = int(ratio)
                 self._local_scan_source = str(values.get("source") or "속도 바")
+                mm_s = values.get("mm_s")          # ERUT 속도는 mm/s 로 되살린다 — 비율만으로는 100 % 에서 잘린다
+                if self._local_scan_source == "ERUT" and isinstance(mm_s, (int, float)) and 0 < mm_s <= 150:
+                    self._erut_probe_mm_s = float(mm_s)
                 self._show_scan_ratio_setting(int(ratio), self._local_scan_source)
             return
         screen = self._settings_screens.get(scope)
@@ -5498,14 +5501,17 @@ class OperatorWindow(QMainWindow):
         """다음 작업에 쓸 스캔 줄 속도를 남긴다 — ERUT 값이든 사람이 넣은 값이든 나중 것."""
         self._local_scan_ratio = int(percent)
         self._local_scan_source = str(source)
-        self.settings_service.save("scan_speed", {"ratio": int(percent), "source": str(source)})
+        self.settings_service.save("scan_speed", {"ratio": int(percent), "source": str(source),
+                                                  "mm_s": self._scan_probe_now(source)})
         self._show_scan_ratio_setting(int(percent), str(source))
 
     def _show_scan_ratio_setting(self, percent: int, source: str) -> None:
         """Cobot 설정 「스캔 속도」 칸에 지금 스캔 줄 속도와 출처를 보인다(2026-12-03 — ERUT 값이 안 보였다)."""
         cobot = getattr(self, "screens", {}).get("cobot")
         if cobot is not None and hasattr(cobot, "set_scan_ratio"):
-            cobot.set_scan_ratio(int(percent), self._scan_speed_max() * int(percent) / 100, source)
+            # ERUT 속도(363)는 비율로 되돌려 셈하지 않는다 — 150 mm/s 가 76 mm/s 로 보였다(2026-12-30).
+            mm_s = self._scan_probe_now(source) or self._scan_speed_max() * int(percent) / 100
+            cobot.set_scan_ratio(int(percent), mm_s, source)
 
     def _set_scan_ratio_by_hand(self, percent: int, source: str = "설정") -> None:
         """Cobot 설정 「스캔 속도」를 손으로 바꿔 저장했다 — 다음 스캔 줄부터 이 값(ERUT 작업 중이면 ERUT 값 그대로)."""

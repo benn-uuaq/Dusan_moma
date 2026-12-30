@@ -101,3 +101,26 @@ def test_local_scan_speed_clears_363(window) -> None:
     window._set_erut_probe_speed(51.0)
     window._send_scan_ratio(60, "설정")
     assert ("scan_probe_speed", 0) in sent and ("scan_speed_ratio", 60) in sent
+
+
+def test_erut_150_is_shown_and_survives_a_restart(window, qtbot, isolated_settings_per_test) -> None:
+    """ERUT 150 mm/s — 설정 화면도 150 으로 보이고(76 으로 보였다), RCS 를 다시 켜도 363 에 150 을 쓴다(2026-12-30)."""
+    window.ros_status.send_value = lambda name, value: True
+    window.erut_session._apply_speed({"scan": {"speed_mm_s": 150, "speed_pct": 100},
+                                      "geometry": {"shape": "cylinder", "diameter": 1669, "height": 2000}})
+    assert "= 150 mm/s" in window.screens["cobot"].scan_source_label.text()
+
+    path = isolated_settings_per_test                 # 저장 · 불러오기는 뒤에서 돈다 — 끝나기를 기다린다
+    qtbot.waitUntil(lambda: path.exists() and '"mm_s": 150' in path.read_text(encoding="utf-8"), timeout=5000)
+    again = OperatorWindow(start_ros=False, start_erut=False)
+    qtbot.addWidget(again)
+    sent: list[tuple] = []
+    again.ros_status.send_value = lambda name, value: sent.append((name, value)) or True
+    label = again.screens["cobot"].scan_source_label
+    qtbot.waitUntil(lambda: "= 150 mm/s" in label.text(), timeout=5000)
+    again._sync_scan_ratio()
+    assert ("scan_probe_speed", 1500) in sent
+    again._set_scan_ratio_by_hand(50)                 # 사람이 바꾸면 그 비율로 — ERUT 값은 물러난다
+    assert sent[-1] == ("scan_probe_speed", 0)
+    assert "= 150 mm/s" not in label.text()
+    again.close()

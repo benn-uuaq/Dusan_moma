@@ -107,6 +107,14 @@ def test_task_status_refresh_reaches_the_service_and_back(qtbot) -> None:
     window._show_command_result("task_status", True, "[task -s] Result: Task is running")
     assert screen.task_status_label.text() == "Task is running"
 
+    # 불러온 응답은 명령 · 앞 경로 없이 「Dusan/…」 부터만 보인다(2026-12-30 — 너무 길었다).
+    path = "Dusan/dusan_v8/dusan_v8_nosensor.task"
+    window._show_command_result("load_scan_task", True, f"[task -p {path}] Result: Loaded task: "
+                                                        f"/home/elite/ELISIM/EliRobot/program/{path}")
+    assert screen.task_status_label.text() == path
+    window._show_command_result("load_scan_task", True, f"[task -p {path}] Result: File not found: /home/x/{path}")
+    assert screen.task_status_label.text() == f"File not found: {path}", "못 찾았으면 까닭은 남긴다"
+
     window._show_command_result("task_status", False, "ROS 2에 연결되어 있지 않습니다.")
     assert "실패" in screen.task_status_label.text()
     window.close()

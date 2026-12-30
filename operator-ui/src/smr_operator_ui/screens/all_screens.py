@@ -6,6 +6,7 @@ import math
 
 import json
 import os
+import re
 from datetime import datetime
 
 from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
@@ -1667,7 +1668,9 @@ class CobotSettingsScreen(FormScreen):
         self.nosensor_check.blockSignals(False)
 
     def set_task_status(self, text: str) -> None:
-        """29999 "task -s" 응답으로 현재 태스크 표시를 갱신한다."""
+        """29999 응답(task -s · task -p)으로 현재 태스크 표시를 갱신한다 — 명령과 앞 경로는 빼고 「Dusan/…」 부터."""
+        text = str(text or "").split("Result: ", 1)[-1]
+        text = re.sub(r"/\S*/(?=Dusan/)", "", text).replace("Loaded task: ", "").strip()
         self.task_status_label.setText(text or "확인 전")
 
     def linear_speed(self) -> int:
