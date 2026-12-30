@@ -53,6 +53,8 @@ DESKTOP_ENTRY
 echo "== 아이콘 만들기 (dusan_ws: $WS)"
 make_entry dusan-rcs.desktop "RCS" true run_rcs.sh \
     preferences-system "RCS 실행 — cd operator-ui && authbind --deep python3 -m smr_operator_ui"
+make_entry dusan-rcs-3d.desktop "RCS 3D" true run_rcs_3d.sh \
+    applications-graphics "RCS 3D 화면 — 메인 화면 그림만 3D 이고 나머지는 「RCS」 와 같다. 둘 중 하나만 켠다"
 make_entry dusan-agv-test-plc.desktop "AGV 테스트 PLC" true run_agv_test_plc.sh \
     applications-engineering "AGV 담당 실행 명령으로 AGV 제어 노드 + 조작 패널(PC ↔ PLC 주고받기) — RCS 는 연결권을 넘기고 그 노드와 주고받는다"
 make_entry dusan-update-usb.desktop "dusan_ws 업데이트(USB)" true update_from_usb.sh \
